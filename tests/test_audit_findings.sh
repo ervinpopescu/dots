@@ -10,6 +10,11 @@ assert_contains() {
   local file="$1" needle="$2"
   grep -Fq -- "$needle" "$file"
 }
+
+# Cleanup hooks are explicit only.
+! grep -q 'rmshit.py' "$REPO_ROOT/bin/executable_autostart.sh"
+! grep -q 'rmshit.py' "$REPO_ROOT/bin/executable_autostart-wl.sh"
+
 # lf file operations never re-evaluate selected names and preserve --.
 ! grep -q 'eval mv\|eval cp' "$REPO_ROOT/dot_config/lf/lfrc"
 assert_contains "$REPO_ROOT/dot_config/lf/lfrc" 'mv -iv -- "$x" "$dest"'
@@ -340,6 +345,7 @@ for mode in 'rebase' 'rebase --autostash' 'rebase --autostash --update-refs' 're
 done
 run_rebase_case 'rebase' 0 1 0
 run_rebase_case 'rebase' 0 0 1
+
 # System deployment failures propagate through the rendered hook.
 chezmoi -S "$REPO_ROOT" execute-template --file run_after_system-deploy.sh.tmpl > "$TMP_DIR/deploy.sh"
 mkdir -p "$TMP_DIR/source/system/etc/test" "$TMP_DIR/target/etc/test" "$TMP_DIR/fail-bin"
@@ -383,6 +389,7 @@ set -e
 [ "$stale_status" -ne 0 ]
 ! grep -q 'return: can only' <<< "$stale_output"
 grep -q 'ERROR: failed to remove' <<< "$stale_output"
+
 # Qtile and hook fixes are structural and keep the safe state boundary.
 assert_contains "$REPO_ROOT/dot_config/qtile-wl/modules/functions.py" 'groups = list(qtile.groups)'
 assert_contains "$REPO_ROOT/dot_config/qtile-wl/modules/hooks/misc.py" 'os.makedirs(state_dir, exist_ok=True)'
@@ -391,4 +398,8 @@ assert_contains "$REPO_ROOT/dot_config/qtile-wl/modules/hooks/misc.py" 'subproce
 ! grep -q 'autostart-wl_pids\|signal.SIGKILL' "$REPO_ROOT/dot_config/qtile-wl/modules/hooks/apps.py"
 ! grep -q 'settings.json\|\.values()\|print(group_layouts)' "$REPO_ROOT/dot_config/qtile-wl/scripts/rofi_layout.py"
 ! grep -q 'rm indent.log' "$REPO_ROOT/dot_config/nvim/lua/config/autocmds.lua"
+
+# Read-only tmux inspector flags remain explicit.
+assert_contains "$REPO_ROOT/dot_pi/private_agent/extensions/subagent-tmux-inspector.ts" '--allow-steer false --allow-stop false'
+
 echo "PASS: audit finding regression checks"
