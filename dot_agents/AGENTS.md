@@ -5,6 +5,9 @@
 - Use Pi as the primary agent runtime. Pi may use Codex or Gemini; keep
   guidance provider-neutral and mention provider-specific behavior only when
   essential.
+- Check startup quota context or run `quota-watch --once` (or `quota-axi`)
+  before spawning workers or long runs, and follow its model/pause
+  recommendation.
 
 ## Engineering
 
@@ -78,18 +81,18 @@
 - Prefix `nvm` Node 24 (`npm >= 12.0.0`) / `~/.local/bin` / `~/.no-mistakes/bin`
   in non-interactive shells (use `/usr/bin/go` if `/usr/local/go/bin/go` is
   absent); set `CGO_ENABLED=1` for `go test -race`; `unset GIT_DIR
-  GIT_WORK_TREE` across worktrees; never set `TMPDIR` inside a git worktree.
+GIT_WORK_TREE` across worktrees; never set `TMPDIR` inside a git worktree.
 - `gcloud`, `gws` & OneSupport: never run `gcloud projects list`; pass Project
   **ID** (not number) to `gcloud builds describe --project`; use
   `--impersonate-service-account` for `print-identity-token --audiences`; set
   `CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE=false` for `gcloud app`; pass
   file paths or Python `stdin` instead of shell pipes to `secrets versions add
-  --data-file=-` and `api-keys create`. On `gws` `"insufficient scopes"` after
+--data-file=-` and `api-keys create`. On `gws` `"insufficient scopes"` after
   re-consent, run `gws auth logout && gws auth login`. OneSupport requires
   unrestricted `gcert` on Cloudtop (Google Admin UI -> `consult-handler gcp
-  import` is the `gcert`-free fallback).
+import` is the `gcert`-free fallback).
 - Browser & shell safety: never kill `tmux`; **never** run `chrome-devtools-axi
-  stop` on the `consult-handler` session or automate `:20` (use
+stop` on the `consult-handler` session or automate `:20` (use
   `CHROME_DEVTOOLS_AXI_SESSION=<name>` + `AUTO_CONNECT=1` / `Xvfb :100+`, no
   `flock`); never run recursive `find /` or `grep -r ~` / `/tmp` / `/google/`.
 

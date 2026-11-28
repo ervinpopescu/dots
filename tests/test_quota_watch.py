@@ -15,6 +15,7 @@ SCRIPT_PATH = str(
 )
 loader = importlib.machinery.SourceFileLoader("quota_watch_bin", SCRIPT_PATH)
 spec = importlib.util.spec_from_loader("quota_watch_bin", loader)
+assert spec is not None
 qw = importlib.util.module_from_spec(spec)
 loader.exec_module(qw)
 
@@ -246,7 +247,10 @@ class QuotaWatchTests(unittest.TestCase):
             return {
                 ("codex", "all_models"): ({"effectivePercentRemaining": 50}, {}),
                 ("agy", "gemini"): ({"effectivePercentRemaining": 50}, {}),
-                ("claude", "all_models"): ({"effectivePercentRemaining": claude_pct}, {}),
+                ("claude", "all_models"): (
+                    {"effectivePercentRemaining": claude_pct},
+                    {},
+                ),
             }
 
         # Drop: ok -> low
@@ -284,6 +288,40 @@ class QuotaWatchTests(unittest.TestCase):
         self.assertIn("planner=low", out_rec[0])
         self.assertIn("CHANGE model=", out_rec[1])
         self.assertIn("planner=ok", out_rec[1])
+
+    def test_snapshot_prefers_quota_axi_on_path_and_falls_back_to_npx(self):
+        payload = json.dumps(
+            {
+                "providers": [
+                    {
+                        "provider": "codex",
+                        "windows": [{"id": "5h", "resetsAt": "2026-11-28T18:00:00Z"}],
+                        "quotaSemantics": {
+                            "effectiveAvailability": [
+                                {"scope": "all_models", "effectivePercentRemaining": 72}
+                            ]
+                        },
+                    }
+                ]
+            }
+        )
+        fake_proc = type("Proc", (), {"stdout": payload})()
+
+        with (
+            patch.object(qw.shutil, "which", return_value="/usr/local/bin/quota-axi"),
+            patch.object(qw.subprocess, "run", return_value=fake_proc) as run_mock,
+        ):
+            snap = qw.snapshot()
+        self.assertEqual(run_mock.call_args.args[0], ["/usr/local/bin/quota-axi", "--json"])
+        self.assertEqual(qw._pct(snap.get(("codex", "all_models"))), 72)
+
+        with (
+            patch.object(qw.shutil, "which", return_value=None),
+            patch.object(qw.subprocess, "run", return_value=fake_proc) as run_mock,
+        ):
+            snap = qw.snapshot()
+        self.assertEqual(run_mock.call_args.args[0], ["npx", "-y", "quota-axi", "--json"])
+        self.assertEqual(qw._pct(snap.get(("codex", "all_models"))), 72)
 
 
 if __name__ == "__main__":
