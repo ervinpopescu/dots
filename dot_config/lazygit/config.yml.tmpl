@@ -25,24 +25,37 @@ customCommands:
           - value: "push"
           - value: "push --force-with-lease"
           - value: "push --force"
-    command: >-
+    command: |-
       bash -c '
-      mapfile -t branches < <((echo "{{ `{{.SelectedLocalBranch.Name}}` }}"; git for-each-ref --format="%(refname:short)" refs/heads/ | grep -vFx "{{ `{{.SelectedLocalBranch.Name}}` }}" || true) | fzf --multi --prompt="Push to {{ `{{.Form.Remote}}` }} > " --header="TAB: toggle | Ctrl-A: all | ENTER: push | ESC: cancel");
+      IFS= read -r remote
+      IFS= read -r push_mode
+      IFS= read -r selected;
+      mapfile -t branches < <((echo "$selected"; git for-each-ref --format="%(refname:short)" refs/heads/ | grep -vFx "$selected" || true) | fzf --multi --prompt="Push to $remote > " --header="TAB: toggle | Ctrl-A: all | ENTER: push | ESC: cancel");
       if [ ${#branches[@]} -eq 0 ] || [ -z "${branches[0]}" ]; then
         echo "No branch selected.";
         exit 0;
       fi;
-      echo "Pushing ${#branches[@]} branch(es) to {{ `{{.Form.Remote}}` }} ({{ `{{.Form.PushMode}}` }})...";
+      case "$push_mode" in
+        push) push_args=(push) ;;
+        "push --force-with-lease") push_args=(push --force-with-lease) ;;
+        "push --force") push_args=(push --force) ;;
+        *) echo "Unsupported push mode." >&2; exit 2 ;;
+      esac;
+      echo "Pushing ${#branches[@]} branch(es) to $remote ($push_mode)...";
       printf "  • %s\n" "${branches[@]}";
       echo "";
-      if git {{ `{{.Form.PushMode}}` }} {{ `{{.Form.Remote}}` }} "${branches[@]}"; then
+      if git "${push_args[@]}" "$remote" "${branches[@]}" <&3; then
         echo "";
-        read -t 3 -n 1 -s -r -p "Pushed successfully. Press any key to return (or wait 3s)..." || true;
+        read -u 3 -t 3 -n 1 -s -r -p "Pushed successfully. Press any key to return (or wait 3s)..." || true;
       else
         echo "";
-        read -n 1 -s -r -p "Push failed. Press any key to return to lazygit..." || true;
+        read -u 3 -n 1 -s -r -p "Push failed. Press any key to return to lazygit..." || true;
         exit 1;
-      fi'
+      fi' 3<&0 <<'LAZYGIT_ARGS:'
+      {{ `{{.Form.Remote}}` }}
+      {{ `{{.Form.PushMode}}` }}
+      {{ `{{.SelectedLocalBranch.Name}}` }}
+      LAZYGIT_ARGS:
   - key: "r"
     description: "Rebase local branch(es) (multi-select with fzf)"
     context: "localBranches"
@@ -88,9 +101,11 @@ customCommands:
             name: "interactive"
             description: "git rebase -i --autostash (interactive rebase per branch)"
             key: "i"
-    command: >-
+    command: |-
       bash -c '
-      base="{{ `{{.Form.Base}}` }}";
+      IFS= read -r base
+      IFS= read -r selected
+      IFS= read -r rebase_mode;
       if [ "$base" = "CHOOSE" ]; then
         base=$(git for-each-ref --format="%(refname:short)" refs/heads/ refs/remotes/ | grep -v "/HEAD$" | fzf --prompt="Select base ref > " --header="ENTER: select | ESC: cancel");
         if [ -z "$base" ]; then
@@ -101,13 +116,19 @@ customCommands:
       if [ "$base" = "main" ]; then
         if ! git show-ref --verify --quiet refs/heads/main && git show-ref --verify --quiet refs/heads/master; then
           base="master";
-        fi;
+        fi
       elif [ "$base" = "origin/main" ]; then
         if ! git show-ref --verify --quiet refs/remotes/origin/main && git show-ref --verify --quiet refs/remotes/origin/master; then
           base="origin/master";
-        fi;
+        fi
       fi;
-      selected="{{ `{{.SelectedLocalBranch.Name}}` }}";
+      case "$rebase_mode" in
+        "rebase --autostash") rebase_args=(rebase --autostash) ;;
+        rebase) rebase_args=(rebase) ;;
+        "rebase --autostash --update-refs") rebase_args=(rebase --autostash --update-refs) ;;
+        "rebase -i --autostash") rebase_args=(rebase -i --autostash) ;;
+        *) echo "Unsupported rebase mode." >&2; exit 2 ;;
+      esac;
       mapfile -t branches < <(
         {
           if [ -n "$selected" ] && [ "$selected" != "$base" ]; then
@@ -123,7 +144,7 @@ customCommands:
         exit 0;
       fi;
       orig_branch=$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || true);
-      echo "Rebasing ${#branches[@]} branch(es) onto $base (git {{ `{{.Form.RebaseMode}}` }})...";
+      echo "Rebasing ${#branches[@]} branch(es) onto $base ($rebase_mode)...";
       printf "  • %s\n" "${branches[@]}";
       echo "";
       get_wt_path() {
@@ -149,7 +170,7 @@ customCommands:
         wt_path=$(get_wt_path "$b" || true);
         if [ -n "$wt_path" ]; then
           echo "    (Branch is checked out in worktree: $wt_path)";
-          if ! (cd "$wt_path" && git {{ `{{.Form.RebaseMode}}` }} "$base"); then
+          if ! (cd "$wt_path" && git "${rebase_args[@]}" "$base" <&3); then
             failed=1;
             echo "";
             echo "Rebase failed or encountered conflicts while rebasing $b onto $base.";
@@ -159,7 +180,7 @@ customCommands:
             break;
           fi;
         else
-          if ! git {{ `{{.Form.RebaseMode}}` }} "$base" "$b"; then
+          if ! git "${rebase_args[@]}" "$base" "$b" <&3; then
             failed=1;
             echo "";
             echo "Rebase failed or encountered conflicts while rebasing $b onto $base.";
@@ -175,11 +196,15 @@ customCommands:
           git checkout "$orig_branch" --quiet 2>/dev/null || git switch "$orig_branch" --quiet 2>/dev/null || true;
         fi;
         echo "";
-        read -t 3 -n 1 -s -r -p "All selected branch(es) rebased successfully. Press any key to return (or wait 3s)..." || true;
+        read -u 3 -t 3 -n 1 -s -r -p "All selected branch(es) rebased successfully. Press any key to return (or wait 3s)..." || true;
         echo "";
       else
         echo "";
-        read -n 1 -s -r -p "Rebase failed or has conflicts. Press any key to return to lazygit to resolve..." || true;
+        read -u 3 -n 1 -s -r -p "Rebase failed or has conflicts. Press any key to return to lazygit to resolve..." || true;
         echo "";
         exit 1;
-      fi'
+      fi' 3<&0 <<'LAZYGIT_ARGS:'
+      {{ `{{.Form.Base}}` }}
+      {{ `{{.SelectedLocalBranch.Name}}` }}
+      {{ `{{.Form.RebaseMode}}` }}
+      LAZYGIT_ARGS:

@@ -43,12 +43,12 @@ export PAGER='less'
 export BROWSER='firefox'
 # export MOZ_ENABLE_WAYLAND=1
 {{ if hasKey . "opensubtitles_username" -}}
-export OPENSUBTITLES_USERNAME={{ .opensubtitles_username | squote }}
-export OPENSUBTITLES_PASSWORD={{ .opensubtitles_password | squote }}
+export OPENSUBTITLES_USERNAME={{ .opensubtitles_username | replace "'" "'\"'\"'" | squote }}
+export OPENSUBTITLES_PASSWORD={{ .opensubtitles_password | replace "'" "'\"'\"'" | squote }}
 {{ end -}}
-export OPENSUBTITLES_API_KEY={{ .opensubtitles_api_key | quote }}
+export OPENSUBTITLES_API_KEY={{ .opensubtitles_api_key | replace "'" "'\"'\"'" | squote }}
 export TF_CPP_MIN_LOG_LEVEL=2
-export TSTRUCT_TOKEN={{ .tstruct_token | quote }}
+export TSTRUCT_TOKEN={{ .tstruct_token | replace "'" "'\"'\"'" | squote }}
 export SSO_LOGIN_URL=https://login.apigee.com
 {{ else -}}
 # export XCURSOR_PATH=/usr/share/icons:${XDG_DATA_HOME}/icons
@@ -130,11 +130,11 @@ export BROWSER='firefox-developer-edition'
 export MOZ_ENABLE_WAYLAND=1
 {{ end -}}
 {{ if hasKey . "opensubtitles_username" -}}
-export OPENSUBTITLES_USERNAME={{ .opensubtitles_username | squote }}
-export OPENSUBTITLES_PASSWORD={{ .opensubtitles_password | squote }}
+export OPENSUBTITLES_USERNAME={{ .opensubtitles_username | replace "'" "'\"'\"'" | squote }}
+export OPENSUBTITLES_PASSWORD={{ .opensubtitles_password | replace "'" "'\"'\"'" | squote }}
 {{ end -}}
-export OPENSUBTITLES_API_KEY="{{ .opensubtitles_api_key }}"
+export OPENSUBTITLES_API_KEY={{ .opensubtitles_api_key | replace "'" "'\"'\"'" | squote }}
 export TF_CPP_MIN_LOG_LEVEL=2
-export TSTRUCT_TOKEN="{{ .tstruct_token }}"
+export TSTRUCT_TOKEN={{ .tstruct_token | replace "'" "'\"'\"'" | squote }}
 export DIFFPROG="nvim -d"
 {{ end -}}
