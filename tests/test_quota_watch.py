@@ -1,0 +1,290 @@
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+SCRIPT_PATH = str(
+    Path(__file__).parents[1] / "private_dot_local" / "bin" / "executable_quota-watch"
+)
+loader = importlib.machinery.SourceFileLoader("quota_watch_bin", SCRIPT_PATH)
+spec = importlib.util.spec_from_loader("quota_watch_bin", loader)
+qw = importlib.util.module_from_spec(spec)
+loader.exec_module(qw)
+
+
+class QuotaWatchTests(unittest.TestCase):
+    def test_missing_effective_percent_remaining_degrades_to_zero(self):
+        snap = {
+            ("codex", "all_models"): ({}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": None}, {}),
+            # claude omitted completely
+        }
+        g = {
+            "key_ok": False,
+            "pct": None,
+            "label": "off",
+            "reqs": 0,
+            "spent": 0.0,
+            "recent_429": False,
+        }
+        model, cx, gem, claude, _ = qw.decide(snap, None, google=g)
+        self.assertEqual((cx, gem, claude), (0, 0, 0))
+        self.assertEqual(model, "PAUSE (all low)")
+
+    def test_decide_fallback_to_google_and_override(self):
+        snap = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 0}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 2}, {}),
+            ("claude", "all_models"): ({"effectivePercentRemaining": 0}, {}),
+        }
+        g_ok = {
+            "key_ok": True,
+            "pct": 85,
+            "label": "85%",
+            "reqs": 5,
+            "spent": 1.5,
+            "recent_429": False,
+        }
+        model, *_ = qw.decide(snap, None, google=g_ok, env={})
+        self.assertEqual(model, "google/gemini-4-hydrogen:medium")
+
+        model_ov, *_ = qw.decide(
+            snap,
+            None,
+            google=g_ok,
+            env={"QUOTA_WATCH_GOOGLE_MODEL": "google/gemini-3-8-flash:high"},
+        )
+        self.assertEqual(model_ov, "google/gemini-3-8-flash:high")
+
+    def test_decide_pause_when_google_unavailable(self):
+        snap = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 5}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 5}, {}),
+            ("claude", "all_models"): ({"effectivePercentRemaining": 20}, {}),
+        }
+        for g in [
+            {
+                "key_ok": False,
+                "pct": None,
+                "label": "off",
+                "reqs": 0,
+                "spent": 0.0,
+                "recent_429": False,
+            },
+            {
+                "key_ok": True,
+                "pct": 0,
+                "label": "429",
+                "reqs": 1,
+                "spent": 0.1,
+                "recent_429": True,
+            },
+            {
+                "key_ok": True,
+                "pct": 0,
+                "label": "0%",
+                "reqs": 1000,
+                "spent": 10.0,
+                "recent_429": False,
+            },
+        ]:
+            model, *_ = qw.decide(snap, None, google=g, env={})
+            self.assertEqual(model, "PAUSE (all low)")
+
+    def test_has_google_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            auth = Path(td) / "auth.json"
+            auth.write_text(json.dumps({"google": {"type": "key", "key": "dummy-val"}}))
+            self.assertTrue(qw.has_google_key(auth_path=auth, env={}))
+
+            auth.write_text(json.dumps({"google": {"api_key": ""}}))
+            self.assertFalse(qw.has_google_key(auth_path=auth, env={}))
+            self.assertTrue(
+                qw.has_google_key(auth_path=auth, env={"GEMINI_API_KEY": "dummy-env"})
+            )
+
+    def test_jsonl_usage_and_429_parsing(self):
+        now = datetime(2026, 11, 28, 17, 0, 0, tzinfo=timezone.utc)
+        old_ts = (now - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+        today_ts = (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+        recent_ts = (now - timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+
+        lines = [
+            json.dumps(
+                {
+                    "type": "message",
+                    "timestamp": old_ts,
+                    "message": {
+                        "role": "assistant",
+                        "provider": "google",
+                        "usage": {"cost": {"total": 5.0}},
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "message",
+                    "timestamp": today_ts,
+                    "message": {
+                        "role": "assistant",
+                        "provider": "google",
+                        "usage": {"cost": {"total": 2.5}},
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "message",
+                    "timestamp": today_ts,
+                    "message": {
+                        "role": "assistant",
+                        "provider": "openai-codex",
+                        "usage": {"cost": {"total": 9.0}},
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "message",
+                    "timestamp": recent_ts,
+                    "message": {
+                        "role": "assistant",
+                        "provider": "google",
+                        "stopReason": "error",
+                        "errorMessage": '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}',
+                        "usage": {"cost": {"total": 0}},
+                    },
+                }
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            sub = Path(td) / "proj"
+            sub.mkdir()
+            f_today = sub / "today.jsonl"
+            f_today.write_text("\n".join(lines) + "\n")
+
+            f_stale = sub / "stale.jsonl"
+            f_stale.write_text(lines[1] + "\n")
+            stale_mtime = (now - timedelta(days=2)).timestamp()
+            os.utime(f_stale, (stale_mtime, stale_mtime))
+
+            usage = qw.scan_google_usage(sessions_dir=td, now=now)
+            self.assertEqual(usage["reqs"], 2)
+            self.assertAlmostEqual(usage["spent"], 2.5)
+            self.assertTrue(usage["recent_429"])
+
+            auth = Path(td) / "auth.json"
+            auth.write_text(json.dumps({"google": {"key": "dummy"}}))
+            st_429 = qw.google_status(auth_path=auth, sessions_dir=td, env={}, now=now)
+            self.assertEqual(st_429["label"], "429")
+            self.assertEqual(st_429["pct"], 0)
+
+            # Remove 429 line and verify budget percentage calculation
+            f_today.write_text(lines[1] + "\n")
+            st_ok = qw.google_status(
+                auth_path=auth,
+                sessions_dir=td,
+                env={"GOOGLE_DAILY_USD": "10", "GOOGLE_RPD": "100"},
+                now=now,
+            )
+            self.assertEqual(st_ok["pct"], 75)
+            self.assertEqual(st_ok["label"], "75%")
+
+    def test_decide_recovers_from_google_to_codex(self):
+        g_ok = {
+            "key_ok": True,
+            "pct": 80,
+            "label": "80%",
+            "reqs": 1,
+            "spent": 0.1,
+            "recent_429": False,
+        }
+        prev_google = "google/gemini-4-hydrogen:medium"
+        # Codex recovers into 15-30% band (not at_risk): must switch back to CODEX immediately
+        snap_mid = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 20}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 0}, {}),
+            ("claude", "all_models"): ({"effectivePercentRemaining": 0}, {}),
+        }
+        model_mid, *_ = qw.decide(snap_mid, prev_google, google=g_ok, env={})
+        self.assertEqual(model_mid, qw.CODEX)
+
+        # Codex recovers above 30%: also switches back to CODEX
+        snap_high = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 35}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 0}, {}),
+            ("claude", "all_models"): ({"effectivePercentRemaining": 0}, {}),
+        }
+        model_high, *_ = qw.decide(snap_high, prev_google, google=g_ok, env={})
+        self.assertEqual(model_high, qw.CODEX)
+
+    def test_planner_state_and_recovery_change_exit(self):
+        self.assertEqual(qw.planner_state(6, None), "ok")
+        self.assertEqual(qw.planner_state(5, None), "low")
+        self.assertEqual(qw.planner_state(5, "ok"), "low")
+        self.assertEqual(qw.planner_state(19, "low"), "low")
+        self.assertEqual(qw.planner_state(20, "low"), "ok")
+
+        g_ok = {
+            "key_ok": True,
+            "pct": 90,
+            "label": "90%",
+            "reqs": 0,
+            "spent": 0.0,
+            "recent_429": False,
+        }
+
+        def make_snap(claude_pct):
+            return {
+                ("codex", "all_models"): ({"effectivePercentRemaining": 50}, {}),
+                ("agy", "gemini"): ({"effectivePercentRemaining": 50}, {}),
+                ("claude", "all_models"): ({"effectivePercentRemaining": claude_pct}, {}),
+            }
+
+        # Drop: ok -> low
+        snaps_drop = [make_snap(30), make_snap(5)]
+        buf = io.StringIO()
+        with (
+            patch.object(qw, "snapshot", side_effect=snaps_drop),
+            patch.object(qw, "google_status", return_value=g_ok),
+            patch.object(qw.time, "sleep"),
+            patch.object(qw.sys, "argv", ["quota-watch"]),
+            redirect_stdout(buf),
+        ):
+            qw.main()
+        out_drop = buf.getvalue().splitlines()
+        self.assertEqual(len(out_drop), 2)
+        self.assertIn("baseline model=", out_drop[0])
+        self.assertIn("planner=ok", out_drop[0])
+        self.assertIn("CHANGE model=", out_drop[1])
+        self.assertIn("planner=low", out_drop[1])
+
+        # Recovery: low -> ok (with hysteresis at 15% before hitting 20%)
+        snaps_rec = [make_snap(2), make_snap(15), make_snap(20)]
+        buf = io.StringIO()
+        with (
+            patch.object(qw, "snapshot", side_effect=snaps_rec),
+            patch.object(qw, "google_status", return_value=g_ok),
+            patch.object(qw.time, "sleep"),
+            patch.object(qw.sys, "argv", ["quota-watch"]),
+            redirect_stdout(buf),
+        ):
+            qw.main()
+        out_rec = buf.getvalue().splitlines()
+        self.assertEqual(len(out_rec), 2)
+        self.assertIn("baseline model=", out_rec[0])
+        self.assertIn("planner=low", out_rec[0])
+        self.assertIn("CHANGE model=", out_rec[1])
+        self.assertIn("planner=ok", out_rec[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
