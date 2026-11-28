@@ -39,6 +39,58 @@ class QuotaWatchTests(unittest.TestCase):
         self.assertEqual((cx, gem, claude), (0, 0, 0))
         self.assertEqual(model, "PAUSE (all low)")
 
+    def test_weekly_codex_quota_prefers_codex_over_low_antigravity(self):
+        now = datetime.now(timezone.utc)
+        projected_exhaustion = (now + timedelta(days=2)).isoformat()
+        reset = (now + timedelta(days=5)).isoformat()
+        snap = {
+            ("codex", "all_models"): (
+                {
+                    "effectivePercentRemaining": 23,
+                    "runway": {
+                        "status": "projected_exhaustion",
+                        "projectedExhaustedAt": projected_exhaustion,
+                        "limitingWindowId": "weekly",
+                    },
+                },
+                {"weekly": {"resetsAt": reset}},
+            ),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 2}, {}),
+            ("claude", "all_models"): ({"effectivePercentRemaining": 0}, {}),
+        }
+        google = {
+            "key_ok": True,
+            "pct": 90,
+            "recent_429": False,
+            "label": "90%",
+            "reqs": 0,
+            "spent": 0.0,
+        }
+
+        model, *_ = qw.decide(snap, None, google=google, env={})
+
+        self.assertEqual(model, "openai-codex/gpt-6-luna:high")
+
+    def test_low_codex_and_antigravity_fall_back_to_google(self):
+        snap = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 10}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 2}, {}),
+            ("claude", "all_models"): ({"effectivePercentRemaining": 0}, {}),
+        }
+        google = {
+            "key_ok": True,
+            "pct": 90,
+            "recent_429": False,
+            "label": "90%",
+            "reqs": 0,
+            "spent": 0.0,
+        }
+
+        model, *_ = qw.decide(snap, None, google=google, env={})
+
+        self.assertEqual(model, "google/gemini-4-hydrogen:medium")
+        self.assertNotEqual(model, qw.GEMINI_FLASH)
+
     def test_decide_fallback_to_google_and_override(self):
         snap = {
             ("codex", "all_models"): ({"effectivePercentRemaining": 0}, {}),
