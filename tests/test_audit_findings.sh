@@ -340,4 +340,12 @@ for mode in 'rebase' 'rebase --autostash' 'rebase --autostash --update-refs' 're
 done
 run_rebase_case 'rebase' 0 1 0
 run_rebase_case 'rebase' 0 0 1
+# Qtile and hook fixes are structural and keep the safe state boundary.
+assert_contains "$REPO_ROOT/dot_config/qtile-wl/modules/functions.py" 'groups = list(qtile.groups)'
+assert_contains "$REPO_ROOT/dot_config/qtile-wl/modules/hooks/misc.py" 'os.makedirs(state_dir, exist_ok=True)'
+assert_contains "$REPO_ROOT/dot_config/qtile-wl/modules/hooks/misc.py" 'subprocess.Popen(["run_wall_wl.sh", wallpaper, "all"])'
+! grep -q '"run_wall_wl.sh", "rand", "all"' "$REPO_ROOT/dot_config/qtile-wl/modules/hooks/misc.py"
+! grep -q 'autostart-wl_pids\|signal.SIGKILL' "$REPO_ROOT/dot_config/qtile-wl/modules/hooks/apps.py"
+! grep -q 'settings.json\|\.values()\|print(group_layouts)' "$REPO_ROOT/dot_config/qtile-wl/scripts/rofi_layout.py"
+! grep -q 'rm indent.log' "$REPO_ROOT/dot_config/nvim/lua/config/autocmds.lua"
 echo "PASS: audit finding regression checks"

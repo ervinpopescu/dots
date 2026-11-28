@@ -26,9 +26,6 @@ if command -v swaybg >/dev/null; then
 fi
 
 ## various apps
-if command -v rmshit.py >/dev/null; then
-    yes | "$HOME/bin/rmshit.py" &
-fi
 
 ## systray
 # nm-applet &
