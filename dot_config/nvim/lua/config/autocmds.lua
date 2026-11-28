@@ -14,11 +14,6 @@ vim.api.nvim_create_autocmd("VimLeave", {
   command = "set guicursor=a:ver20",
   group = Idgroup,
 })
-vim.api.nvim_create_autocmd("VimLeave", {
-  pattern = { "*.tex" },
-  command = "!rm indent.log",
-  group = Idgroup,
-})
 vim.api.nvim_create_autocmd("LspAttach", {
   group = vim.api.nvim_create_augroup("lsp_attach_disable_ruff_hover", { clear = true }),
   callback = function(args)

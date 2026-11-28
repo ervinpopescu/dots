@@ -39,9 +39,6 @@ run_if_exists setxkbmap -option "terminate:ctrl_alt_bksp"
 run_if_exists xmousepasteblock
 
 ## various apps
-if command -v rmshit.py >/dev/null; then
-    yes | rmshit.py &
-fi
 run_if_exists plank
 
 ## systray

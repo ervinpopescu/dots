@@ -70,7 +70,7 @@ def groupbox_disable_drag(qtile: Qtile):
 @lazy.function
 def set_layout_all(qtile: Qtile):
     """toggle layout for all groups between max and default"""
-    groups = qtile.groups
+    groups = list(qtile.groups)
     groups.pop()
 
     count = 0

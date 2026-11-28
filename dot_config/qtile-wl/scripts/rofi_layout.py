@@ -1,7 +1,6 @@
 #!/bin/python
 
 import inspect
-import json
 import os
 import pathlib
 
@@ -12,16 +11,8 @@ from rofi import Rofi
 # notify2.init("rofi_layout")
 
 c = InteractiveCommandClient()
-with open(
-    os.path.join((pathlib.Path(c.qtile_info()["config_path"]).parent), "json", "settings.json"),
-    "r",
-) as f:
-    group_layouts = [group["layout"] for group in json.load(f)["groups"].values()]
-print(group_layouts)
-
 groups = c.get_groups()
-keys = list(groups.keys())
-layouts: str = groups[keys[0]]["layouts"]
+layouts: list[str] = next(iter(groups.values()))["layouts"]
 
 folder = f"{pathlib.Path(inspect.getfile(InteractiveCommandClient)).parent.parent}/resources/layout-icons/"
 icons = os.listdir(folder)
