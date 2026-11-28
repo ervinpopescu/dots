@@ -161,7 +161,6 @@ set-option -g @catppuccin_date_time_text "%Y-%m-%d %H:%M"
 #### RESTORE SESSION ####
 
 set-option -g @plugin 'tmux-plugins/tmux-resurrect'
-set-option -g @plugin 'tmux-plugins/tmux-continuum'
 set-option -g @continuum-restore 'on'
 
 #### CONFIG AUTO-RELOAD ####
@@ -181,5 +180,8 @@ set-option -g @plugin 'sainnhe/tmux-fzf'
 set-option -g @plugin 'tmux-plugins/tmux-open'
 
 #####################################################
+
+# Load continuum last so later plugins cannot overwrite its autosave status-right hook.
+set-option -g @plugin 'tmux-plugins/tmux-continuum'
 
 run '~/.config/tmux/plugins/tpm/tpm'
