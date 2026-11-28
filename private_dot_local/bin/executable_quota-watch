@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Recommend the worker model from quota-axi and exit when that recommendation changes.
+
+quota-watch --once   print the current recommendation and exit
+quota-watch          poll every 15 min; print one line and exit on a change
+                     (or when Claude, the planner, is at or below 5%)
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+CODEX = "openai-codex/gpt-6-luna:high"
+GEMINI = "antigravity/gemini-4-hydrogen:high"
+GEMINI_FLASH = "antigravity/gemini-3-8-flash:high"
+DEFAULT_GOOGLE_MODEL = "google/gemini-4-hydrogen:medium"
+DEFAULT_GOOGLE_DAILY_USD = 100.0
+DEFAULT_GOOGLE_RPD = 10000
+RECENT_429_SECS = 600
+
+
+def snapshot():
+    raw = subprocess.run(
+        ["npx", "-y", "quota-axi", "--json"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd="/tmp",
+    ).stdout
+    idx = raw.find("{")
+    if idx < 0:
+        raise ValueError("no JSON object in quota-axi output")
+    data = json.loads(raw[idx:])
+    providers = data.get("providers")
+    if not isinstance(providers, list):
+        raise ValueError("missing 'providers' in quota-axi output")
+    out = {}
+    for p in providers:
+        prov = p.get("provider")
+        if not prov:
+            continue
+        windows = {
+            w["id"]: w for w in (p.get("windows") or []) if isinstance(w, dict) and "id" in w
+        }
+        for e in (p.get("quotaSemantics") or {}).get("effectiveAvailability") or []:
+            if isinstance(e, dict) and e.get("scope"):
+                out[(prov, e["scope"])] = (e, windows)
+    return out
+
+
+def _pct(entry):
+    if not entry:
+        return 0
+    val = entry[0].get("effectivePercentRemaining")
+    return 0 if val is None else val
+
+
+def at_risk(entry):
+    if not entry:
+        return True
+    e, windows = entry
+    if _pct(entry) <= 15:
+        return True
+    run = e.get("runway") or {}
+    win = windows.get(run.get("limitingWindowId"))
+    if run.get("projectedExhaustedAt") and win and win.get("resetsAt"):
+
+        def t(s):
+            return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+        return t(run["projectedExhaustedAt"]) < t(win["resetsAt"])
+    return False
+
+
+def has_google_key(auth_path=None, env=None):
+    env = os.environ if env is None else env
+    if (env.get("GEMINI_API_KEY") or "").strip():
+        return True
+    p = pathlib.Path(auth_path) if auth_path else pathlib.Path.home() / ".pi/agent/auth.json"
+    if not p.is_file():
+        return False
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    g = data.get("google") if isinstance(data, dict) else None
+    if isinstance(g, str):
+        return bool(g.strip())
+    if isinstance(g, dict):
+        return bool((g.get("key") or g.get("api_key") or "").strip())
+    return False
+
+
+def scan_google_usage(sessions_dir=None, now=None):
+    now_dt = now or datetime.now(timezone.utc)
+    day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    cutoff_429 = now_dt.timestamp() - RECENT_429_SECS
+    mtime_floor = min(day_start.timestamp(), cutoff_429)
+    root = (
+        pathlib.Path(sessions_dir) if sessions_dir else pathlib.Path.home() / ".pi/agent/sessions"
+    )
+    reqs = 0
+    spent = 0.0
+    recent_429 = False
+    if not root.is_dir():
+        return {"reqs": 0, "spent": 0.0, "recent_429": False}
+
+    for path in root.rglob("*.jsonl"):
+        try:
+            if path.stat().st_mtime < mtime_floor:
+                continue
+            with path.open("r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if '"google"' not in line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if obj.get("type") != "message":
+                        continue
+                    msg = obj.get("message") or {}
+                    if msg.get("role") != "assistant" or msg.get("provider") != "google":
+                        continue
+                    ts_raw = obj.get("timestamp")
+                    if not ts_raw:
+                        continue
+                    try:
+                        ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                    except ValueError:
+                        continue
+                    if ts >= day_start:
+                        reqs += 1
+                        cost = ((msg.get("usage") or {}).get("cost") or {}).get("total")
+                        if isinstance(cost, (int, float)):
+                            spent += float(cost)
+                    if ts.timestamp() >= cutoff_429:
+                        err = str(msg.get("errorMessage") or "")
+                        if "429" in err or "RESOURCE_EXHAUSTED" in err.upper():
+                            recent_429 = True
+        except OSError:
+            continue
+    return {"reqs": reqs, "spent": spent, "recent_429": recent_429}
+
+
+def google_status(auth_path=None, sessions_dir=None, env=None, now=None):
+    env = os.environ if env is None else env
+    key_ok = has_google_key(auth_path=auth_path, env=env)
+    usage = scan_google_usage(sessions_dir=sessions_dir, now=now)
+    daily_usd = float(env.get("GOOGLE_DAILY_USD", DEFAULT_GOOGLE_DAILY_USD))
+    rpd = int(float(env.get("GOOGLE_RPD", DEFAULT_GOOGLE_RPD)))
+    if not key_ok:
+        pct = None
+        label = "off"
+    elif usage["recent_429"]:
+        pct = 0
+        label = "429"
+    else:
+        caps = []
+        if daily_usd > 0:
+            caps.append(max(0.0, (1.0 - usage["spent"] / daily_usd) * 100.0))
+        if rpd > 0:
+            caps.append(max(0.0, (1.0 - usage["reqs"] / rpd) * 100.0))
+        pct = max(0, min(100, int(min(caps)))) if caps else 100
+        label = f"{pct}%"
+    return {
+        "key_ok": key_ok,
+        "pct": pct,
+        "label": label,
+        "reqs": usage["reqs"],
+        "spent": usage["spent"],
+        "recent_429": usage["recent_429"],
+    }
+
+
+def decide(snap, prev, google=None, env=None):
+    env = os.environ if env is None else env
+    g = google_status(env=env) if google is None else google
+    codex = snap.get(("codex", "all_models"))
+    cx = _pct(codex)
+    gem = _pct(snap.get(("agy", "gemini")))
+    claude = _pct(snap.get(("claude", "all_models")))
+    if cx > 30:
+        model = CODEX
+    elif at_risk(codex):
+        model = GEMINI if gem > 10 else GEMINI_FLASH
+    else:
+        # 15-30%: keep Codex/Antigravity choice, but recover immediately from Google/PAUSE
+        model = prev if prev in (CODEX, GEMINI, GEMINI_FLASH) else CODEX
+    if cx <= 15 and gem <= 10:
+        if g["key_ok"] and not g["recent_429"] and (g["pct"] or 0) > 0:
+            model = env.get("QUOTA_WATCH_GOOGLE_MODEL") or DEFAULT_GOOGLE_MODEL
+        else:
+            model = "PAUSE (all low)"
+    return model, cx, gem, claude, g
+
+
+def planner_state(claude, prev=None):
+    if claude <= 5:
+        return "low"
+    if prev == "low" and claude < 20:
+        return "low"
+    return "ok"
+
+
+def stamp():
+    return datetime.now(timezone.utc).strftime("%H:%M:%SZ")
+
+
+def main():
+    args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        print(__doc__.strip())
+        return
+    if any(a not in ("--once",) for a in args):
+        sys.exit(f"unknown argument(s): {' '.join(args)}\n\n{__doc__.strip()}")
+    once = "--once" in args
+    prev_model = None
+    prev_planner = None
+    first = True
+    while True:
+        try:
+            model, cx, gem, claude, g = decide(snapshot(), prev_model)
+        except Exception as exc:  # transient quota-axi failure: retry next cycle
+            if once:
+                sys.exit(f"quota check failed: {exc}")
+            print(f"quota check failed: {exc}", file=sys.stderr, flush=True)
+            time.sleep(900)
+            continue
+        planner = planner_state(claude, prev_planner)
+        g_info = f"google={g['label']} google_reqs={g['reqs']} google_spent=${g['spent']:.2f}"
+        if first:
+            print(
+                f"{stamp()} baseline model={model} codex={cx}% gemini={gem}% claude={claude}% planner={planner} {g_info}",
+                flush=True,
+            )
+            first = False
+            if once:
+                return
+        elif model != prev_model or planner != prev_planner:
+            print(
+                f"{stamp()} CHANGE model={model} (was {prev_model}) codex={cx}% gemini={gem}% claude={claude}% planner={planner} {g_info}",
+                flush=True,
+            )
+            return
+        prev_model = model
+        prev_planner = planner
+        time.sleep(900)
+
+
+if __name__ == "__main__":
+    main()
