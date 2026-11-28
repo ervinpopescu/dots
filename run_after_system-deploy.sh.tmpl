@@ -225,18 +225,29 @@ install_file() {
       fi
 
       if [ "$install_ok" -ne 1 ]; then
-        echo "WARN: needs sudo or service account for $display_path"
+        echo "ERROR: failed to install $display_path" >&2
+        return 1
       fi
     elif [ "$meta_differs" -eq 1 ]; then
       # Keep permissions and ownership correct even when file contents are unchanged.
       if [ -n "$DEST_ROOT" ]; then
-        chmod "$mode" "$dest" 2>/dev/null || true
-        if [ "$(id -u)" -eq 0 ]; then
-          chown "$owner:$group" "$dest" 2>/dev/null || true
+        if ! chmod "$mode" "$dest" 2>/dev/null; then
+          echo "ERROR: failed to chmod $display_path" >&2
+          return 1
+        fi
+        if [ "$(id -u)" -eq 0 ] && ! chown "$owner:$group" "$dest" 2>/dev/null; then
+          echo "ERROR: failed to chown $display_path" >&2
+          return 1
         fi
       else
-        sudo chmod "$mode" "$dest" 2>/dev/null || true
-        sudo chown "$owner:$group" "$dest" 2>/dev/null || true
+        if ! sudo chmod "$mode" "$dest" 2>/dev/null; then
+          echo "ERROR: failed to chmod $display_path" >&2
+          return 1
+        fi
+        if ! sudo chown "$owner:$group" "$dest" 2>/dev/null; then
+          echo "ERROR: failed to chown $display_path" >&2
+          return 1
+        fi
       fi
     fi
   fi
@@ -252,7 +263,7 @@ deploy_tree() {
     fi
   done
   while IFS= read -r -d '' src; do
-    install_file "$src" "${src#"$source_root"}"
+    install_file "$src" "${src#"$source_root"}" || return 1
   done < <(find "${find_args[@]}" -print0)
 }
 
@@ -293,9 +304,15 @@ if [ -d "$SERVER_DIR" ]; then
       else
         echo "Removing decommissioned server config: $stale"
         if [ -n "$DEST_ROOT" ]; then
-          rm -rf "$target_stale" || echo "WARN: failed to remove $target_stale"
+          if ! rm -rf "$target_stale"; then
+            echo "ERROR: failed to remove $target_stale" >&2
+            exit 1
+          fi
         else
-          sudo rm -rf "$target_stale"
+          if ! sudo rm -rf "$target_stale"; then
+            echo "ERROR: failed to remove $target_stale" >&2
+            exit 1
+          fi
         fi
       fi
     fi

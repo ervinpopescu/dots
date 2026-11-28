@@ -340,6 +340,49 @@ for mode in 'rebase' 'rebase --autostash' 'rebase --autostash --update-refs' 're
 done
 run_rebase_case 'rebase' 0 1 0
 run_rebase_case 'rebase' 0 0 1
+# System deployment failures propagate through the rendered hook.
+chezmoi -S "$REPO_ROOT" execute-template --file run_after_system-deploy.sh.tmpl > "$TMP_DIR/deploy.sh"
+mkdir -p "$TMP_DIR/source/system/etc/test" "$TMP_DIR/target/etc/test" "$TMP_DIR/fail-bin"
+printf new > "$TMP_DIR/source/system/etc/test/new.conf"
+printf old > "$TMP_DIR/target/etc/test/new.conf"
+printf '#!/bin/sh\nexit 1\n' > "$TMP_DIR/fail-bin/install"
+chmod +x "$TMP_DIR/fail-bin/install"
+if PATH="$TMP_DIR/fail-bin:$PATH" SYSTEM_SOURCE_DIR="$TMP_DIR/source" SYSTEM_TARGET_DIR="$TMP_DIR/target" bash "$TMP_DIR/deploy.sh" >/dev/null 2>&1; then
+  exit 1
+fi
+
+printf same > "$TMP_DIR/source/system/etc/test/same.conf"
+printf same > "$TMP_DIR/target/etc/test/same.conf"
+chmod 600 "$TMP_DIR/target/etc/test/same.conf"
+printf '#!/bin/sh\nexit 1\n' > "$TMP_DIR/fail-bin/chmod"
+chmod +x "$TMP_DIR/fail-bin/chmod"
+if PATH="$TMP_DIR/fail-bin:$PATH" SYSTEM_SOURCE_DIR="$TMP_DIR/source" SYSTEM_TARGET_DIR="$TMP_DIR/target" bash "$TMP_DIR/deploy.sh" >/dev/null 2>&1; then
+  exit 1
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+  printf '#!/bin/sh\nexit 0\n' > "$TMP_DIR/fail-bin/chmod"
+  printf '#!/bin/sh\nexit 1\n' > "$TMP_DIR/fail-bin/chown"
+  chmod +x "$TMP_DIR/fail-bin/chmod" "$TMP_DIR/fail-bin/chown"
+  if PATH="$TMP_DIR/fail-bin:$PATH" SYSTEM_SOURCE_DIR="$TMP_DIR/source" SYSTEM_TARGET_DIR="$TMP_DIR/target" bash "$TMP_DIR/deploy.sh" >/dev/null 2>&1; then
+    exit 1
+  fi
+fi
+
+mkdir -p "$TMP_DIR/source/system/hetzner" "$TMP_DIR/target/etc/systemd/system/transmission.service.d"
+rm -f "$TMP_DIR/source/system/etc/test/new.conf" "$TMP_DIR/target/etc/test/new.conf"
+printf '#!/bin/sh\nexit 0\n' > "$TMP_DIR/fail-bin/chmod"
+chmod +x "$TMP_DIR/fail-bin/chmod"
+printf stale > "$TMP_DIR/target/etc/systemd/system/transmission.service.d/override.conf"
+printf '#!/bin/sh\nexit 1\n' > "$TMP_DIR/fail-bin/rm"
+chmod +x "$TMP_DIR/fail-bin/rm"
+set +e
+stale_output="$(PATH="$TMP_DIR/fail-bin:$PATH" SYSTEM_SOURCE_DIR="$TMP_DIR/source" SYSTEM_TARGET_DIR="$TMP_DIR/target" bash "$TMP_DIR/deploy.sh" 2>&1)"
+stale_status=$?
+set -e
+[ "$stale_status" -ne 0 ]
+! grep -q 'return: can only' <<< "$stale_output"
+grep -q 'ERROR: failed to remove' <<< "$stale_output"
 # Qtile and hook fixes are structural and keep the safe state boundary.
 assert_contains "$REPO_ROOT/dot_config/qtile-wl/modules/functions.py" 'groups = list(qtile.groups)'
 assert_contains "$REPO_ROOT/dot_config/qtile-wl/modules/hooks/misc.py" 'os.makedirs(state_dir, exist_ok=True)'
