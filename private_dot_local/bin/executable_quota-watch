@@ -8,6 +8,7 @@ quota-watch          poll every 15 min; print one line and exit on a change
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import time
@@ -23,12 +24,15 @@ RECENT_429_SECS = 600
 
 
 def snapshot():
+    quota_axi = shutil.which("quota-axi")
+    cmd = [quota_axi, "--json"] if quota_axi else ["npx", "-y", "quota-axi", "--json"]
     raw = subprocess.run(
-        ["npx", "-y", "quota-axi", "--json"],
+        cmd,
         capture_output=True,
         text=True,
         timeout=120,
         cwd="/tmp",
+        check=False,
     ).stdout
     idx = raw.find("{")
     if idx < 0:
