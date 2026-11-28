@@ -146,7 +146,7 @@ async function openInTmux(
 		void _err;
 	}
 
-	const inspectorCmd = `"${process.execPath}" "${runnerPath}" --async-dir "${run.asyncDir}" --run-id "${run.id}" --allow-steer true --allow-stop true`;
+	const inspectorCmd = `"${process.execPath}" "${runnerPath}" --async-dir "${run.asyncDir}" --run-id "${run.id}" --allow-steer false --allow-stop false`;
 	const outputLogCmd = `sh -c 'while [ ! -f "${run.outputFile}" ]; do sleep 0.2; done; less +F "${run.outputFile}"; exec $SHELL'`;
 
 	if (options.split) {
