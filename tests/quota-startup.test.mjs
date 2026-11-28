@@ -3,7 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import quotaStartup from "../dot_pi/private_agent/extensions/quota-startup.ts";
+import quotaStartup, {
+  googleDailyCapUsd,
+  scanGoogleSpentTodayUsd,
+} from "../dot_pi/private_agent/extensions/quota-startup.ts";
 
 function withEnv(values, fn) {
   const prev = new Map();
@@ -22,7 +25,7 @@ function withEnv(values, fn) {
     });
 }
 
-function setupFixture() {
+function setupFixture(options) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "quota-startup-test-"));
   const runtimeDir = path.join(root, "runtime");
   const binDir = path.join(root, ".local", "bin");
@@ -30,13 +33,16 @@ function setupFixture() {
   fs.mkdirSync(binDir, { recursive: true });
 
   const handlers = new Map();
-  quotaStartup({
-    on(name, handler) {
-      handlers.set(name, handler);
+  quotaStartup(
+    {
+      on(name, handler) {
+        handlers.set(name, handler);
+      },
     },
-  });
+    options,
+  );
 
-  const runBeforeStart = (sections = {}) => {
+  const runBeforeStart = (sections = {}, ctx = {}) => {
     const event = {
       type: "before_agent_start",
       messageType: "user",
@@ -45,7 +51,7 @@ function setupFixture() {
       systemPromptOptions: { sections },
     };
     return handlers
-      .get("before_agent_start")(event, {})
+      .get("before_agent_start")(event, ctx)
       .then((res) => ({ event, res }));
   };
 
@@ -161,6 +167,317 @@ test("fails open quietly when quota-watch errors or is missing", async () => {
         );
       },
     );
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+function makeCtx(provider) {
+  const notifications = [];
+  let aborted = false;
+  return {
+    model: provider ? { provider } : undefined,
+    ui: {
+      notify(message, type) {
+        notifications.push({ message, type });
+      },
+    },
+    abort() {
+      aborted = true;
+    },
+    get aborted() {
+      return aborted;
+    },
+    notifications,
+  };
+}
+
+function sessionLine({
+  type = "message",
+  role = "assistant",
+  provider = "google",
+  timestamp = "2026-06-15T12:00:00.000Z",
+  total = 0,
+}) {
+  return JSON.stringify({
+    type,
+    timestamp,
+    message: {
+      role,
+      provider,
+      usage: { cost: { total } },
+    },
+  });
+}
+
+test("scanGoogleSpentTodayUsd filters stale mtime, pre-midnight entries, and non-google providers", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "quota-scan-test-"));
+  const sessionsDir = path.join(root, "sessions");
+  const nestedDir = path.join(sessionsDir, "proj-a", "run-0");
+  fs.mkdirSync(nestedDir, { recursive: true });
+
+  const now = new Date("2026-06-15T15:30:00.000Z");
+  const beforeMidnight = new Date("2026-06-14T23:59:59.000Z");
+  const todayTime = new Date("2026-06-15T12:00:00.000Z");
+
+  const staleFile = path.join(sessionsDir, "stale.jsonl");
+  fs.writeFileSync(
+    staleFile,
+    `${sessionLine({ total: 99.5, timestamp: "2026-06-15T01:00:00.000Z" })}\n`,
+  );
+  fs.utimesSync(staleFile, beforeMidnight, beforeMidnight);
+
+  const activeFile = path.join(nestedDir, "session.jsonl");
+  fs.writeFileSync(
+    activeFile,
+    [
+      "not-json-at-all",
+      sessionLine({ total: 20, timestamp: "2026-06-14T23:59:59.999Z" }),
+      sessionLine({ provider: "openai-codex", total: 40 }),
+      sessionLine({ provider: "antigravity", total: 30 }),
+      sessionLine({ type: "compaction", total: 15 }),
+      sessionLine({ role: "user", total: 12 }),
+      sessionLine({ total: 12.25, timestamp: "2026-06-15T00:00:00.000Z" }),
+      sessionLine({ total: 38.5, timestamp: "2026-06-15T14:00:00.000Z" }),
+    ].join("\n") + "\n",
+  );
+  fs.utimesSync(activeFile, todayTime, todayTime);
+
+  try {
+    const spent = scanGoogleSpentTodayUsd(sessionsDir, now);
+    assert.equal(spent, 50.75);
+    assert.equal(scanGoogleSpentTodayUsd(path.join(root, "missing"), now), 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("input blocks google when spent >= 50 and allows openai-codex", () => {
+  const f = setupFixture({ spentFn: () => 50 });
+  try {
+    const googleCtx = makeCtx("google");
+    const googleRes = f.handlers.get("input")(
+      { type: "input", text: "hi" },
+      googleCtx,
+    );
+    assert.deepEqual(googleRes, { action: "handled" });
+    assert.equal(googleCtx.notifications.length, 1);
+    assert.equal(googleCtx.notifications[0].type, "error");
+
+    const codexCtx = makeCtx("openai-codex");
+    const codexRes = f.handlers.get("input")(
+      { type: "input", text: "hi" },
+      codexCtx,
+    );
+    assert.equal(codexRes, undefined);
+    assert.equal(codexCtx.notifications.length, 0);
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("before_agent_start and turn_start abort google at cap while preserving baseline otherwise", async () => {
+  let spent = 52;
+  const f = setupFixture({ spentFn: () => spent });
+  const cachePath = path.join(f.runtimeDir, "quota-watch-cache.txt");
+  fs.writeFileSync(cachePath, "12:00:00Z baseline model=cached-ok\n");
+
+  try {
+    await withEnv({ XDG_RUNTIME_DIR: f.runtimeDir, HOME: f.root }, async () => {
+      const googleCtx = makeCtx("google");
+      const blocked = await f.runBeforeStart({}, googleCtx);
+      assert.equal(blocked.res, undefined);
+      assert.equal(
+        blocked.event.systemPromptOptions.sections.quota_baseline,
+        undefined,
+      );
+      assert.equal(googleCtx.aborted, true);
+      assert.equal(googleCtx.notifications[0].type, "error");
+
+      const turnCtx = makeCtx("google");
+      f.handlers.get("turn_start")(
+        { type: "turn_start", turnIndex: 0, timestamp: 1 },
+        turnCtx,
+      );
+      assert.equal(turnCtx.aborted, true);
+      assert.equal(turnCtx.notifications[0].type, "error");
+
+      // Non-Google still gets baseline even when Google spend >= 50
+      const codexCtx = makeCtx("openai-codex");
+      const allowedCodex = await f.runBeforeStart({}, codexCtx);
+      assert.equal(codexCtx.aborted, false);
+      assert.equal(
+        allowedCodex.event.systemPromptOptions.sections.quota_baseline,
+        "12:00:00Z baseline model=cached-ok",
+      );
+
+      // Google under cap gets baseline and is not aborted
+      spent = 10;
+      f.handlers.get("session_start")();
+      const underCapCtx = makeCtx("google");
+      const allowedGoogle = await f.runBeforeStart({}, underCapCtx);
+      assert.equal(underCapCtx.aborted, false);
+      assert.equal(
+        allowedGoogle.event.systemPromptOptions.sections.quota_baseline,
+        "12:00:00Z baseline model=cached-ok",
+      );
+    });
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("tool_call blocks google parent and google subagent/OrchestrationCreate while allowing non-google", () => {
+  const f = setupFixture({ spentFn: () => 50 });
+  const toolCall = f.handlers.get("tool_call");
+  const cacheWarm = f.handlers.get("cache_warming_decision");
+
+  try {
+    // Parent on google: blocks any tool call and stops cache warming
+    const googleCtx = makeCtx("google");
+    const directRes = toolCall(
+      { type: "tool_call", toolCallId: "1", toolName: "bash", input: {} },
+      googleCtx,
+    );
+    assert.equal(directRes.block, true);
+    assert.equal(directRes.terminate, true);
+    assert.deepEqual(cacheWarm({ type: "cache_warming_decision" }, googleCtx), {
+      action: "stop",
+    });
+
+    // Parent on openai-codex: blocks subagent/OrchestrationCreate targeting google/*
+    const codexCtx = makeCtx("openai-codex");
+    assert.equal(
+      cacheWarm({ type: "cache_warming_decision" }, codexCtx),
+      undefined,
+    );
+    assert.equal(
+      toolCall(
+        { type: "tool_call", toolCallId: "2", toolName: "bash", input: {} },
+        codexCtx,
+      ),
+      undefined,
+    );
+
+    const subDirect = toolCall(
+      {
+        type: "tool_call",
+        toolCallId: "3",
+        toolName: "subagent",
+        input: { model: "Google/gemini-4-hydrogen:medium" },
+      },
+      codexCtx,
+    );
+    assert.equal(subDirect.block, true);
+    assert.equal(subDirect.terminate, true);
+
+    const subTasks = toolCall(
+      {
+        type: "tool_call",
+        toolCallId: "4",
+        toolName: "subagent",
+        input: {
+          args: {
+            tasks: [
+              { model: "antigravity/gemini-4-hydrogen:high" },
+              { model: "google/gemini-3-8-flash" },
+            ],
+          },
+        },
+      },
+      codexCtx,
+    );
+    assert.equal(subTasks.block, true);
+    assert.equal(subTasks.terminate, true);
+
+    const orchDirect = toolCall(
+      {
+        type: "tool_call",
+        toolCallId: "5",
+        toolName: "OrchestrationCreate",
+        input: { model: "google/gemini-4-hydrogen:medium" },
+      },
+      codexCtx,
+    );
+    assert.equal(orchDirect.block, true);
+    assert.equal(orchDirect.terminate, true);
+
+    const orchWork = toolCall(
+      {
+        type: "tool_call",
+        toolCallId: "6",
+        toolName: "OrchestrationCreate",
+        input: {
+          work: [
+            { model: "openai-codex/gpt-6-luna:high" },
+            { model: "GOOGLE/gemini-4-hydrogen:medium" },
+          ],
+        },
+      },
+      codexCtx,
+    );
+    assert.equal(orchWork.block, true);
+    assert.equal(orchWork.terminate, true);
+
+    // Allows antigravity and openai-codex targets
+    assert.equal(
+      toolCall(
+        {
+          type: "tool_call",
+          toolCallId: "7",
+          toolName: "subagent",
+          input: {
+            args: { tasks: [{ model: "antigravity/gemini-4-hydrogen:high" }] },
+          },
+        },
+        codexCtx,
+      ),
+      undefined,
+    );
+    assert.equal(
+      toolCall(
+        {
+          type: "tool_call",
+          toolCallId: "8",
+          toolName: "OrchestrationCreate",
+          input: { work: [{ model: "openai-codex/gpt-6-luna:high" }] },
+        },
+        codexCtx,
+      ),
+      undefined,
+    );
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("GOOGLE_DAILY_USD env override controls cap and 0 disables", async () => {
+  assert.equal(googleDailyCapUsd({}), 50);
+  assert.equal(googleDailyCapUsd({ GOOGLE_DAILY_USD: "" }), 50);
+  assert.equal(googleDailyCapUsd({ GOOGLE_DAILY_USD: "10" }), 10);
+  assert.equal(googleDailyCapUsd({ GOOGLE_DAILY_USD: "0" }), undefined);
+  assert.equal(googleDailyCapUsd({ GOOGLE_DAILY_USD: "-5" }), undefined);
+  assert.equal(googleDailyCapUsd({ GOOGLE_DAILY_USD: "nope" }), undefined);
+
+  const f = setupFixture({ spentFn: () => 10 });
+  const googleCtx = makeCtx("google");
+
+  try {
+    await withEnv({ GOOGLE_DAILY_USD: "10" }, () => {
+      assert.deepEqual(
+        f.handlers.get("input")({ type: "input", text: "hi" }, googleCtx),
+        {
+          action: "handled",
+        },
+      );
+    });
+
+    await withEnv({ GOOGLE_DAILY_USD: "0" }, () => {
+      assert.equal(
+        f.handlers.get("input")({ type: "input", text: "hi" }, googleCtx),
+        undefined,
+      );
+    });
   } finally {
     fs.rmSync(f.root, { recursive: true, force: true });
   }
