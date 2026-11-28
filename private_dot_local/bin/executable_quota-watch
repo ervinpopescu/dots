@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 CODEX = "openai-codex/gpt-6-luna:high"
 GEMINI = "antigravity/gemini-4-hydrogen:high"
@@ -75,7 +75,8 @@ def at_risk(entry):
         def t(s):
             return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
-        return t(run["projectedExhaustedAt"]) < t(win["resetsAt"])
+        remaining = t(run["projectedExhaustedAt"]) - datetime.now(timezone.utc)
+        return timedelta(0) <= remaining <= timedelta(hours=24)
     return False
 
 
@@ -187,18 +188,15 @@ def decide(snap, prev, google=None, env=None):
     cx = _pct(codex)
     gem = _pct(snap.get(("agy", "gemini")))
     claude = _pct(snap.get(("claude", "all_models")))
-    if cx > 30:
+    agy = snap.get(("agy", "gemini"))
+    if cx > 15:
         model = CODEX
-    elif at_risk(codex):
-        model = GEMINI if gem > 10 else GEMINI_FLASH
+    elif gem > 10 and not at_risk(agy):
+        model = GEMINI
+    elif g["key_ok"] and not g["recent_429"] and (g["pct"] or 0) > 0:
+        model = env.get("QUOTA_WATCH_GOOGLE_MODEL") or DEFAULT_GOOGLE_MODEL
     else:
-        # 15-30%: keep Codex/Antigravity choice, but recover immediately from Google/PAUSE
-        model = prev if prev in (CODEX, GEMINI, GEMINI_FLASH) else CODEX
-    if cx <= 15 and gem <= 10:
-        if g["key_ok"] and not g["recent_429"] and (g["pct"] or 0) > 0:
-            model = env.get("QUOTA_WATCH_GOOGLE_MODEL") or DEFAULT_GOOGLE_MODEL
-        else:
-            model = "PAUSE (all low)"
+        model = "PAUSE (all low)"
     return model, cx, gem, claude, g
 
 
