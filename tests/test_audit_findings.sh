@@ -1,0 +1,343 @@
+#!/bin/bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+assert_contains() {
+  local file="$1" needle="$2"
+  grep -Fq -- "$needle" "$file"
+}
+# lf file operations never re-evaluate selected names and preserve --.
+! grep -q 'eval mv\|eval cp' "$REPO_ROOT/dot_config/lf/lfrc"
+assert_contains "$REPO_ROOT/dot_config/lf/lfrc" 'mv -iv -- "$x" "$dest"'
+assert_contains "$REPO_ROOT/dot_config/lf/lfrc" 'cp -ivr -- "$x" "$dest"'
+
+# LazyGit form values cross the outer shell through a literal heredoc.
+assert_contains "$REPO_ROOT/dot_config/lazygit/config.yml.tmpl" '{{ `{{.Form.Remote}}` }}'
+assert_contains "$REPO_ROOT/dot_config/lazygit/config.yml.tmpl" "<<'LAZYGIT_ARGS:'"
+! grep -q '| quote}}' "$REPO_ROOT/dot_config/lazygit/config.yml.tmpl"
+chezmoi -S "$REPO_ROOT" execute-template --file dot_config/lazygit/config.yml.tmpl > "$TMP_DIR/lazygit.yml"
+REF_REPO="$TMP_DIR/ref-repo"
+git init -q "$REF_REPO"
+TEST_REMOTES=(
+  'origin$(touch${IFS}lazygit-pwn)'
+  'origin`touch${IFS}lazygit-pwn`'
+  "origin'apostrophe'"
+)
+TEST_BRANCHES=(
+  'feature/$(touch${IFS}lazygit-pwn)'
+  'feature/`touch${IFS}lazygit-pwn`'
+  "feature/'apostrophe'"
+)
+mkdir -p "$TMP_DIR/bin"
+cat > "$TMP_DIR/bin/fzf" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$TEST_BRANCH"
+EOF
+cat > "$TMP_DIR/bin/git" <<'EOF'
+#!/bin/sh
+if [ "$1" = for-each-ref ]; then exit 0; fi
+if [ "$1" = push ]; then
+  IFS= read -r interactive_input || exit 1
+  [ "$interactive_input" = "interactive-input" ] || exit 1
+fi
+printf '%s\n' "$@" > "$TMP_DIR/git-args"
+EOF
+chmod +x "$TMP_DIR/bin/fzf" "$TMP_DIR/bin/git"
+test_path="$TMP_DIR/bin:$PATH"
+export TMP_DIR
+for i in "${!TEST_REMOTES[@]}"; do
+  TEST_REMOTE="${TEST_REMOTES[$i]}"
+  TEST_BRANCH="${TEST_BRANCHES[$i]}"
+  export TEST_REMOTE TEST_BRANCH
+  git -C "$REF_REPO" check-ref-format "refs/heads/$TEST_BRANCH"
+  git -C "$REF_REPO" check-ref-format "refs/remotes/$TEST_REMOTE/$TEST_BRANCH"
+  python3 - "$TMP_DIR/lazygit.yml" "$TMP_DIR/lazygit-command.sh" <<'PY'
+import os
+import pathlib
+import sys
+import yaml
+
+config = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text())
+command = config["customCommands"][0]["command"]
+for placeholder, value in {
+    "{{.Form.Remote}}": os.environ["TEST_REMOTE"],
+    "{{.Form.PushMode}}": "push",
+    "{{.SelectedLocalBranch.Name}}": os.environ["TEST_BRANCH"],
+}.items():
+    command = command.replace(placeholder, value)
+pathlib.Path(sys.argv[2]).write_text(command)
+PY
+  rm -f "$TMP_DIR/lazygit-pwn"
+  lazygit_command="$(cat "$TMP_DIR/lazygit-command.sh")"
+  printf 'interactive-input\n' |
+    (cd "$TMP_DIR" && PATH="$test_path" bash -c "$lazygit_command") >/dev/null
+  [ ! -e "$TMP_DIR/lazygit-pwn" ]
+  grep -Fq "$TEST_REMOTE" "$TMP_DIR/git-args"
+  grep -Fq "$TEST_BRANCH" "$TMP_DIR/git-args"
+done
+
+# Render the real credential templates with hostile values and check their consumers.
+! grep -q '| quote' "$REPO_ROOT/.chezmoi.toml.tmpl"
+! grep -q '| quote' "$REPO_ROOT/dot_config/zsh/env/vars.zsh.tmpl"
+credential_value="$(python3 - "$TMP_DIR/credential-marker" <<'PY'
+import sys
+
+sys.stdout.write(
+    "a'apostrophe\"double\\backslash\n"
+    "bell\a vertical-tab\v control\x01 $(touch %s) `touch %s` end"
+    % (sys.argv[1], sys.argv[1] + "-backtick")
+)
+PY
+)"
+
+render_profile_credentials() {
+  local profile="$1"
+  local hostname="$profile"
+  [ "$profile" = "hetzner" ] && hostname=aslan
+  local data
+  data="$(python3 - "$profile" "$hostname" "$credential_value" <<'PY'
+import json
+import sys
+
+profile, hostname, value = sys.argv[1:]
+profiles = {"lenovo", "cloudtop", "macbook", "hp", "hetzner"}
+assert profile in profiles
+print(json.dumps({
+    "chezmoi": {
+        "hostname": hostname,
+        "sourceDir": "/owned/chezmoi-source",
+        "osRelease": {"id": "arch"},
+    },
+    "machine": profile,
+    "is_lenovo": profile == "lenovo",
+    "is_cloudtop": profile == "cloudtop",
+    "is_macbook": profile == "macbook",
+    "is_hp": profile == "hp",
+    "is_hetzner": profile == "hetzner",
+    "is_server": profile == "hetzner",
+    "is_linux": profile != "macbook",
+    "has_wayland": profile == "lenovo",
+    "has_battery": profile in {"lenovo", "macbook", "hp"},
+    "openweather_api_key": value,
+    "opensubtitles_api_key": value,
+    "opensubtitles_username": value,
+    "opensubtitles_password": value,
+    "tstruct_token": value,
+    "gemini_api_key": value,
+    "fact_table": value,
+}))
+PY
+)"
+  local profile_home="$TMP_DIR/home-$profile" profile_config="$TMP_DIR/config-$profile"
+  mkdir -p "$profile_home" "$profile_config"
+  HOME="$profile_home" XDG_CONFIG_HOME="$profile_config" \
+    chezmoi -S "$REPO_ROOT" execute-template --init --override-data "$data" \
+    --file "$REPO_ROOT/.chezmoi.toml.tmpl" > "$TMP_DIR/$profile.toml"
+  python3 - "$TMP_DIR/$profile.toml" "$credential_value" "$profile" <<'PY'
+import pathlib
+import sys
+import tomllib
+
+parsed = tomllib.loads(pathlib.Path(sys.argv[1]).read_text())
+value, profile = sys.argv[2:]
+for key in (
+    "openweather_api_key",
+    "opensubtitles_api_key",
+    "opensubtitles_username",
+    "opensubtitles_password",
+    "tstruct_token",
+    "gemini_api_key",
+):
+    assert parsed["data"][key] == value, key
+assert parsed["data"]["fact_table"] == (value if profile == "cloudtop" else "")
+PY
+  HOME="$profile_home" XDG_CONFIG_HOME="$profile_config" \
+    chezmoi -S "$REPO_ROOT" execute-template --override-data "$data" \
+    --file "$REPO_ROOT/dot_config/zsh/env/vars.zsh.tmpl" > "$TMP_DIR/$profile.vars"
+  mkdir -p "$TMP_DIR/$profile-values"
+  env -i HOME="$profile_home" XDG_CONFIG_HOME="$profile_config" \
+    XDG_DATA_HOME="$TMP_DIR/$profile-data" XDG_STATE_HOME="$TMP_DIR/$profile-state" \
+    XDG_CACHE_HOME="$TMP_DIR/$profile-cache" XDG_RUNTIME_DIR="$TMP_DIR/$profile-runtime" \
+    bash --noprofile --norc -c '
+      source "$1"
+      printf %s "$OPENSUBTITLES_USERNAME" > "$2/username"
+      printf %s "$OPENSUBTITLES_PASSWORD" > "$2/password"
+      printf %s "$OPENSUBTITLES_API_KEY" > "$2/api-key"
+      printf %s "$TSTRUCT_TOKEN" > "$2/tstruct"
+    ' _ "$TMP_DIR/$profile.vars" "$TMP_DIR/$profile-values"
+  for key in username password api-key tstruct; do
+    cmp -s "$TMP_DIR/$profile-values/$key" <(printf %s "$credential_value")
+  done
+  [ ! -e "$TMP_DIR/credential-marker" ]
+  [ ! -e "$TMP_DIR/credential-marker-backtick" ]
+}
+
+for profile in lenovo cloudtop macbook hp hetzner; do
+  render_profile_credentials "$profile"
+done
+
+# The rendered rebase action maps every mode, preserves fd 3, and handles worktrees.
+python3 - "$TMP_DIR/lazygit.yml" "$TMP_DIR/rebase-command-template" <<'PY'
+import pathlib
+import sys
+import yaml
+
+config = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text())
+pathlib.Path(sys.argv[2]).write_text(config["customCommands"][1]["command"])
+PY
+
+ORIGINAL_PATH="$PATH"
+run_rebase_case() {
+  local mode="$1" worktree="$2" status="$3" cancel="$4"
+  local case_dir="$TMP_DIR/rebase-$mode-$worktree-$status-$cancel"
+  mkdir -p "$case_dir/home" "$case_dir/bin"
+  local repo="$case_dir/repo" wt="$case_dir/worktree" marker="$case_dir/pwn"
+  PATH="$ORIGINAL_PATH" git init -q "$repo"
+  HOME="$case_dir/home" PATH="$ORIGINAL_PATH" git -C "$repo" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit --allow-empty -qm init
+  local base='base/$(touch${IFS}base-pwn)`touch${IFS}base-pwn2`'
+  local selected="feature/'\$(touch\${IFS}selected-pwn)\`touch\${IFS}selected-pwn2\`"
+  PATH="$ORIGINAL_PATH" git -C "$repo" check-ref-format "refs/heads/$base"
+  PATH="$ORIGINAL_PATH" git -C "$repo" check-ref-format "refs/heads/$selected"
+  PATH="$ORIGINAL_PATH" git -C "$repo" branch "$base"
+  PATH="$ORIGINAL_PATH" git -C "$repo" branch "$selected"
+  if [ "$worktree" = 1 ]; then
+    PATH="$ORIGINAL_PATH" git -C "$repo" worktree add -q "$wt" "$selected"
+  fi
+
+  cat > "$case_dir/bin/fzf" <<'EOF'
+#!/bin/sh
+cat >/dev/null
+case "$*" in
+  *"Select base ref"*) [ "${FZF_CANCEL:-0}" = 1 ] || printf '%s\n' "$TEST_BASE" ;;
+  *) [ "${FZF_CANCEL:-0}" = 1 ] || printf '%s\n' "$TEST_SELECTED" ;;
+esac
+EOF
+  cat > "$case_dir/bin/git" <<'EOF'
+#!/bin/sh
+set -eu
+case "$1" in
+  for-each-ref) exit 0 ;;
+  show-ref) exit 1 ;;
+  symbolic-ref) cat "$STUB_DIR/current" ;;
+  rev-parse)
+    if [ "${2:-}" = "--show-toplevel" ]; then printf '%s\n' "$TEST_REPO"; else printf 'deadbeef\n'; fi
+    ;;
+  worktree)
+    if [ "${WORKTREE_MODE:-0}" = 1 ]; then
+      printf 'worktree %s\nHEAD deadbeef\nbranch refs/heads/%s\n\n' "$TEST_WORKTREE" "$TEST_SELECTED"
+    fi
+    ;;
+  rebase)
+    {
+      printf 'cwd=%s\n' "$PWD"
+      printf 'arg=%s\n' "$@"
+    } > "$STUB_DIR/rebase"
+    interactive=0
+    for arg in "$@"; do [ "$arg" = -i ] && interactive=1; done
+    if [ "$interactive" = 1 ]; then
+      "$GIT_EDITOR" "$STUB_DIR/todo"
+    else
+      IFS= read -r line || true
+      printf '%s\n' "$line" > "$STUB_DIR/git-stdin"
+    fi
+    if [ "$WORKTREE_MODE" = 0 ] && [ "$REBASE_STATUS" = 0 ]; then
+      printf '%s\n' "$TEST_SELECTED" > "$STUB_DIR/current"
+    fi
+    exit "$REBASE_STATUS"
+    ;;
+  checkout|switch)
+    printf '%s\n' "$1 $2" > "$STUB_DIR/restore"
+    printf '%s\n' "$2" > "$STUB_DIR/current"
+    ;;
+esac
+EOF
+  cat > "$case_dir/bin/editor" <<'EOF'
+#!/bin/sh
+IFS= read -r line || true
+printf '%s\n' "$line" > "$STUB_DIR/editor-stdin"
+printf '%s\n' "$PWD" > "$STUB_DIR/editor-cwd"
+EOF
+  chmod +x "$case_dir/bin/fzf" "$case_dir/bin/git" "$case_dir/bin/editor"
+  printf '%s\n' current > "$case_dir/current"
+  cp "$case_dir/current" "$case_dir/bin/current"
+  local command
+  command="$(python3 - "$TMP_DIR/rebase-command-template" "$base" "$selected" "$mode" <<'PY'
+import pathlib
+import sys
+
+path, base, selected, mode = sys.argv[1:]
+command = pathlib.Path(path).read_text()
+for placeholder, value in {
+    "{{.Form.Base}}": base,
+    "{{.SelectedLocalBranch.Name}}": selected,
+    "{{.Form.RebaseMode}}": mode,
+}.items():
+    command = command.replace(placeholder, value)
+print(command, end="")
+PY
+)"
+  export PATH="$case_dir/bin:$PATH" STUB_DIR="$case_dir" TEST_REPO="$repo" TEST_WORKTREE="$wt"
+  export TEST_BASE="$base" TEST_SELECTED="$selected" WORKTREE_MODE="$worktree" REBASE_STATUS="$status"
+  if [ "$cancel" = 1 ]; then export FZF_CANCEL=1; else unset FZF_CANCEL; fi
+  export GIT_EDITOR="$case_dir/bin/editor"
+  if [ "$worktree" = 1 ]; then
+    mkdir -p "$wt"
+  fi
+  set +e
+  printf 'git-input\nP' | (cd "$repo" && bash -c "$command") > "$case_dir/output" 2>&1
+  local actual_status=$?
+  set -e
+  if [ "$cancel" = 1 ]; then
+    [ "$actual_status" -eq 0 ]
+    [ ! -e "$case_dir/rebase" ]
+  elif [ "$status" = 0 ]; then
+    [ "$actual_status" -eq 0 ]
+    grep -Fxq 'arg=rebase' "$case_dir/rebase"
+    grep -Fxq "arg=$base" "$case_dir/rebase"
+    case "$mode" in
+      rebase) ;;
+      'rebase --autostash') grep -Fxq 'arg=--autostash' "$case_dir/rebase" ;;
+      'rebase --autostash --update-refs')
+        grep -Fxq 'arg=--autostash' "$case_dir/rebase"
+        grep -Fxq 'arg=--update-refs' "$case_dir/rebase"
+        ;;
+      'rebase -i --autostash')
+        grep -Fxq 'arg=-i' "$case_dir/rebase"
+        grep -Fxq 'arg=--autostash' "$case_dir/rebase"
+        ;;
+    esac
+    if [ "$worktree" = 1 ]; then
+      grep -Fxq "cwd=$wt" "$case_dir/rebase"
+      [ ! -e "$case_dir/restore" ]
+    else
+      grep -Fxq "arg=$selected" "$case_dir/rebase"
+      grep -Fxq 'checkout current' "$case_dir/restore"
+    fi
+    if [ "$mode" = 'rebase -i --autostash' ]; then
+      grep -Fxq git-input "$case_dir/editor-stdin"
+    else
+      grep -Fxq git-input "$case_dir/git-stdin"
+    fi
+    grep -Fxq current "$case_dir/current"
+  else
+    [ "$actual_status" -eq 1 ]
+    grep -Fxq git-input "$case_dir/git-stdin"
+  fi
+  [ ! -e "$marker" ]
+  [ ! -e "$TMP_DIR/base-pwn" ]
+  [ ! -e "$TMP_DIR/base-pwn2" ]
+  [ ! -e "$TMP_DIR/selected-pwn" ]
+  [ ! -e "$TMP_DIR/selected-pwn2" ]
+}
+
+for mode in 'rebase' 'rebase --autostash' 'rebase --autostash --update-refs' 'rebase -i --autostash'; do
+  run_rebase_case "$mode" 0 0 0
+  run_rebase_case "$mode" 1 0 0
+done
+run_rebase_case 'rebase' 0 1 0
+run_rebase_case 'rebase' 0 0 1
+echo "PASS: audit finding regression checks"

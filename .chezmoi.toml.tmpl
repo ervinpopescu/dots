@@ -12,12 +12,12 @@
 {{-   $machine = promptStringOnce . "machine" "Machine profile (lenovo/cloudtop/macbook/hp/hetzner)" -}}
 {{- end -}}
 
-sourceDir = "{{ .chezmoi.sourceDir }}"
+sourceDir = {{ .chezmoi.sourceDir | toJson }}
 encryption = "age"
 
 [data]
-  machine = "{{ $machine }}"
-  hostname = "{{ $hostname }}"
+  machine = {{ $machine | toJson }}
+  hostname = {{ $hostname | toJson }}
   is_lenovo = {{ eq $machine "lenovo" }}
   is_cloudtop = {{ eq $machine "cloudtop" }}
   is_macbook = {{ eq $machine "macbook" }}
@@ -28,14 +28,14 @@ encryption = "age"
   is_arch = {{ if hasKey .chezmoi.osRelease "id" }}{{ eq .chezmoi.osRelease.id "arch" }}{{ else }}false{{ end }}
   has_wayland = {{ eq $machine "lenovo" }}
   has_battery = {{ or (eq $machine "lenovo") (eq $machine "macbook") (eq $machine "hp") }}
-  openweather_api_key = "{{ promptStringOnce . "openweather_api_key" "OpenWeather API key" }}"
-  opensubtitles_api_key = "{{ promptStringOnce . "opensubtitles_api_key" "OpenSubtitles API key" }}"
-  opensubtitles_username = "{{ promptStringOnce . "opensubtitles_username" "OpenSubtitles username" }}"
-  opensubtitles_password = "{{ promptStringOnce . "opensubtitles_password" "OpenSubtitles password" }}"
-  tstruct_token = "{{ promptStringOnce . "tstruct_token" "Tstruct token" }}"
-  gemini_api_key = "{{ promptStringOnce . "gemini_api_key" "Gemini API key" }}"
+  openweather_api_key = {{ promptStringOnce . "openweather_api_key" "OpenWeather API key" | toJson }}
+  opensubtitles_api_key = {{ promptStringOnce . "opensubtitles_api_key" "OpenSubtitles API key" | toJson }}
+  opensubtitles_username = {{ promptStringOnce . "opensubtitles_username" "OpenSubtitles username" | toJson }}
+  opensubtitles_password = {{ promptStringOnce . "opensubtitles_password" "OpenSubtitles password" | toJson }}
+  tstruct_token = {{ promptStringOnce . "tstruct_token" "Tstruct token" | toJson }}
+  gemini_api_key = {{ promptStringOnce . "gemini_api_key" "Gemini API key" | toJson }}
 {{- if eq $machine "cloudtop" }}
-  fact_table = "{{ promptStringOnce . "fact_table" "BigQuery Fact Table (project:dataset.table)" }}"
+  fact_table = {{ promptStringOnce . "fact_table" "BigQuery Fact Table (project:dataset.table)" | toJson }}
 {{- else }}
   fact_table = ""
 {{- end }}
