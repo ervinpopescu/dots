@@ -18,7 +18,7 @@ CODEX = "openai-codex/gpt-6-luna:high"
 GEMINI = "antigravity/gemini-4-hydrogen:high"
 GEMINI_FLASH = "antigravity/gemini-3-8-flash:high"
 DEFAULT_GOOGLE_MODEL = "google/gemini-4-hydrogen:medium"
-DEFAULT_GOOGLE_DAILY_USD = 100.0
+DEFAULT_GOOGLE_DAILY_USD = 50.0
 DEFAULT_GOOGLE_RPD = 10000
 RECENT_429_SECS = 600
 

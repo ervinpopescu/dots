@@ -323,6 +323,35 @@ class QuotaWatchTests(unittest.TestCase):
         self.assertEqual(run_mock.call_args.args[0], ["npx", "-y", "quota-axi", "--json"])
         self.assertEqual(qw._pct(snap.get(("codex", "all_models"))), 72)
 
+    def test_default_google_daily_usd_cap_is_50(self):
+        self.assertEqual(qw.DEFAULT_GOOGLE_DAILY_USD, 50.0)
+        snap_low = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 5}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 5}, {}),
+            ("claude", "all_models"): ({"effectivePercentRemaining": 20}, {}),
+        }
+        env = {"GEMINI_API_KEY": "dummy"}
+
+        with patch.object(
+            qw,
+            "scan_google_usage",
+            return_value={"reqs": 10, "spent": 25.0, "recent_429": False},
+        ):
+            st_half = qw.google_status(env=env)
+        self.assertEqual(st_half["pct"], 50)
+        self.assertEqual(st_half["label"], "50%")
+
+        with patch.object(
+            qw,
+            "scan_google_usage",
+            return_value={"reqs": 10, "spent": 50.0, "recent_429": False},
+        ):
+            st_full = qw.google_status(env=env)
+            model, *_ = qw.decide(snap_low, None, env=env)
+        self.assertEqual(st_full["pct"], 0)
+        self.assertEqual(st_full["label"], "0%")
+        self.assertEqual(model, "PAUSE (all low)")
+
 
 if __name__ == "__main__":
     unittest.main()
