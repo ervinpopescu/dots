@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -18,7 +19,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 
 # ==============================================================================
@@ -505,29 +507,52 @@ class StateManager:
     def __init__(self, state_file_path: str, repo_name: str) -> None:
         self.state_file_path = state_file_path
         self.repo_name = repo_name
+        self.lock_file_path = f"{state_file_path}.lock"
 
-    def load(self) -> Dict[str, Any]:
+    @staticmethod
+    def _empty_state(repo_name: str) -> Dict[str, Any]:
+        return {"repo": repo_name, "last_updated": "", "branches": {}}
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        dir_name = os.path.dirname(os.path.abspath(self.state_file_path))
+        os.makedirs(dir_name, exist_ok=True)
+        with open(self.lock_file_path, "a", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    def _load_unlocked(self) -> Dict[str, Any]:
         if not os.path.isfile(self.state_file_path):
-            return {"repo": self.repo_name, "last_updated": "", "branches": {}}
+            return self._empty_state(self.repo_name)
         try:
             with open(self.state_file_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if not isinstance(data, dict):
-                    return {"repo": self.repo_name, "last_updated": "", "branches": {}}
+                    return self._empty_state(self.repo_name)
                 if "branches" not in data or not isinstance(data["branches"], dict):
                     data["branches"] = {}
                 return data
         except Exception:
-            return {"repo": self.repo_name, "last_updated": "", "branches": {}}
+            return self._empty_state(self.repo_name)
 
-    def save(self, data: Dict[str, Any]) -> None:
+    def load(self) -> Dict[str, Any]:
+        with self._locked():
+            return self._load_unlocked()
+
+    def _save_unlocked(self, data: Dict[str, Any]) -> None:
         dir_name = os.path.dirname(os.path.abspath(self.state_file_path))
-        os.makedirs(dir_name, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=dir_name, delete=False, encoding="utf-8") as tf:
             json.dump(data, tf, indent=2)
             tf.write("\n")
             temp_name = tf.name
         os.replace(temp_name, self.state_file_path)
+
+    def save(self, data: Dict[str, Any]) -> None:
+        with self._locked():
+            self._save_unlocked(data)
 
     def get_branch_state(self, branch: str) -> Dict[str, Any]:
         data = self.load()
@@ -551,53 +576,58 @@ class StateManager:
         deployed_at: Optional[str] = None,
         tested_at: Optional[str] = None,
     ) -> None:
-        data = self.load()
-        if self.repo_name and not data.get("repo"):
-            data["repo"] = self.repo_name
-        data["last_updated"] = get_iso_timestamp()
+        with self._locked():
+            data = self._load_unlocked()
+            if self.repo_name and not data.get("repo"):
+                data["repo"] = self.repo_name
+            data["last_updated"] = get_iso_timestamp()
 
-        existing = data.get("branches", {}).get(branch, {})
-        final_dep_status = (
-            deployment_status
-            if deployment_status is not None
-            else existing.get("deployment_status")
-        )
-        final_test_status = (
-            testing_status if testing_status is not None else existing.get("testing_status")
-        )
-        final_dep_commit = (
-            deployed_commit if deployed_commit is not None else existing.get("deployed_commit")
-        )
-        final_dep_at = deployed_at if deployed_at is not None else existing.get("deployed_at")
-        final_tested_at = tested_at if tested_at is not None else existing.get("tested_at")
+            existing = data.get("branches", {}).get(branch, {})
+            final_dep_status = (
+                deployment_status
+                if deployment_status is not None
+                else existing.get("deployment_status")
+            )
+            final_test_status = (
+                testing_status if testing_status is not None else existing.get("testing_status")
+            )
+            final_dep_commit = (
+                deployed_commit
+                if deployed_commit is not None
+                else existing.get("deployed_commit")
+            )
+            final_dep_at = deployed_at if deployed_at is not None else existing.get("deployed_at")
+            final_tested_at = tested_at if tested_at is not None else existing.get("tested_at")
 
-        record = {
-            "status": status,
-            "commit": commit,
-            "commit_short": commit_short,
-            "commit_msg": commit_msg,
-            "timestamp": get_iso_timestamp(),
-            "worktree": worktree,
-            "duration_seconds": int(duration_seconds),
-            "failed_step": failed_step if failed_step else None,
-            "exit_code": int(exit_code),
-            "steps": steps or [],
-            "deployment_status": final_dep_status,
-            "testing_status": final_test_status,
-            "deployed_commit": final_dep_commit,
-            "deployed_at": final_dep_at,
-            "tested_at": final_tested_at,
-        }
-        data["branches"][branch] = record
-        self.save(data)
+            record = {
+                "status": status,
+                "commit": commit,
+                "commit_short": commit_short,
+                "commit_msg": commit_msg,
+                "timestamp": get_iso_timestamp(),
+                "worktree": worktree,
+                "duration_seconds": int(duration_seconds),
+                "failed_step": failed_step if failed_step else None,
+                "exit_code": int(exit_code),
+                "steps": steps or [],
+                "deployment_status": final_dep_status,
+                "testing_status": final_test_status,
+                "deployed_commit": final_dep_commit,
+                "deployed_at": final_dep_at,
+                "tested_at": final_tested_at,
+            }
+            data["branches"][branch] = record
+            self._save_unlocked(data)
 
     def clear(self) -> None:
-        data = {
-            "repo": self.repo_name,
-            "last_updated": get_iso_timestamp(),
-            "branches": {},
-        }
-        self.save(data)
+        with self._locked():
+            self._save_unlocked(
+                {
+                    "repo": self.repo_name,
+                    "last_updated": get_iso_timestamp(),
+                    "branches": {},
+                }
+            )
 
 
 # ==============================================================================
