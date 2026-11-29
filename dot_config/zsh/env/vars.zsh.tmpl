@@ -7,7 +7,6 @@ export DOTNET_CLI_HOME="$XDG_DATA_HOME"/dotnet
 export DVDCSS_CACHE="$XDG_DATA_HOME"/dvdcss
 {{ if .is_macbook -}}
 export DOCKER_CONFIG="$XDG_CONFIG_HOME"/docker
-export VIMINIT='let $MYVIMRC="$XDG_CONFIG_HOME/vim/vimrc" | source $MYVIMRC'
 {{ end -}}
 {{ if .is_hetzner -}}
 export GRIPHOME="$XDG_CONFIG_HOME"/grip
@@ -51,6 +50,9 @@ export SOLARGRAPH_CACHE="$XDG_CACHE_HOME"/solargraph
 export TEXMFHOME=$XDG_DATA_HOME/texmf
 export TEXMFVAR=$XDG_CACHE_HOME/texlive/texmf-var
 export TEXMFCONFIG=$XDG_CONFIG_HOME/texlive/texmf-config
+{{ if .is_macbook -}}
+export VIMINIT='if !has("nvim") | let $MYVIMRC="$XDG_CONFIG_HOME/vim/vimrc" | source $MYVIMRC | endif'
+{{ end -}}
 export WGETRC="$XDG_CONFIG_HOME"/wgetrc
 {{ if .is_linux -}}
 export WINEPREFIX="$XDG_DATA_HOME"/wine
