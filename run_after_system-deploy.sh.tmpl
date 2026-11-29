@@ -84,15 +84,15 @@ target_exists() {
 
 content_matches() {
   local src="$1" dest="$2"
-  if cmp -s "$src" "$dest" 2>/dev/null; then
-    return 0
+  if [ -r "$dest" ]; then
+    cmp -s "$src" "$dest" 2>/dev/null
+    return $?
   fi
-  if [ -z "$DEST_ROOT" ] && [ ! -r "$dest" ]; then
-    if sudo -n cmp -s "$src" "$dest" 2>/dev/null; then
-      return 0
-    fi
+  if [ -z "$DEST_ROOT" ] && sudo -n test -r "$dest" 2>/dev/null; then
+    sudo -n cmp -s "$src" "$dest" 2>/dev/null
+    return $?
   fi
-  return 1
+  return 2
 }
 
 get_metadata() {
@@ -154,9 +154,25 @@ install_file() {
     is_new=1
   fi
 
-  local content_differs=0
-  if [ "$is_new" -eq 1 ] || ! content_matches "$src" "$dest"; then
+  local content_differs=0 content_unverified=0
+  if [ "$is_new" -eq 1 ]; then
     content_differs=1
+  else
+    local match_rc=0
+    content_matches "$src" "$dest" || match_rc=$?
+    if [ "$match_rc" -eq 1 ]; then
+      content_differs=1
+    elif [ "$match_rc" -eq 2 ]; then
+      if [ "$dry_run" -eq 0 ] && [ -z "$DEST_ROOT" ]; then
+        if ! sudo cmp -s "$src" "$dest" 2>/dev/null; then
+          content_differs=1
+        fi
+      elif [ "$dry_run" -eq 0 ]; then
+        content_differs=1
+      else
+        content_unverified=1
+      fi
+    fi
   fi
 
   local meta_differs=0
@@ -203,23 +219,31 @@ install_file() {
       if [ -z "$DEST_ROOT" ] && { [ "$cur_owner" != "$owner" ] || [ "$cur_group" != "$group" ]; }; then
         echo "owner: $cur_owner:$cur_group -> $owner:$group"
       fi
-      echo "(contents unchanged)"
+      if [ "$content_unverified" -eq 1 ]; then
+        echo "unverified (needs sudo)"
+      else
+        echo "(contents unchanged)"
+      fi
       changed_files=$((changed_files + 1))
+    elif [ "$content_unverified" -eq 1 ]; then
+      echo "WARN: $display_path: unverified (needs sudo)"
     fi
   else
     if [ "$content_differs" -eq 1 ]; then
       echo "System file changed: $display_path"
-      local -a install_cmd=(install -Dm"$mode" -o "$owner" -g "$group" "$src" "$dest")
+      local dest_dir
+      dest_dir="$(dirname "$dest")"
+      local -a install_cmd=(install -m "$mode" -o "$owner" -g "$group" "$src" "$dest")
       local install_ok=0
       if [ -n "$DEST_ROOT" ]; then
         if [ "$(id -u)" -ne 0 ]; then
-          install_cmd=(install -Dm"$mode" "$src" "$dest")
+          install_cmd=(install -m "$mode" "$src" "$dest")
         fi
-        if "${install_cmd[@]}"; then
+        if mkdir -p "$dest_dir" && "${install_cmd[@]}"; then
           install_ok=1
         fi
       else
-        if sudo "${install_cmd[@]}"; then
+        if sudo mkdir -p "$dest_dir" && sudo "${install_cmd[@]}"; then
           install_ok=1
         fi
       fi
@@ -263,7 +287,11 @@ deploy_tree() {
     fi
   done
   while IFS= read -r -d '' src; do
-    install_file "$src" "${src#"$source_root"}" || return 1
+    local rel="${src#"$source_root"}"
+    if [ -n "${OVERRIDE_DIR:-}" ] && [ -f "$OVERRIDE_DIR$rel" ]; then
+      continue
+    fi
+    install_file "$src" "$rel" || return 1
   done < <(find "${find_args[@]}" -print0)
 }
 
@@ -278,7 +306,13 @@ deploy_tree "$SYSTEM_DIR" "$SERVER_DIR" "$ARCH_DIR" "$MAC_SYSTEM_DIR"
 
 {{ if .is_arch -}}
 if [ -d "$ARCH_DIR" ]; then
+{{ if .is_hetzner -}}
+  OVERRIDE_DIR="$SERVER_DIR"
   deploy_tree "$ARCH_DIR"
+  OVERRIDE_DIR=""
+{{ else -}}
+  deploy_tree "$ARCH_DIR"
+{{ end -}}
 fi
 {{ end -}}
 

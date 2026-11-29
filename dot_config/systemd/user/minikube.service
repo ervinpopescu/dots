@@ -1,7 +1,8 @@
 [Unit]
 Description=Minikube Cluster (prod)
 After=network.target
-StartLimitIntervalSec=0
+StartLimitIntervalSec=600
+StartLimitBurst=5
 OnFailure=notify-failure@%n.service
 
 [Service]

@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 022
 
 # Test suite for chezmoi-dry-apply helper
 
