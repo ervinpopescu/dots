@@ -1,10 +1,30 @@
-{{ if eq .machine "cloudtop" -}}
 # shellcheck disable=all
 
-typeset -gaU fpath=($fpath ~/.local/share/zsh/completions)
+{{ if eq .chezmoi.os "darwin" -}}
+if type brew &>/dev/null; then
+  FPATH=$HOME/.local/share/zsh/completions:$(brew --prefix)/share/zsh-abbr:$(brew --prefix)/share/zsh-completions:$FPATH
+fi
+{{ else -}}
+fpath=(~/.local/share/zsh/completions $fpath)
+{{ if not .is_cloudtop -}}
+[[ -d "$HOME/src/cloned/github/misc/eza/completions/zsh" ]] && export FPATH="$HOME/src/cloned/github/misc/eza/completions/zsh:$FPATH"
+{{ end -}}
+{{ end -}}
 
 autoload -Uz compinit
-compinit -d ~/.cache/zcompdump
+() {
+  local zcompdump="${XDG_CACHE_HOME:-$HOME/.cache}/zcompdump"
+  local -A zst
+  mkdir -p "${zcompdump:h}"
+  zmodload -F zsh/stat b:zstat 2>/dev/null
+  zmodload zsh/datetime 2>/dev/null
+  if [[ -f "$zcompdump" ]] && zstat -H zst +mtime "$zcompdump" 2>/dev/null && (( EPOCHSECONDS - zst[mtime] < 86400 )); then
+    compinit -C -d "$zcompdump"
+  else
+    compinit -d "$zcompdump"
+  fi
+}
+
 zstyle ':completion:*:*:*:*:*' menu select
 zstyle ':completion:*' auto-description 'specify: %d'
 zstyle ':completion:*' completer _complete _expand _correct _approximate
@@ -30,56 +50,15 @@ function _pip_completion {
 compctl -K _pip_completion pip
 # pip zsh completion end
 
-compdef _curl acurl
-
-source /usr/share/google-cloud-sdk/completion.zsh.inc
+{{ if .is_cloudtop -}}
+(( $+commands[acurl] )) && compdef _curl acurl
+[[ -f /usr/share/google-cloud-sdk/completion.zsh.inc ]] && source /usr/share/google-cloud-sdk/completion.zsh.inc
+{{ else if eq .chezmoi.os "darwin" -}}
+compdef _eza ls
+[[ -f /opt/homebrew/share/google-cloud-sdk/completion.zsh.inc ]] && source /opt/homebrew/share/google-cloud-sdk/completion.zsh.inc
 {{ else -}}
-# shellcheck disable=all
-
-{{ if eq .chezmoi.os "darwin" -}}
-if type brew &>/dev/null; then
-  FPATH=$HOME/.local/share/zsh/completions:$(brew --prefix)/share/zsh-abbr:$(brew --prefix)/share/zsh-completions:$FPATH
+if (( $+commands[register-python-argcomplete] && $+commands[pipx] )); then
+  eval "$(register-python-argcomplete pipx)"
 fi
-{{- else -}}
-fpath=(~/.local/share/zsh/completions $fpath)
-
-{{- end }}
-autoload -Uz compinit
-compinit -d ~/.cache/zcompdump
-zstyle ':completion:*:*:*:*:*' menu select
-zstyle ':completion:*' auto-description 'specify: %d'
-zstyle ':completion:*' completer _complete _expand _correct _approximate
-zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
-zstyle ':completion:*' format 'Completing %d'
-zstyle ':completion:*' group-name ''
-zstyle ':completion:*' list-prompt %SAt %p: Hit TAB for more, or the character to insert%s
-zstyle ':completion:*' rehash true
-zstyle ':completion:*' select-prompt %SScrolling active: current selection at %p%s
-zstyle ':completion:*' use-compctl true
-zstyle ':completion:*' verbose true
-zstyle ':completion:*:kill:*' command 'ps -u $USER -o pid,%cpu,tty,cputime,cmd'
-
-# pip zsh completion start
-function _pip_completion {
-  local words cword
-  read -Ac words
-  read -cn cword
-  reply=($(COMP_WORDS="$words[*]" \
-    COMP_CWORD=$((cword - 1)) \
-    PIP_AUTO_COMPLETE=1 $words[1] 2>/dev/null))
-}
-compctl -K _pip_completion pip
-# pip zsh completion end
-
-{{ if eq .chezmoi.os "darwin" -}}
-# eval "$(register-python-argcomplete pipx)"
 compdef _eza ls
-
-source /opt/homebrew/share/google-cloud-sdk/completion.zsh.inc
-{{- else -}}
-eval "$(register-python-argcomplete pipx)"
-
-export FPATH="$HOME/src/cloned/github/misc/eza/completions/zsh:$FPATH"
-compdef _eza ls
-{{- end }}
 {{ end -}}

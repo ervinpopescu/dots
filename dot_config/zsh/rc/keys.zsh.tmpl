@@ -1,108 +1,48 @@
-{{ if eq .machine "cloudtop" -}}
 lfcd() {
+  local tmp dir
   tmp="$(mktemp)"
   lf -last-dir-path="$tmp" "$@"
   if [ -f "$tmp" ]; then
-    dir="$(cat "$tmp")"
-    rm -f "$tmp" >/dev/null
+    dir="$(command cat "$tmp")"
+    command rm -f "$tmp" >/dev/null
     [ -d "$dir" ] && [ "$dir" != "$(pwd)" ] && cd "$dir"
   fi
 }
 
+_clear_screen_and_tmux() {
+  [[ -n $TMUX ]] && tmux clearhist
+  zle clear-screen
+}
+zle -N _clear_screen_and_tmux
+
+# configure keybindings
 bindkey -e                                     # emacs key bindings
 if (( $+widgets[abbr-expand-and-insert] )); then
-    bindkey ' ' abbr-expand-and-insert
-    bindkey '^ ' magic-space
+  bindkey ' ' abbr-expand-and-insert
+  bindkey '^ ' magic-space
 else
-    bindkey ' ' magic-space
+  bindkey ' ' magic-space
 fi
+
+{{ if eq .chezmoi.os "darwin" -}}
+bindkey '^[[3~' backward-delete-word           # delete
+bindkey '^[[4~' forward-word                   # fn + ->
+bindkey '^[[1~' backward-word                  # fn + <-
+{{ else -}}
 bindkey '^[[3;5~' kill-word                    # ctrl + Supr
 bindkey '^[[3~' delete-char                    # delete
 bindkey '^[[1;5C' forward-word                 # ctrl + ->
 bindkey '^[[1;5D' backward-word                # ctrl + <-
-bindkey '\e[A' history-search-backward         # arrow up
-bindkey '\e[B' history-search-forward          # arrow down
-bindkey '^[[5~' beginning-of-buffer-or-history # page up
-bindkey '^[[6~' end-of-buffer-or-history       # page down
 bindkey '^[[H' beginning-of-line               # home
 bindkey '^[[F' end-of-line                     # end
+{{ end -}}
+
+{{ if .is_cloudtop -}}
+bindkey '\e[A' history-search-backward         # arrow up
+bindkey '\e[B' history-search-forward          # arrow down
+{{ end -}}
+bindkey '^[[5~' beginning-of-buffer-or-history # page up
+bindkey '^[[6~' end-of-buffer-or-history       # page down
 bindkey '^[[Z' undo                            # shift + tab undo last action
 bindkey -s '^o' 'lfcd\n'                       # open lf in current directory
-bindkey -s '^L' 'clear; tmux clearhist\n'      # clear terminal
-
-cdUndoKey() {
-  popd
-  zle reset-prompt
-  print
-  ls
-  zle reset-prompt
-}
-
-cdParentKey() {
-  pushd ..
-  zle reset-prompt
-  print
-  ls
-  zle reset-prompt
-}
-
-zle -N cdParentKey
-zle -N cdUndoKey
-{{ else -}}
-lfcd () {
-    tmp="$(mktemp)"
-    lf -last-dir-path="$tmp" "$@"
-    if [ -f "$tmp" ]; then
-        dir="$(cat "$tmp")"
-        rm -f "$tmp" >/dev/null
-        [ -d "$dir" ] && [ "$dir" != "$(pwd)" ] && cd "$dir"
-    fi
-}
-
-# configure key keybindings
-bindkey -e                                        # emacs key bindings
-if (( $+widgets[abbr-expand-and-insert] )); then
-    bindkey ' ' abbr-expand-and-insert
-    bindkey '^ ' magic-space
-else
-    bindkey ' ' magic-space
-fi
-{{ if eq .chezmoi.os "darwin" -}}
-bindkey '^[[3~' backward-delete-word              # delete
-bindkey '^[[4~' forward-word                      # fn + ->
-bindkey '^[[1~' backward-word                     # fn + <-
-{{- else -}}
-bindkey '^[[3;5~' kill-word                       # ctrl + Supr
-bindkey '^[[3~' delete-char                       # delete
-bindkey '^[[1;5C' forward-word                    # ctrl + ->
-bindkey '^[[1;5D' backward-word                   # ctrl + <-
-{{- end }}
-bindkey '^[[5~' beginning-of-buffer-or-history    # page up
-bindkey '^[[6~' end-of-buffer-or-history          # page down
-{{- if ne .chezmoi.os "darwin" }}
-bindkey '^[[H' beginning-of-line                  # home
-bindkey '^[[F' end-of-line                        # end
-{{- end }}
-bindkey '^[[Z' undo                               # shift + tab undo last action
-bindkey -s '^o' 'lfcd\n'                          # open lf in current directory
-bindkey -s '^L' 'clear\n'                         # clear terminal
-
-cdUndoKey() {
-    popd
-    zle       reset-prompt
-    print
-    ls
-    zle       reset-prompt
-}
-
-cdParentKey() {
-    pushd ..
-    zle      reset-prompt
-    print
-    ls
-    zle       reset-prompt
-}
-
-zle -N cdParentKey
-zle -N cdUndoKey
-{{ end -}}
+bindkey '^L' _clear_screen_and_tmux            # clear terminal

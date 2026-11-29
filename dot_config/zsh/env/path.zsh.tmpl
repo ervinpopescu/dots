@@ -1,37 +1,25 @@
-{{ if eq .machine "cloudtop" -}}
 typeset -U path PATH
 path=(
-  $HOME/bin
+{{ if .is_cloudtop -}}
   $HOME/.jenv/bin
-  $HOME/.local/bin
-  $XDG_DATA_HOME/go/bin
-  $HOME/.config/qtile/scripts
-  $HOME/work/docs/4G/cloud/mine/scripts
-  $HOME/work/docs/4G/cloud/google/scripts
-  $HOME/work/docs/5G/x/scripts/
-  $HOME/work/docs/5G/hybrid/scripts/
-  $HOME/work/docs/5G/common/scripts/
   $HOME/.local/share/gem/ruby/3.1.0/bin
   $HOME/node/bin
+{{ else -}}
+  $XDG_DATA_HOME/dw/bin
+  $XDG_DATA_HOME/spicetify
+  $XDG_DATA_HOME/cargo/bin
+  $CARGO_HOME/target/release
+  $CARGO_HOME/target/debug
+  $HOME/.nimble/bin
+{{ end -}}
+  $XDG_DATA_HOME/go/bin
+  $HOME/bin
+  $HOME/.local/bin
+  $HOME/.config/qtile/scripts
   $path
 )
 export PATH
+{{ if .is_cloudtop -}}
 export PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"
-. "$HOME/.local/share/cargo/env"
-{{ else -}}
-typeset -U path PATH
-path=(
-    $XDG_DATA_HOME/dw/bin
-    $XDG_DATA_HOME/go/bin
-    $XDG_DATA_HOME/spicetify
-    $XDG_DATA_HOME/cargo/bin
-    $CARGO_HOME/target/release
-    $CARGO_HOME/target/debug
-    $HOME/bin
-    $HOME/.local/bin
-    $HOME/.config/qtile/scripts
-    $HOME/.nimble/bin
-    $path
-)
-export PATH
+[ -f "$HOME/.local/share/cargo/env" ] && . "$HOME/.local/share/cargo/env"
 {{ end -}}
