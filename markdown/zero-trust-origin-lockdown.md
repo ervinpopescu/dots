@@ -1,4 +1,4 @@
-# Zero-Trust Direct-Origin Access Restriction: Hetzner (`aslan.archnet.lol`)
+# Zero-Trust Direct-Origin Access Restriction: Hetzner (`server.example.com`)
 
 ## 1. Executive Summary & Threat Model
 
@@ -13,28 +13,28 @@ Legitimate ──► Cloudflare Edge (WAF, Access, DDoS) ──► Hetzner Origi
 ### Attack Vectors Addressed
 
 1. **Direct-Origin IP Exposure & Scanning**: Internet-wide scanners (Censys, Shodan, BinaryEdge) scan public IPv4/IPv6 ranges on ports 80 and 443. Once the server's public IP is discovered, attackers can probe endpoints directly without triggering Cloudflare WAF rules or rate limiting.
-2. **Access Control Bypass**: Services relying on edge authentication (such as Calibre or SFTP Viewer) can be attacked directly if edge enforcement is not paired with origin-level identity verification.
+2. **Access Control Bypass**: Services relying on edge authentication (such as internal admin or file apps) can be attacked directly if edge enforcement is not paired with origin-level identity verification.
 3. **Origin Denial-of-Service**: An adversary who identifies the direct origin IP can launch volumetric Layer 4 or Layer 7 floods directly at Hetzner's uplink, bypassing Cloudflare's edge DDoS mitigation.
 4. **Historical IP & Certificate Leakage**: Historical DNS records, Certificate Transparency (CT) logs, and outbound server connections (such as webhooks or SMTP) can leak origin IP addresses.
 
 ### Objective
 
-Lock down origin ingress on `aslan.archnet.lol` so that **all** public web traffic must be cryptographically authenticated or physically routed through the Cloudflare edge, while maintaining out-of-band management access for administration.
+Lock down origin ingress on `server.example.com` so that **all** public web traffic must be cryptographically authenticated or physically routed through the Cloudflare edge, while maintaining out-of-band management access for administration.
 
 ---
 
 ## 2. Assessment of Current Host Architecture
 
-The Hetzner host (`aslan.archnet.lol`) runs an integrated server environment with specific operational constraints:
+The Hetzner host (`server.example.com`) runs an integrated server environment with specific operational constraints:
 
 ### 2.1 Private Management Overlay (Tailscale)
 
-- **Status**: Tailscale is installed and actively connected (`tailscale0` interface, IP `100.118.210.41`).
+- **Status**: Tailscale is installed and actively connected (`tailscale0` interface, IP `<TAILSCALE_IP>`).
 - **Advantage**: Administrative services (SSH on TCP/22, Prometheus scrape endpoints, internal monitoring) can be accessed privately over Tailscale. Public SSH access can be completely decoupled from the public Hetzner interface, eliminating lockout risks during firewall transitions.
 
 ### 2.2 Dynamic Virtualization & Container Networking
 
-- **Docker**: Active Docker bridge (`docker0`, `br-67d35a62208e`) with custom iptables chains (`DOCKER`, `DOCKER-USER`, `DOCKER-FORWARD`). Docker dynamically injects NAT and forward rules.
+- **Docker**: Active Docker bridge (`docker0`, `<DOCKER_BRIDGE_IF>`) with custom iptables chains (`DOCKER`, `DOCKER-USER`, `DOCKER-FORWARD`). Docker dynamically injects NAT and forward rules.
 - **Libvirt / KVM**: Running virtual bridges (`virbr0`, `virbr1`) with dynamic DHCP, DNS (`dnsmasq`), and NAT rules.
 - **Fail2ban**: Active `f2b-table` in `nftables` monitoring SSH and Nginx logs.
 
@@ -44,15 +44,15 @@ The Hetzner host (`aslan.archnet.lol`) runs an integrated server environment wit
 
 ## 3. Comparison of Ingress Lockdown Options
 
-| Dimension | Option A: Cloudflare Tunnel (`cloudflared`) | Option B: Authenticated Origin Pulls (mTLS) | Option C: Firewall CIDR Filtering (`nftables`) |
-| --- | --- | --- | --- |
-| **Mechanism** | Outbound tunnel over QUIC/HTTPS | TLS client-certificate validation in Nginx | Packet filter drops non-CF IPs on 80/443 |
-| **Open Public Ports** | **Zero** (All inbound 80/443 closed) | Inbound 443 open; drops unauthenticated TLS | Inbound 80/443 open only to Cloudflare CIDRs |
-| **Origin IP Exposure** | Completely shielded (DNS is CNAME to tunnel) | Exposed, but TCP/TLS rejected | Exposed, but SYN packets dropped |
-| **Certificate Management** | Managed automatically by Cloudflare Edge | Origin needs TLS cert + Cloudflare Pull CA | Origin must maintain Let's Encrypt / Origin CA |
-| **Host Dependencies** | `cloudflared` systemd service | Standard Nginx configuration | `nftables` configuration & periodic CIDR sync |
-| **Docker/Libvirt Risk** | **None** (pure user-space egress tunnel) | **None** (pure Nginx TLS layer) | Low–Moderate (requires careful rule ordering) |
-| **Implementation Effort** | Medium (install binary, create tunnel, DNS) | **Low** (enable in dashboard, add 2 Nginx lines) | Low–Medium (nftables ruleset integration) |
+| Dimension                  | Option A: Cloudflare Tunnel (`cloudflared`)  | Option B: Authenticated Origin Pulls (mTLS)      | Option C: Firewall CIDR Filtering (`nftables`) |
+| -------------------------- | -------------------------------------------- | ------------------------------------------------ | ---------------------------------------------- |
+| **Mechanism**              | Outbound tunnel over QUIC/HTTPS              | TLS client-certificate validation in Nginx       | Packet filter drops non-CF IPs on 80/443       |
+| **Open Public Ports**      | **Zero** (All inbound 80/443 closed)         | Inbound 443 open; drops unauthenticated TLS      | Inbound 80/443 open only to Cloudflare CIDRs   |
+| **Origin IP Exposure**     | Completely shielded (DNS is CNAME to tunnel) | Exposed, but TCP/TLS rejected                    | Exposed, but SYN packets dropped               |
+| **Certificate Management** | Managed automatically by Cloudflare Edge     | Origin needs TLS cert + Cloudflare Pull CA       | Origin must maintain Let's Encrypt / Origin CA |
+| **Host Dependencies**      | `cloudflared` systemd service                | Standard Nginx configuration                     | `nftables` configuration & periodic CIDR sync  |
+| **Docker/Libvirt Risk**    | **None** (pure user-space egress tunnel)     | **None** (pure Nginx TLS layer)                  | Low–Moderate (requires careful rule ordering)  |
+| **Implementation Effort**  | Medium (install binary, create tunnel, DNS)  | **Low** (enable in dashboard, add 2 Nginx lines) | Low–Medium (nftables ruleset integration)      |
 
 ---
 
@@ -62,7 +62,7 @@ Cloudflare Tunnel creates private, outbound-only connections from the Hetzner ho
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
-│ Hetzner Origin Host (aslan.archnet.lol)                                 │
+│ Hetzner Origin Host (server.example.com)                                │
 │                                                                        │
 │   Nginx (127.0.0.1:443 / 127.0.0.1:80)                                │
 │       ▲                                                                │
@@ -98,7 +98,7 @@ Cloudflare Tunnel creates private, outbound-only connections from the Hetzner ho
 1. Create a dedicated origin tunnel:
 
    ```bash
-   cloudflared tunnel create aslan-origin
+   cloudflared tunnel create origin-tunnel
    ```
 
    This generates a tunnel UUID and credentials JSON file at `/etc/cloudflared/<TUNNEL_UUID>.json`.
@@ -110,31 +110,31 @@ Cloudflare Tunnel creates private, outbound-only connections from the Hetzner ho
    credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
 
    ingress:
-     # Aslan main virtual host
-     - hostname: aslan.archnet.lol
+     # Main virtual host
+     - hostname: server.example.com
        service: https://127.0.0.1:443
        originRequest:
-         originServerName: aslan.archnet.lol
-         caPool: /etc/letsencrypt/live/aslan.archnet.lol/fullchain.pem
+         originServerName: server.example.com
+         caPool: /etc/letsencrypt/live/server.example.com/fullchain.pem
 
-     # SFTP Viewer dedicated host
-     - hostname: sftp.archnet.lol
+     # Secondary virtual host
+     - hostname: sftp.example.com
        service: https://127.0.0.1:443
        originRequest:
-         originServerName: sftp.archnet.lol
-         caPool: /etc/ssl/certs/sftp.archnet.lol-origin.pem
+         originServerName: sftp.example.com
+         caPool: /etc/ssl/certs/sftp.example.com-origin.pem
 
-     # Laura Photography dedicated virtual host
-     - hostname: laura-photos.com
+     # Additional virtual host
+     - hostname: site.example.com
        service: https://127.0.0.1:443
        originRequest:
-         originServerName: laura-photos.com
+         originServerName: site.example.com
          noTLSVerify: true # or caPool if using origin cert
 
-     - hostname: www.laura-photos.com
+     - hostname: www.site.example.com
        service: https://127.0.0.1:443
        originRequest:
-         originServerName: www.laura-photos.com
+         originServerName: www.site.example.com
          noTLSVerify: true
 
      # Default catch-all rule (required by cloudflared)
@@ -144,10 +144,10 @@ Cloudflare Tunnel creates private, outbound-only connections from the Hetzner ho
 3. Route DNS records to the tunnel:
 
    ```bash
-   cloudflared tunnel route dns aslan-origin aslan.archnet.lol
-   cloudflared tunnel route dns aslan-origin sftp.archnet.lol
-   cloudflared tunnel route dns aslan-origin laura-photos.com
-   cloudflared tunnel route dns aslan-origin www.laura-photos.com
+   cloudflared tunnel route dns origin-tunnel server.example.com
+   cloudflared tunnel route dns origin-tunnel sftp.example.com
+   cloudflared tunnel route dns origin-tunnel site.example.com
+   cloudflared tunnel route dns origin-tunnel www.site.example.com
    ```
 
 4. Enable and start the systemd service:
@@ -171,7 +171,7 @@ Client ──► Cloudflare Edge ──► Nginx (Presents CF Client Cert) ─�
 
 ### 5.1 Cloudflare Dashboard Activation
 
-1. Navigate to **Cloudflare Dashboard** → Select Domain (`archnet.lol` / `laura-photos.com`).
+1. Navigate to **Cloudflare Dashboard** → Select Domain (`example.com` / `site.example.com`).
 2. Go to **SSL/TLS** → **Origin Server**.
 3. Toggle **Authenticated Origin Pulls** to **ON**.
 
@@ -202,7 +202,7 @@ Client ──► Cloudflare Edge ──► Nginx (Presents CF Client Cert) ─�
        listen 443 ssl default_server;
        http2 on;
        listen [::]:443 ssl default_server;
-       server_name aslan.archnet.lol;
+       server_name server.example.com;
 
        include /etc/nginx/snippets/cloudflare-origin-pull.conf;
        # ... remaining configuration ...
@@ -212,7 +212,7 @@ Client ──► Cloudflare Edge ──► Nginx (Presents CF Client Cert) ─�
        listen 443 ssl;
        http2 on;
        listen [::]:443 ssl;
-       server_name laura-photos.com www.laura-photos.com;
+       server_name site.example.com www.site.example.com;
 
        include /etc/nginx/snippets/cloudflare-origin-pull.conf;
        # ... remaining configuration ...
@@ -234,15 +234,15 @@ Client ──► Cloudflare Edge ──► Nginx (Presents CF Client Cert) ─�
   curl -k -v https://<HETZNER_PUBLIC_IP>/
   ```
 
-  *Expected Result*: TLS alert `handshake failure` or `400 Bad Request: No required SSL certificate was sent`.
+  _Expected Result_: TLS alert `handshake failure` or `400 Bad Request: No required SSL certificate was sent`.
 
 - **Cloudflare Edge test**:
 
   ```bash
-  curl -I https://aslan.archnet.lol
+  curl -I https://server.example.com
   ```
 
-  *Expected Result*: HTTP `200 OK` or `302 Found`.
+  _Expected Result_: HTTP `200 OK` or `302 Found`.
 
 ---
 
@@ -311,7 +311,7 @@ table inet cloudflare_lockdown {
 
 To apply without risking network lockout or conflicting with Docker/Libvirt:
 
-1. **Verify Out-of-Band SSH**: Ensure an active SSH connection is open over Tailscale (`ssh user@100.118.210.41`).
+1. **Verify Out-of-Band SSH**: Ensure an active SSH connection is open over Tailscale (`ssh user@<TAILSCALE_IP>`).
 2. **Atomic Load with Rollback Timeout**:
 
    ```bash
@@ -332,7 +332,7 @@ Option B: Enable AOP/mTLS    Option C: nftables Cloudflare       Option A: Cloud
 in Cloudflare & Nginx        CIDRs drop direct port 80/443       Close all public ports on eth0
 ```
 
-1. **Phase 1 (Immediate — Lowest Risk, Zero Downtime)**:
+1. **Phase 1 (Immediate - Lowest Risk, Zero Downtime)**:
    - Enable Cloudflare Authenticated Origin Pulls (**Option B**).
    - Drop `ssl_client_certificate` and `ssl_verify_client on;` into Nginx.
    - Any scanner or bot attempting direct IP connection on port 443 fails at TLS handshake.
@@ -350,22 +350,24 @@ in Cloudflare & Nginx        CIDRs drop direct port 80/443       Close all publi
 
 Before and after enabling origin restrictions, run the following verification checks:
 
-- [ ] **Tailscale SSH Continuity**: Confirm SSH access via `100.118.210.41` is functional.
+- [ ] **Tailscale SSH Continuity**: Confirm SSH access via `<TAILSCALE_IP>` is functional.
 - [ ] **Direct IP Web Test**:
 
   ```bash
   curl -k -I --connect-timeout 5 https://<HETZNER_PUBLIC_IP>/
   ```
 
-  *Pass criteria*: Connection timed out, connection refused, or SSL handshake error.
+  _Pass criteria_: Connection timed out, connection refused, or SSL handshake error.
+
 - [ ] **Cloudflare Hostname Ingress**:
 
   ```bash
-  curl -I https://aslan.archnet.lol
-  curl -I https://laura-photos.com
-  curl -I https://sftp.archnet.lol
+  curl -I https://server.example.com
+  curl -I https://site.example.com
+  curl -I https://sftp.example.com
   ```
 
-  *Pass criteria*: All return valid HTTP responses (200 / 301 / 302).
-- [ ] **Docker Bridge Connectivity**: Confirm outbound and internal container communication (Job Applier on port 8001) is unaffected.
+  _Pass criteria_: All return valid HTTP responses (200 / 301 / 302).
+
+- [ ] **Docker Bridge Connectivity**: Confirm outbound and internal container communication (`<INTERNAL_SERVICE>`) is unaffected.
 - [ ] **Libvirt VM Ingress/Egress**: Confirm VM bridges (`virbr0`, `virbr1`) maintain external DNS and NAT routing.
