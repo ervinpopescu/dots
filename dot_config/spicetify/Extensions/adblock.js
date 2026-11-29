@@ -24,11 +24,11 @@
   delayAds();
   var billboard = Spicetify.Platform.AdManagers.billboard.displayBillboard;
   Spicetify.Platform.AdManagers.billboard.displayBillboard = function (
-    arguments,
+    ...args
   ) {
     Spicetify.Platform.AdManagers.billboard.finish();
     // hook before call
-    var ret = billboard.apply(this, arguments);
+    var ret = billboard.apply(this, args);
     // hook after call
     Spicetify.Platform.AdManagers.billboard.finish();
     const observer = new MutationObserver((mutations, obs) => {
