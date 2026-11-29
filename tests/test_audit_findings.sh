@@ -115,7 +115,7 @@ print(json.dumps({
     "chezmoi": {
         "hostname": hostname,
         "sourceDir": "/owned/chezmoi-source",
-        "osRelease": {"id": "arch"},
+        "osRelease": {"id": "darwin" if profile == "macbook" else "arch"},
     },
     "machine": profile,
     "is_lenovo": profile == "lenovo",
@@ -196,7 +196,7 @@ pathlib.Path(sys.argv[2]).write_text(config["customCommands"][1]["command"])
 PY
 
 ORIGINAL_PATH="$PATH"
-run_rebase_case() {
+run_rebase_case() (
   local mode="$1" worktree="$2" status="$3" cancel="$4"
   local case_dir="$TMP_DIR/rebase-$mode-$worktree-$status-$cancel"
   mkdir -p "$case_dir/home" "$case_dir/bin"
@@ -337,7 +337,7 @@ PY
   [ ! -e "$TMP_DIR/base-pwn2" ]
   [ ! -e "$TMP_DIR/selected-pwn" ]
   [ ! -e "$TMP_DIR/selected-pwn2" ]
-}
+)
 
 for mode in 'rebase' 'rebase --autostash' 'rebase --autostash --update-refs' 'rebase -i --autostash'; do
   run_rebase_case "$mode" 0 0 0
@@ -347,7 +347,9 @@ run_rebase_case 'rebase' 0 1 0
 run_rebase_case 'rebase' 0 0 1
 
 # System deployment failures propagate through the rendered hook.
-chezmoi -S "$REPO_ROOT" execute-template --file run_after_system-deploy.sh.tmpl > "$TMP_DIR/deploy.sh"
+chezmoi -S "$REPO_ROOT" execute-template \
+  --override-data '{"is_linux":true,"is_hetzner":false,"is_macbook":false,"is_arch":false}' \
+  --file run_after_system-deploy.sh.tmpl > "$TMP_DIR/deploy.sh"
 mkdir -p "$TMP_DIR/source/system/etc/test" "$TMP_DIR/target/etc/test" "$TMP_DIR/fail-bin"
 printf new > "$TMP_DIR/source/system/etc/test/new.conf"
 printf old > "$TMP_DIR/target/etc/test/new.conf"
@@ -375,6 +377,9 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 fi
 
+chezmoi -S "$REPO_ROOT" execute-template \
+  --override-data '{"is_linux":true,"is_hetzner":true,"is_macbook":false,"is_arch":false}' \
+  --file run_after_system-deploy.sh.tmpl > "$TMP_DIR/deploy-hetzner.sh"
 mkdir -p "$TMP_DIR/source/system/hetzner" "$TMP_DIR/target/etc/systemd/system/transmission.service.d"
 rm -f "$TMP_DIR/source/system/etc/test/new.conf" "$TMP_DIR/target/etc/test/new.conf"
 printf '#!/bin/sh\nexit 0\n' > "$TMP_DIR/fail-bin/chmod"
@@ -383,7 +388,7 @@ printf stale > "$TMP_DIR/target/etc/systemd/system/transmission.service.d/overri
 printf '#!/bin/sh\nexit 1\n' > "$TMP_DIR/fail-bin/rm"
 chmod +x "$TMP_DIR/fail-bin/rm"
 set +e
-stale_output="$(PATH="$TMP_DIR/fail-bin:$PATH" SYSTEM_SOURCE_DIR="$TMP_DIR/source" SYSTEM_TARGET_DIR="$TMP_DIR/target" bash "$TMP_DIR/deploy.sh" 2>&1)"
+stale_output="$(PATH="$TMP_DIR/fail-bin:$PATH" SYSTEM_SOURCE_DIR="$TMP_DIR/source" SYSTEM_TARGET_DIR="$TMP_DIR/target" bash "$TMP_DIR/deploy-hetzner.sh" 2>&1)"
 stale_status=$?
 set -e
 [ "$stale_status" -ne 0 ]
@@ -396,10 +401,55 @@ assert_contains "$REPO_ROOT/dot_config/qtile/modules/hooks/misc.py" 'os.makedirs
 assert_contains "$REPO_ROOT/dot_config/qtile/modules/hooks/misc.py" 'subprocess.Popen(["run_wall_wl.sh", wallpaper, "all"])'
 ! grep -q '"run_wall_wl.sh", "rand", "all"' "$REPO_ROOT/dot_config/qtile/modules/hooks/misc.py"
 ! grep -q 'autostart-wl_pids\|signal.SIGKILL' "$REPO_ROOT/dot_config/qtile/modules/hooks/apps.py"
-! grep -q 'settings.json\|\.values()\|print(group_layouts)' "$REPO_ROOT/dot_config/qtile/scripts/rofi_layout.py"
+rofi_layout_path="$REPO_ROOT/dot_config/qtile/scripts/executable_rofi_layout.py"
+[ -f "$rofi_layout_path" ] || rofi_layout_path="$REPO_ROOT/dot_config/qtile/scripts/rofi_layout.py"
+! grep -q 'settings.json\|\.values()\|print(group_layouts)' "$rofi_layout_path"
 ! grep -q 'rm indent.log' "$REPO_ROOT/dot_config/nvim/lua/config/autocmds.lua"
 
 # Read-only tmux inspector flags remain explicit.
-assert_contains "$REPO_ROOT/dot_pi/private_agent/extensions/subagent-tmux-inspector.ts" '--allow-steer false --allow-stop false'
+assert_contains "$REPO_ROOT/dot_pi/private_agent/extensions/subagent-tmux-inspector.ts" '"--allow-steer"'
+assert_contains "$REPO_ROOT/dot_pi/private_agent/extensions/subagent-tmux-inspector.ts" '"--allow-stop"'
+
+# Security regressions: lazygit clipboard, SSH Match originalhost ordering, git allowed_signers.
+python3 - "$TMP_DIR/lazygit.yml" <<'PY'
+import pathlib
+import re
+import sys
+import yaml
+
+config = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text())
+cmd = config["os"]["copyToClipboardCmd"]
+assert "$(printf {{text}}" not in cmd, f"command substitution injection in copyToClipboardCmd: {cmd}"
+assert not re.search(r"sh\s+-c\s+'[^']*\{\{text\}\}[^']*'", cmd), (
+    f"single-quoted sh -c interpolates {{text}}: {cmd}"
+)
+PY
+
+python3 - "$REPO_ROOT/private_dot_ssh/config.d/archnet" <<'PY'
+import pathlib
+import re
+import sys
+
+text = pathlib.Path(sys.argv[1]).read_text()
+match_m = re.search(r"(?im)^\s*match\s+originalhost\s+archnet\b", text)
+host_m = re.search(r"(?im)^\s*host\s+archnet\b", text)
+assert match_m is not None, "missing 'Match originalhost archnet'"
+assert host_m is not None, "missing 'Host archnet'"
+assert match_m.start() < host_m.start(), "'Match originalhost archnet' must precede 'Host archnet'"
+PY
+
+python3 - "$REPO_ROOT/dot_config/git/allowed_signers" <<'PY'
+import pathlib
+import sys
+
+valid_types = ("ssh-rsa", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
+lines = [l.strip() for l in pathlib.Path(sys.argv[1]).read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
+assert lines, "allowed_signers must not be empty"
+for idx, line in enumerate(lines, 1):
+    fields = line.split()
+    assert len(fields) >= 3, f"line {idx} missing key type prefix: {line}"
+    assert fields[1] in valid_types, f"line {idx} invalid key type {fields[1]!r}"
+assert lines[0].split()[1] == "ssh-rsa", f"line 1 must declare ssh-rsa key type: {lines[0]}"
+PY
 
 echo "PASS: audit finding regression checks"

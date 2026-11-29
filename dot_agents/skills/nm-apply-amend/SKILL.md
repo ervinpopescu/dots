@@ -142,7 +142,7 @@ Stage the file and create a targeted fixup commit:
 ```bash
 git add -- "$FILE"
 TARGET_HASH=$(git log "$BASE..HEAD" --format="%H" -- "$FILE" | head -n 1)
-git commit --no-verify --fixup="$TARGET_HASH"
+git commit --fixup="$TARGET_HASH"
 ```
 
 #### Case B - Multiple commits on the branch touched the file
@@ -169,7 +169,7 @@ for file in "${FILES[@]}"; do
     TARGET="${COMMITS[0]}"
     echo "Attributing $file -> $TARGET"
     git add -- "$file"
-    git commit --no-verify --fixup="$TARGET"
+    git commit --fixup="$TARGET"
   else
     echo "Manual attribution needed for $file (new, or not modified in $BASE..HEAD; see Case C)"
   fi

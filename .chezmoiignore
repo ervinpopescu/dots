@@ -1,18 +1,17 @@
 README.md
-CLAUDE.md
 AGENTS.md
 SESSION.md
 LICENSE
 ruff.toml
 tmp
 configs
-docs/**
 system/**
 patches/**
 tests/**
 markdown/**
 secrets.age
 pkgs
+.agents/cloudtop.md.age
 **/__pycache__/**
 **/**.log
 
@@ -23,9 +22,6 @@ pkgs
 
 .config/qtile/json/keys.json
 
-bin/teriyaki.sh
-bin/update-qtile.py
-
 {{ if not .is_lenovo }}
 bin/battery-notification.py
 {{ end }}
@@ -35,7 +31,7 @@ bin/dismiss-keychain-prompts
 {{ end }}
 
 {{ if not .is_hetzner }}
-.config/notify/config.env
+.config/notify
 .config/systemd/**
 bin/notify-alert.sh
 bin/retire-solux-service.sh
@@ -48,6 +44,7 @@ bin/systemd-notify-failure.sh
 
 {{ if not .is_cloudtop }}
 .chrome-remote-desktop-session
+.config/zsh/env/cloudtop.zsh
 bin/send_cmd_tmux.py
 {{ end }}
 
@@ -57,6 +54,7 @@ bin/send_cmd_tmux.py
 
 {{ if not .is_linux }}
 .config/lf/**
+bin/lfub
 {{ end }}
 
 {{ if .is_server }}
@@ -114,7 +112,6 @@ bin/switch_windows_in_group.py
 bin/systray_profile.py
 bin/tail-qtile-log.sh
 bin/volctl.sh
-bin/volleyball.py
 bin/wallpaper.sh
 bin/wallpaper-wl.sh
 bin/watcher.py

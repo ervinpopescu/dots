@@ -72,6 +72,10 @@ INLINE_PATTERNS = [
 ]
 
 
+def utf16_len(s: str) -> int:
+    return len(s.encode("utf-16-le")) // 2
+
+
 def ensure_gws_available():
     if shutil.which("gws") is None:
         print(
@@ -81,7 +85,62 @@ def ensure_gws_available():
         sys.exit(1)
 
 
-def get_doc(doc_id):
+_TAB_HEADER_RE = re.compile(r"^<!--\s*TAB:\s*(.+?)\s*-->\s*$", re.MULTILINE)
+
+
+def _inject_tab_id(obj, tab_id):
+    if not tab_id:
+        return obj
+    if isinstance(obj, list):
+        return [_inject_tab_id(item, tab_id) for item in obj]
+    if not isinstance(obj, dict):
+        return obj
+    out = {}
+    for k, v in obj.items():
+        if k == "updateDocumentStyle" and isinstance(v, dict):
+            nv = dict(_inject_tab_id(v, tab_id))
+            nv["tabId"] = tab_id
+            out[k] = nv
+        elif k in (
+            "range",
+            "location",
+            "endOfSegmentLocation",
+            "tableStartLocation",
+        ) and isinstance(v, dict):
+            nv = dict(_inject_tab_id(v, tab_id))
+            nv["tabId"] = tab_id
+            out[k] = nv
+        else:
+            out[k] = _inject_tab_id(v, tab_id)
+    return out
+
+
+def _flatten_tabs(tabs):
+    out = []
+    for t in tabs or []:
+        props = t.get("tabProperties", {})
+        out.append((props.get("tabId"), props.get("title", ""), t))
+        out.extend(_flatten_tabs(t.get("childTabs", [])))
+    return out
+
+
+def _split_markdown_tabs(md_text):
+    matches = list(_TAB_HEADER_RE.finditer(md_text))
+    if not matches:
+        return None
+    tabs = []
+    for idx, m in enumerate(matches):
+        title = m.group(1).strip()
+        start = m.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(md_text)
+        body = md_text[start:end].strip()
+        body = re.sub(r"\n+---\s*$", "", body).strip()
+        body = re.sub(r"^---\n+", "", body).strip()
+        tabs.append((title, body))
+    return tabs
+
+
+def get_doc(doc_id, tab_id=None):
     ensure_gws_available()
     for attempt in range(MAX_READ_RETRIES):
         cmd = [
@@ -90,15 +149,29 @@ def get_doc(doc_id):
             "documents",
             "get",
             "--params",
-            json.dumps({"documentId": doc_id}),
+            json.dumps({"documentId": doc_id, "includeTabsContent": True}),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if res.returncode == 0:
             try:
-                return json.loads(res.stdout)
+                data = json.loads(res.stdout)
             except json.JSONDecodeError as err:
                 print(f"[gdocs] JSON parse error: {err}", file=sys.stderr)
                 sys.exit(1)
+            if tab_id is not None:
+                for tid, title, tdict in _flatten_tabs(data.get("tabs", [])):
+                    if tid == tab_id or title == tab_id:
+                        doc_tab = tdict.get("documentTab", {})
+                        return {
+                            **data,
+                            "body": doc_tab.get("body", {}),
+                            "lists": doc_tab.get("lists", {}),
+                            "_tab_id": tid,
+                            "_tab_title": title,
+                        }
+                print(f"[gdocs] Error: tab '{tab_id}' not found in doc {doc_id}", file=sys.stderr)
+                sys.exit(1)
+            return data
         elif "429" in res.stderr or "Quota exceeded" in res.stderr:
             wait_time = (attempt + 1) * READ_RETRY_DELAY_SEC
             print(
@@ -109,10 +182,10 @@ def get_doc(doc_id):
         else:
             print(f"[gdocs] Error fetching doc {doc_id}: {res.stderr}", file=sys.stderr)
             sys.exit(1)
-    raise Exception("Failed to get_doc after retries")
+    raise RuntimeError("Failed to get_doc after retries")
 
 
-def execute_batch(doc_id, requests):
+def execute_batch(doc_id, requests, tab_id=None):
     """
     Executes a list of batchUpdate requests on doc_id.
     Groups requests into chunks of BATCH_CHUNK_SIZE to avoid request payload limits,
@@ -123,6 +196,8 @@ def execute_batch(doc_id, requests):
 
     ensure_gws_available()
     responses = []
+    if tab_id:
+        requests = _inject_tab_id(requests, tab_id)
 
     for i in range(0, len(requests), BATCH_CHUNK_SIZE):
         chunk = requests[i : i + BATCH_CHUNK_SIZE]
@@ -138,7 +213,7 @@ def execute_batch(doc_id, requests):
             json.dumps(body),
         ]
         for attempt in range(MAX_WRITE_RETRIES):
-            res = subprocess.run(cmd, capture_output=True, text=True)
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
             if res.returncode == 0:
                 try:
                     responses.append(json.loads(res.stdout))
@@ -161,9 +236,9 @@ def execute_batch(doc_id, requests):
                     f"[gdocs] Error during batchUpdate: {res.stderr}\n{res.stdout}",
                     file=sys.stderr,
                 )
-                raise Exception(f"batchUpdate failed: {res.stderr}")
+                raise RuntimeError(f"batchUpdate failed: {res.stderr}")
         else:
-            raise Exception("Failed execute_batch after retries")
+            raise RuntimeError("Failed execute_batch after retries")
 
     return responses[0] if len(responses) == 1 else responses
 
@@ -171,7 +246,7 @@ def execute_batch(doc_id, requests):
 def create_doc(title):
     ensure_gws_available()
     cmd = ["gws", "docs", "documents", "create", "--json", json.dumps({"title": title})]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if res.returncode != 0:
         print(f"[gdocs] Error creating document: {res.stderr}", file=sys.stderr)
         sys.exit(1)
@@ -188,8 +263,9 @@ def create_doc(title):
     return doc_id, url
 
 
-def clear_doc(doc_id):
-    doc = get_doc(doc_id)
+def clear_doc(doc_id, tab_id=None):
+    doc = get_doc(doc_id, tab_id=tab_id) if tab_id is not None else get_doc(doc_id)
+    resolved_tab = doc.get("_tab_id") or tab_id
     end_idx = doc["body"]["content"][-1]["endIndex"]
     if end_idx > 2:
         reqs = [
@@ -203,8 +279,12 @@ def clear_doc(doc_id):
             },
             {"deleteContentRange": {"range": {"startIndex": 1, "endIndex": end_idx - 1}}},
         ]
-        execute_batch(doc_id, reqs)
-        print(f"[gdocs] Cleared doc {doc_id}")
+        if resolved_tab:
+            execute_batch(doc_id, reqs, tab_id=resolved_tab)
+        else:
+            execute_batch(doc_id, reqs)
+        label = f" tab '{resolved_tab}'" if resolved_tab else ""
+        print(f"[gdocs] Cleared doc {doc_id}{label}")
 
 
 def _tokenize_inline(text, current_style):
@@ -319,14 +399,16 @@ def extract_inline_formatting(raw_text):
     raw_text = clean_latex_symbols(raw_text)
     frags = _tokenize_inline(raw_text, {})
     clean_text = ""
+    pos_utf16 = 0
     spans = []
 
     for text_frag, style in frags:
         if not text_frag:
             continue
-        start = len(clean_text)
+        start = pos_utf16
         clean_text += text_frag
-        end = len(clean_text)
+        pos_utf16 += utf16_len(text_frag)
+        end = pos_utf16
 
         text_style = {}
         fields = []
@@ -553,9 +635,28 @@ def parse_markdown_to_segments(md_text):
     return elements
 
 
-def render_markdown(doc_id, md_text, clear=True):
+def render_markdown(doc_id, md_text, clear=True, tab_id=None):
+    if tab_id is None:
+        tab_sections = _split_markdown_tabs(md_text)
+        if tab_sections:
+            for title, body in tab_sections:
+                render_markdown(doc_id, body, clear=clear, tab_id=title)
+            return
+
+    resolved_tab = tab_id
+    if resolved_tab is not None:
+        resolved_tab = get_doc(doc_id, tab_id=resolved_tab).get("_tab_id") or resolved_tab
+
+    def _fetch_doc():
+        return get_doc(doc_id, tab_id=resolved_tab) if resolved_tab else get_doc(doc_id)
+
+    def _run_batch(reqs):
+        if resolved_tab:
+            return execute_batch(doc_id, reqs, tab_id=resolved_tab)
+        return execute_batch(doc_id, reqs)
+
     if clear:
-        clear_doc(doc_id)
+        clear_doc(doc_id, tab_id=resolved_tab)
 
     elements = parse_markdown_to_segments(md_text)
 
@@ -574,12 +675,13 @@ def render_markdown(doc_id, md_text, clear=True):
         segments.append(("text", current_seg))
 
     for seg_type, seg_data in segments:
-        doc = get_doc(doc_id)
+        doc = _fetch_doc()
         end_idx = doc["body"]["content"][-1]["endIndex"]
         insert_pos = end_idx - 1
 
         if seg_type == "text":
             full_text = ""
+            full_text_len = 0
             p_style_reqs = []
             list_groups = []  # (start, end, preset)
             text_style_reqs = []
@@ -590,9 +692,10 @@ def render_markdown(doc_id, md_text, clear=True):
                 if el_type == "code_block":
                     lines = el.get("lines", [])
                     code_str = "\n".join(lines) + "\n" if lines else "\n"
-                    p_start = insert_pos + len(full_text)
+                    p_start = insert_pos + full_text_len
                     full_text += code_str
-                    p_end = insert_pos + len(full_text)
+                    full_text_len += utf16_len(code_str)
+                    p_end = insert_pos + full_text_len
 
                     # Code block paragraph styling
                     p_style_reqs.append(
@@ -660,9 +763,10 @@ def render_markdown(doc_id, md_text, clear=True):
                     continue
 
                 if el_type == "hr":
-                    p_start = insert_pos + len(full_text)
+                    p_start = insert_pos + full_text_len
                     full_text += "\n"
-                    p_end = insert_pos + len(full_text)
+                    full_text_len += 1
+                    p_end = insert_pos + full_text_len
                     p_style_reqs.append(
                         {
                             "updateParagraphStyle": {
@@ -696,9 +800,10 @@ def render_markdown(doc_id, md_text, clear=True):
                 clean_text, spans = extract_inline_formatting(raw_el_text)
                 clean_text = clean_text.strip("\r\n") + "\n"
 
-                p_start = insert_pos + len(full_text)
+                p_start = insert_pos + full_text_len
                 full_text += clean_text
-                p_end = insert_pos + len(full_text)
+                full_text_len += utf16_len(clean_text)
+                p_end = insert_pos + full_text_len
 
                 # Paragraph styling based on element type
                 if el_type == "title":
@@ -880,8 +985,7 @@ def render_markdown(doc_id, md_text, clear=True):
                         )
 
             # 1. Insert full text
-            execute_batch(
-                doc_id,
+            _run_batch(
                 [
                     {
                         "insertText": {
@@ -889,7 +993,7 @@ def render_markdown(doc_id, md_text, clear=True):
                             "text": full_text,
                         }
                     }
-                ],
+                ]
             )
 
             # 2. Build list bullet creation requests
@@ -906,15 +1010,18 @@ def render_markdown(doc_id, md_text, clear=True):
 
             # 3. Execute all styling updates
             formatting_reqs = p_style_reqs + bullet_reqs + text_style_reqs
-            execute_batch(doc_id, formatting_reqs)
+            _run_batch(formatting_reqs)
 
         elif seg_type == "table":
             rows_data = seg_data
             num_rows = len(rows_data)
-            num_cols = len(rows_data[0])
+            max_cols = max((len(r) for r in rows_data), default=0)
+            if num_rows == 0 or max_cols == 0:
+                continue
+            rows_data = [list(r) + [""] * (max_cols - len(r)) for r in rows_data]
+            num_cols = max_cols
 
-            execute_batch(
-                doc_id,
+            _run_batch(
                 [
                     {
                         "insertTable": {
@@ -923,10 +1030,10 @@ def render_markdown(doc_id, md_text, clear=True):
                             "location": {"index": insert_pos},
                         }
                     }
-                ],
+                ]
             )
 
-            doc = get_doc(doc_id)
+            doc = _fetch_doc()
             table = None
             table_start_index = None
             for el in reversed(doc["body"]["content"]):
@@ -946,22 +1053,34 @@ def render_markdown(doc_id, md_text, clear=True):
                         cell = row["tableCells"][c_idx]
                         cell_start = cell["content"][0]["paragraph"]["elements"][0]["startIndex"]
                         raw_cell_text = rows_data[r_idx][c_idx]
-                        clean_text, spans = extract_inline_formatting(raw_cell_text)
-                        if spans:
-                            cell_spans_map[(r_idx, c_idx)] = spans
-
-                        # Check if cell has bullet points separated by • or ; •
-                        if "• " in clean_text or "; •" in clean_text:
+                        # Split bulleted cells before computing inline spans so offsets align per paragraph
+                        if "• " in raw_cell_text or "; •" in raw_cell_text:
                             items = [
-                                re.sub(r"^[•\-\*]\s*", "", part).strip()
-                                for part in re.split(r";\s*•\s*|•\s*", clean_text)
+                                re.sub(r"^(?:•\s*|[-*]\s+)", "", part).strip()
+                                for part in re.split(r";\s*•\s*|•\s*", raw_cell_text)
                                 if part.strip()
                             ]
                             if len(items) > 1 or (
-                                len(items) == 1 and clean_text.strip().startswith("•")
+                                len(items) == 1 and raw_cell_text.strip().startswith("•")
                             ):
-                                clean_text = "\n".join(items) + "\n"
+                                clean_items = []
+                                per_para_spans = []
+                                for item in items:
+                                    c_item, i_spans = extract_inline_formatting(item)
+                                    clean_items.append(c_item)
+                                    per_para_spans.append(i_spans)
+                                clean_text = "\n".join(clean_items) + "\n"
+                                if any(per_para_spans):
+                                    cell_spans_map[(r_idx, c_idx)] = per_para_spans
                                 cell_bullet_map.add((r_idx, c_idx))
+                            else:
+                                clean_text, spans = extract_inline_formatting(raw_cell_text)
+                                if spans:
+                                    cell_spans_map[(r_idx, c_idx)] = [spans]
+                        else:
+                            clean_text, spans = extract_inline_formatting(raw_cell_text)
+                            if spans:
+                                cell_spans_map[(r_idx, c_idx)] = [spans]
 
                         if clean_text:
                             insert_reqs.append(
@@ -972,9 +1091,9 @@ def render_markdown(doc_id, md_text, clear=True):
                                     }
                                 }
                             )
-            execute_batch(doc_id, insert_reqs)
+            _run_batch(insert_reqs)
 
-            doc = get_doc(doc_id)
+            doc = _fetch_doc()
             for el in reversed(doc["body"]["content"]):
                 if "table" in el:
                     table = el["table"]
@@ -1007,8 +1126,7 @@ def render_markdown(doc_id, md_text, clear=True):
                                     )
                 if cleanup_del_reqs:
                     cleanup_del_reqs.sort(key=lambda x: x["startIndex"], reverse=True)
-                    execute_batch(
-                        doc_id,
+                    _run_batch(
                         [
                             {
                                 "deleteContentRange": {
@@ -1019,9 +1137,9 @@ def render_markdown(doc_id, md_text, clear=True):
                                 }
                             }
                             for r in cleanup_del_reqs
-                        ],
+                        ]
                     )
-                    doc = get_doc(doc_id)
+                    doc = _fetch_doc()
                     for el in reversed(doc["body"]["content"]):
                         if "table" in el:
                             table = el["table"]
@@ -1113,57 +1231,74 @@ def render_markdown(doc_id, md_text, clear=True):
                         }
                     )
 
-                # 4. Body rows text formatting (10.0 PT)
+                # 4. Body rows text formatting (10.0 PT across all paragraphs in cell)
                 for r_idx in range(1, num_rows):
                     row = table["tableRows"][r_idx]
                     for cell in row["tableCells"]:
-                        cell_start = cell["content"][0]["paragraph"]["elements"][0]["startIndex"]
-                        cell_end = cell["content"][0]["paragraph"]["elements"][-1]["endIndex"]
-                        style_reqs.append(
-                            {
-                                "updateTextStyle": {
-                                    "range": {
-                                        "startIndex": cell_start,
-                                        "endIndex": cell_end,
-                                    },
-                                    "textStyle": {"fontSize": {"magnitude": 10.0, "unit": "PT"}},
-                                    "fields": "fontSize",
+                        c_content = cell.get("content", [])
+                        if not c_content:
+                            continue
+                        first_elems = c_content[0].get("paragraph", {}).get("elements", [])
+                        last_elems = c_content[-1].get("paragraph", {}).get("elements", [])
+                        if not first_elems or not last_elems:
+                            continue
+                        cell_start = first_elems[0]["startIndex"]
+                        cell_end = last_elems[-1]["endIndex"]
+                        if cell_end > cell_start:
+                            style_reqs.append(
+                                {
+                                    "updateTextStyle": {
+                                        "range": {
+                                            "startIndex": cell_start,
+                                            "endIndex": cell_end,
+                                        },
+                                        "textStyle": {
+                                            "fontSize": {"magnitude": 10.0, "unit": "PT"}
+                                        },
+                                        "fields": "fontSize",
+                                    }
                                 }
-                            }
-                        )
+                            )
 
                 # 5. Inline formatting inside table cells (bold, inline code, links)
-                doc = get_doc(doc_id)
+                doc = _fetch_doc()
                 for el in reversed(doc["body"]["content"]):
                     if "table" in el:
                         table = el["table"]
                         table_start_index = el["startIndex"]
                         break
 
-                for (r_idx, c_idx), spans in cell_spans_map.items():
+                for (r_idx, c_idx), para_spans_list in cell_spans_map.items():
                     if r_idx < len(table["tableRows"]):
                         row = table["tableRows"][r_idx]
                         if c_idx < len(row["tableCells"]):
                             cell = row["tableCells"][c_idx]
-                            cell_start = cell["content"][0]["paragraph"]["elements"][0][
-                                "startIndex"
-                            ]
-                            for span in spans:
-                                s_start = cell_start + span["start"]
-                                s_end = cell_start + span["end"]
-                                if s_end > s_start:
-                                    style_reqs.append(
-                                        {
-                                            "updateTextStyle": {
-                                                "range": {
-                                                    "startIndex": s_start,
-                                                    "endIndex": s_end,
-                                                },
-                                                "textStyle": span["textStyle"],
-                                                "fields": span["fields"],
+                            c_content = cell.get("content", [])
+                            for p_idx, spans in enumerate(para_spans_list):
+                                if p_idx >= len(c_content):
+                                    break
+                                p_elems = (
+                                    c_content[p_idx].get("paragraph", {}).get("elements", [])
+                                )
+                                if not p_elems:
+                                    continue
+                                p_start = p_elems[0]["startIndex"]
+                                for span in spans:
+                                    s_start = p_start + span["start"]
+                                    s_end = p_start + span["end"]
+                                    if s_end > s_start:
+                                        style_reqs.append(
+                                            {
+                                                "updateTextStyle": {
+                                                    "range": {
+                                                        "startIndex": s_start,
+                                                        "endIndex": s_end,
+                                                    },
+                                                    "textStyle": span["textStyle"],
+                                                    "fields": span["fields"],
+                                                }
                                             }
-                                        }
-                                    )
+                                        )
 
                 # 6. Apply native bullets to table cells that have multiple items
                 for r_idx, c_idx in cell_bullet_map:
@@ -1265,7 +1400,7 @@ def render_markdown(doc_id, md_text, clear=True):
                         }
                     )
 
-                execute_batch(doc_id, style_reqs)
+                _run_batch(style_reqs)
 
 
 def format_text_run(element, in_code_block=False):
@@ -1357,6 +1492,8 @@ def read_doc(doc_id):
                 named_style = p_style.get("namedStyleType", "")
                 clean_p_text = p_text.strip()
                 if not clean_p_text:
+                    if p_style.get("borderBottom"):
+                        text += "---\n\n"
                     continue
 
                 if "TITLE" in named_style:
@@ -1401,12 +1538,22 @@ def read_doc(doc_id):
                 for r_idx, row in enumerate(rows):
                     row_cells = []
                     for cell in row.get("tableCells", []):
-                        cell_p = cell.get("content", [{}])[0].get("paragraph", {})
-                        cell_text = (
-                            "".join(format_text_run(pe) for pe in cell_p.get("elements", []))
-                            .strip()
-                            .replace("\n", " ")
-                        )
+                        para_texts = []
+                        has_bullets = False
+                        for c_el in cell.get("content", []):
+                            cell_p = c_el.get("paragraph")
+                            if not cell_p:
+                                continue
+                            p_str = "".join(
+                                format_text_run(pe) for pe in cell_p.get("elements", [])
+                            ).strip()
+                            if p_str:
+                                if "bullet" in cell_p:
+                                    has_bullets = True
+                                    p_str = f"• {p_str}"
+                                para_texts.append(p_str)
+                        joiner = "; " if has_bullets else " "
+                        cell_text = joiner.join(para_texts).replace("\n", " ")
                         row_cells.append(cell_text)
                     text += "| " + " | ".join(row_cells) + " |\n"
                     if r_idx == 0:
@@ -1449,6 +1596,11 @@ def main():
     render_p.add_argument(
         "--append", action="store_true", help="Append instead of clearing document"
     )
+    render_p.add_argument(
+        "--tab",
+        default=None,
+        help="Target tab ID or exact title (omit for auto <!-- TAB: ... -->)",
+    )
 
     # parse (AST dump)
     parse_p = subparsers.add_parser("parse", help="Parse markdown and output AST segments JSON")
@@ -1463,6 +1615,7 @@ def main():
     # clear
     clear_p = subparsers.add_parser("clear", help="Clear document content")
     clear_p.add_argument("doc_id", help="Google Document ID")
+    clear_p.add_argument("--tab", default=None, help="Target tab ID or exact title")
 
     args = parser.parse_args()
 
@@ -1478,7 +1631,7 @@ def main():
             except OSError as err:
                 print(f"[gdocs] Error reading file {args.file}: {err}", file=sys.stderr)
                 sys.exit(1)
-        render_markdown(args.doc_id, md_text, clear=not args.append)
+        render_markdown(args.doc_id, md_text, clear=not args.append, tab_id=args.tab)
         print(
             f"Successfully rendered markdown to https://docs.google.com/document/d/{args.doc_id}/edit"
         )
@@ -1497,7 +1650,7 @@ def main():
     elif args.command == "read":
         print(read_doc(args.doc_id))
     elif args.command == "clear":
-        clear_doc(args.doc_id)
+        clear_doc(args.doc_id, tab_id=args.tab)
 
 
 if __name__ == "__main__":
