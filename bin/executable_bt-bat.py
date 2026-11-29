@@ -28,16 +28,16 @@ class AirpodScanner:
             }
         )
         strongest_beacon = None
+        strongest_rssi = None
         i = 0
         while i < len(self.recent_beacons):
             if time_ns() - self.recent_beacons[i]["time"] > AirpodScanner.RECENT_BEACONS_MAX_T_NS:
                 self.recent_beacons.pop(i)
                 continue
-            if (
-                strongest_beacon is None
-                or advertisement.rssi < self.recent_beacons[i]["advertisement"].rssi
-            ):
+            rssi = self.recent_beacons[i]["advertisement"].rssi
+            if strongest_beacon is None or rssi > strongest_rssi:
                 strongest_beacon = self.recent_beacons[i]["device"]
+                strongest_rssi = rssi
             i += 1
 
         if strongest_beacon is not None and strongest_beacon.address == device.address:
@@ -189,8 +189,8 @@ def get_vendor_specific_uuid(info):
 def get_battery_level(info):
     """Extract the battery level from the device info."""
     for line in info.splitlines():
-        if "Battery" in line:
-            return line.split("(")[1].strip(")")
+        if "Battery" in line and "(" in line:
+            return line.split("(", 1)[1].split(")", 1)[0]
     return "Unknown"
 
 

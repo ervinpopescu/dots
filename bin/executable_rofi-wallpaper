@@ -52,7 +52,7 @@ def main():
 
     # Rofi configuration
     rofi_config = Path.home() / ".config" / "rofi" / "wallpapers.rasi"
-    rofi_args = ["-i", "show-icons"]
+    rofi_args = ["-i", "-show-icons"]
     if rofi_config.exists():
         rofi_args.extend(["-config", str(rofi_config)])
 

@@ -92,10 +92,10 @@ cd "$MOCK_REPO"
 git init -b main >/dev/null 2>&1 || (git init >/dev/null 2>&1 && git checkout -b main >/dev/null 2>&1)
 git config user.name "Cycle Test"
 git config user.email "test@example.com"
-echo "Initial content" > README.md
-echo "SECRET=12345" > .env
+echo "Initial content" >README.md
+echo "SECRET=12345" >.env
 mkdir -p terraform
-echo "terraform config" > terraform/main.tf
+echo "terraform config" >terraform/main.tf
 git add README.md .env terraform/main.tf
 git commit -m "chore: initial commit" >/dev/null
 
@@ -107,13 +107,13 @@ git worktree add "$WT_DIR/feat2" -b feature/two >/dev/null 2>&1
 git worktree add "$WT_DIR/feat3" -b feature/three >/dev/null 2>&1
 
 # Add commits in worktrees
-echo "feature 1 work" >> "$WT_DIR/feat1/README.md"
+echo "feature 1 work" >>"$WT_DIR/feat1/README.md"
 git -C "$WT_DIR/feat1" commit -am "feat: feature one" >/dev/null
 
-echo "feature 2 work" >> "$WT_DIR/feat2/README.md"
+echo "feature 2 work" >>"$WT_DIR/feat2/README.md"
 git -C "$WT_DIR/feat2" commit -am "feat: feature two" >/dev/null
 
-echo "feature 3 work" >> "$WT_DIR/feat3/README.md"
+echo "feature 3 work" >>"$WT_DIR/feat3/README.md"
 git -C "$WT_DIR/feat3" commit -am "feat: feature three" >/dev/null
 
 # ------------------------------------------------------------------------------
@@ -143,7 +143,7 @@ assert_contains "json contains repo name" '"repo": "repo"' "$json_out"
 # Test 5: Create .cycle-deploy.json and test --dry-run
 # ------------------------------------------------------------------------------
 echo "Test 5: Create .cycle-deploy.json and test --dry-run"
-cat > "$MOCK_REPO/.cycle-deploy.json" << 'EOF'
+cat >"$MOCK_REPO/.cycle-deploy.json" <<'EOF'
 {
   "name": "mock-app",
   "env": {
@@ -231,7 +231,7 @@ assert_contains "feature/two recorded as skipped" '"status": "skipped"' "$b2_sta
 
 echo "Test 7c: Deployment recording (Fail on feat3)"
 # Configure failing step for feature/three
-cat > "$WT_DIR/feat3/.cycle-deploy.json" << 'EOF'
+cat >"$WT_DIR/feat3/.cycle-deploy.json" <<'EOF'
 {
   "name": "mock-app",
   "steps": [
@@ -297,7 +297,7 @@ assert_contains "passed is 0" "Passed: 0" "$cleared_status"
 echo "Test 12: Branch testing plan extraction"
 
 # 12a. Create PR_MESSAGE.md in feature/one
-cat > "$WT_DIR/feat1/PR_MESSAGE.md" << 'EOF'
+cat >"$WT_DIR/feat1/PR_MESSAGE.md" <<'EOF'
 # feat(one): implement something
 
 ### Summary
@@ -312,7 +312,7 @@ Deploy to prod.
 EOF
 
 # 12b. Create standalone TESTING.md in feature/two
-cat > "$WT_DIR/feat2/TESTING.md" << 'EOF'
+cat >"$WT_DIR/feat2/TESTING.md" <<'EOF'
 Custom test steps:
 - Verify staging DB connection
 - Test API endpoint response
@@ -322,7 +322,7 @@ EOF
 rm -f "$WT_DIR/feat3/.cycle-deploy.json"
 
 # Update .cycle-deploy.json with test_plan
-cat > "$MOCK_REPO/.cycle-deploy.json" << 'EOF'
+cat >"$MOCK_REPO/.cycle-deploy.json" <<'EOF'
 {
   "name": "mock-app",
   "test_plan": {
@@ -367,7 +367,7 @@ assert_contains "status table shows plan indicator for feat2" "plan: TESTING.md"
 echo "Test 13: Immediate deployed_untested state recording"
 
 # Create a clean deployment step for feature/three
-cat > "$WT_DIR/feat3/.cycle-deploy.json" << 'EOF'
+cat >"$WT_DIR/feat3/.cycle-deploy.json" <<'EOF'
 {
   "name": "mock-app",
   "steps": [
@@ -398,7 +398,7 @@ assert_contains "status table shows Untested: 1" "Untested: 1" "$status_untested
 echo "Test 14: Resume testing without redeploying"
 
 # Add a marker file command to steps
-cat > "$WT_DIR/feat3/.cycle-deploy.json" << 'EOF'
+cat >"$WT_DIR/feat3/.cycle-deploy.json" <<'EOF'
 {
   "name": "mock-app",
   "steps": [
@@ -434,7 +434,7 @@ assert_contains "feature/three testing_status is completed" '"testing_status": "
 echo "Test 15: --only-untested flag"
 
 # Mark feature/two as deployed_untested (deploy then quit at test prompt)
-cat > "$WT_DIR/feat2/.cycle-deploy.json" << 'EOF'
+cat >"$WT_DIR/feat2/.cycle-deploy.json" <<'EOF'
 {
   "name": "mock-app",
   "steps": [
@@ -464,6 +464,35 @@ assert_contains "feature/three (passed) skipped as deployed" "already deployed a
 # feature/two is deployed and untested (from test 15)
 skip_dep2="$("$CYCLE_BIN" --skip-deployed --branch feature/two)"
 assert_contains "feature/two (untested) skipped as deployed" "already deployed at commit" "$skip_dep2"
+
+# ------------------------------------------------------------------------------
+# Test 17: Enter on already-passed branch keeps passed state; s marks skipped
+# ------------------------------------------------------------------------------
+echo "Test 17: Enter on already-passed branch preserves passed state"
+printf "\n" | "$CYCLE_BIN" --branch feature/three >/dev/null 2>&1
+state_after_enter="$("$CYCLE_BIN" --branch feature/three --status)"
+assert_contains "feature/three remains PASSED after Enter" "PASSED" "$state_after_enter"
+
+# ------------------------------------------------------------------------------
+# Test 18: Reject legacy .cycle-deploy.sh config explicitly
+# ------------------------------------------------------------------------------
+echo "Test 18: Reject .cycle-deploy.sh explicitly"
+touch "$MOCK_REPO/.cycle-deploy.sh"
+set +e
+sh_cfg_out="$("$CYCLE_BIN" --config "$MOCK_REPO/.cycle-deploy.sh" 2>&1)"
+sh_cfg_rc=$?
+set -e
+rm -f "$MOCK_REPO/.cycle-deploy.sh"
+assert_eq "legacy .sh config exits 1" "1" "$sh_cfg_rc"
+assert_contains "legacy .sh error mentions not supported" "not supported" "$sh_cfg_out"
+
+# ------------------------------------------------------------------------------
+# Test 19: Rolled-back branch is reported as behind, not synced
+# ------------------------------------------------------------------------------
+echo "Test 19: Rolled-back branch sync status"
+git -C "$WT_DIR/feat3" reset --hard HEAD~1 >/dev/null 2>&1
+rollback_status="$("$CYCLE_BIN" --status)"
+assert_contains "rolled-back branch shows behind" "behind" "$rollback_status"
 
 # ------------------------------------------------------------------------------
 # Summary

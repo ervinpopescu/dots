@@ -29,8 +29,8 @@ def loadCSS(view, path, name):
     view.page().scripts().insert(script)
 
 
-def run(view, app, to_open):
-    view.load(QtCore.QUrl(to_open))
+def run(view, app, url):
+    view.load(url)
     loadCSS(
         view,
         os.path.expanduser("~/.config/md-preview/markdown.css"),
@@ -64,14 +64,11 @@ def main():
     showScrollBars = settings.ShowScrollBars
     settings.setAttribute(showScrollBars, False)
     if args.url is not None:
-        run(view, app, args.url)
+        run(view, app, QtCore.QUrl(args.url))
     elif args.file is not None:
-        run(
-            view,
-            app,
-            "file://" + os.path.join(os.path.abspath(os.path.curdir), args.file),
-        )
-    parser.print_help()
+        run(view, app, QtCore.QUrl.fromLocalFile(os.path.abspath(args.file)))
+    else:
+        parser.print_help()
 
 
 if __name__ == "__main__":

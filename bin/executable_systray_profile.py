@@ -155,8 +155,8 @@ class Indicator:
     def start_timer(self):
         GLib.timeout_add(5000, self.change_icon)
 
-    def quit(self):
-        gtk.main_quit(*self)
+    def quit(self, *_args):
+        gtk.main_quit()
 
 
 if __name__ == "__main__":

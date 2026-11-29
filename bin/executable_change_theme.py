@@ -13,10 +13,17 @@ from time import sleep
 def main():
     qchanger = shutil.which("qchanger.py")
     if not qchanger:
-        # Try relative to script or home/bin
-        qchanger = str(Path.home() / "bin" / "qchanger.py")
-        if not Path(qchanger).exists():
-            print("Error: qchanger.py not found in PATH or ~/bin.", file=sys.stderr)
+        candidates = [
+            Path.home() / "bin" / "qchanger.py",
+            Path.home() / ".config" / "qtile" / "scripts" / "qchanger.py",
+            Path.home() / ".config" / "qtile-wl" / "scripts" / "qchanger.py",
+        ]
+        qchanger = next((str(p) for p in candidates if p.exists()), None)
+        if not qchanger:
+            print(
+                "Error: qchanger.py not found in PATH, ~/bin, or ~/.config/qtile{,-wl}/scripts.",
+                file=sys.stderr,
+            )
             sys.exit(1)
 
     qtile_config = Path.home() / ".config" / "qtile" / "config.json"

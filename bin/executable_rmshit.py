@@ -49,7 +49,7 @@ FILES = [
     "~/.jssc/",
     "~/.lesshst",
     "~/.macromedia",
-    "~/.mysql~/.npm/",
+    "~/.mysql",
     "~/.nv/",
     "~/.npm/",
     "~/.nvidia-settings-rc",
@@ -93,12 +93,12 @@ def get_files_to_remove():
     # Process globs
     for g in GLOBS:
         expanded = os.path.expanduser(g)
-        found_files.extend(glob.glob(expanded))
+        found_files.extend(p.rstrip("/") or p for p in glob.glob(expanded))
 
     # Process explicit list
     for f in FILES:
-        expanded = os.path.expanduser(f)
-        if os.path.lexists(expanded):
+        expanded = os.path.expanduser(f).rstrip("/")
+        if expanded and os.path.lexists(expanded):
             found_files.append(expanded)
 
     return sorted(list(set(found_files)))  # Remove duplicates

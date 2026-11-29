@@ -121,6 +121,8 @@ def list_worktrees(main_repo: str) -> List[Dict[str, Any]]:
             curr["commit_short"] = v[:8]
         elif k == "branch":
             curr["branch"] = v.replace("refs/heads/", "")
+        elif k == "detached":
+            curr["detached"] = True
 
     if curr:
         worktrees.append(curr)
@@ -142,12 +144,19 @@ def get_commit_difference(worktree: str, saved_commit: str, current_commit: str)
     if saved_commit == current_commit:
         return "synced"
     try:
-        count = subprocess.check_output(
+        ahead = subprocess.check_output(
             ["git", "-C", worktree, "rev-list", "--count", f"{saved_commit}..{current_commit}"],
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
-        return f"+{count} commits" if count != "0" else "synced"
+        if ahead != "0":
+            return f"+{ahead} commits"
+        behind = subprocess.check_output(
+            ["git", "-C", worktree, "rev-list", "--count", f"{current_commit}..{saved_commit}"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return f"-{behind} behind" if behind != "0" else "diverged"
     except Exception:
         return "diff"
 
@@ -195,10 +204,8 @@ def find_config_file(
         candidates.append(os.path.abspath(custom_path))
     if worktree:
         candidates.append(os.path.join(worktree, ".cycle-deploy.json"))
-        candidates.append(os.path.join(worktree, ".cycle-deploy.sh"))
     if main_repo:
         candidates.append(os.path.join(main_repo, ".cycle-deploy.json"))
-        candidates.append(os.path.join(main_repo, ".cycle-deploy.sh"))
 
     for c in candidates:
         if os.path.isfile(c):
@@ -333,35 +340,10 @@ def load_config(config_path: str, main_repo: str) -> Config:
         sys.exit(1)
 
     if config_path.endswith(".sh"):
-        return Config(
-            {
-                "name": os.path.basename(main_repo) if main_repo else "project",
-                "env": {},
-                "sync": [],
-                "steps": [],
-                "post_deploy": [],
-                "manual_test": {
-                    "enabled": True,
-                    "title": "Manual Testing Phase",
-                    "info": [],
-                    "instructions": [],
-                },
-                "test_plan": {
-                    "files": [
-                        "PR_MESSAGE.md",
-                        "TEST_PLAN.md",
-                        "TESTING.md",
-                        "docs/TEST_PLAN.md",
-                        "docs/TESTING.md",
-                        "docs/test_plan.md",
-                    ],
-                    "section": "",
-                },
-                "state_file": "",
-            },
-            config_path,
-            main_repo,
+        sys.stderr.write(
+            f"❌ Error: Legacy .cycle-deploy.sh config '{config_path}' is not supported; please migrate to .cycle-deploy.json.\n"
         )
+        sys.exit(1)
 
     try:
         with open(config_path, "r", encoding="utf-8") as f:
@@ -727,9 +709,10 @@ def print_status_table(
 
     for w in worktrees:
         branch = w.get("branch", "")
+        state_key = branch or f"detached:{w.get('worktree', '')}"
         current_commit = w.get("commit", "")
         current_short = w.get("commit_short", "")
-        b_info = branches_state.get(branch, None)
+        b_info = branches_state.get(state_key, None) if state_key else None
 
         if b_info:
             raw_status = b_info.get("status", "pending")
@@ -769,6 +752,10 @@ def print_status_table(
                 disp_sync = f"{Colors.GREEN}synced{Colors.RESET}"
             elif sync_stat.startswith("+"):
                 disp_sync = f"{Colors.YELLOW}{sync_stat}{Colors.RESET}"
+            elif sync_stat in ("diverged", "diff") or sync_stat.startswith("-"):
+                disp_sync = (
+                    f"{Colors.RED}{sync_stat}{Colors.RESET}" if sync_stat != "-" else sync_stat
+                )
             else:
                 disp_sync = sync_stat
         else:
@@ -785,7 +772,8 @@ def print_status_table(
                 if tp:
                     detail = f"{Colors.DIM}plan: {tp[0]}{Colors.RESET}"
 
-        disp_branch = branch if len(branch) <= 38 else branch[:35] + "..."
+        disp_name = branch or f"(detached: {os.path.basename(w.get('worktree', ''))})"
+        disp_branch = disp_name if len(disp_name) <= 38 else disp_name[:35] + "..."
         col_branch = ansi_ljust(disp_branch, 38)
         col_status = ansi_ljust(disp_status, 24)
         col_commit = ansi_ljust(current_short, 10)
@@ -885,11 +873,18 @@ class CycleDeployer:
         self.current_msg: str = ""
         self.current_start_time: float = 0.0
         self.current_steps_recorded: List[Dict[str, Any]] = []
+        self._interrupted: bool = False
 
         signal.signal(signal.SIGINT, self._handle_interrupt)
         signal.signal(signal.SIGTERM, self._handle_interrupt)
 
     def _handle_interrupt(self, signum: int, frame: Any) -> None:
+        self._interrupted = True
+        raise KeyboardInterrupt
+
+    def _cleanup_interrupted(self) -> None:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if self.current_branch:
             dur = int(time.time() - self.current_start_time)
             curr_state = self.state_manager.get_branch_state(self.current_branch)
@@ -925,9 +920,6 @@ class CycleDeployer:
                     steps=self.current_steps_recorded,
                 )
             self.skipped_branches.append(self.current_branch)
-
-        self.print_summary()
-        sys.exit(130)
 
     def print_summary(self) -> None:
         dep_str = " ".join(self.deployed_branches) if self.deployed_branches else "None"
@@ -996,18 +988,8 @@ class CycleDeployer:
             )
             return 0
 
-        # If no config is found for deployment execution, show clean error message and template
-        if not self.config_path:
-            print(
-                f"\n{Colors.RED}❌ Error: No cycle-deploy configuration found in {self.main_repo}.{Colors.RESET}"
-            )
-            print(
-                f"Please create a {Colors.CYAN}.cycle-deploy.json{Colors.RESET} configuration file in the root of your repository."
-            )
-            print(f"\n{Colors.BOLD}Example .cycle-deploy.json:{Colors.RESET}")
-            print(EXAMPLE_CONFIG_TEMPLATE)
-            print("")
-            return 1
+        if self.args.config:
+            load_config(os.path.abspath(self.args.config), self.main_repo)
 
         if not self.worktrees:
             print(
@@ -1020,6 +1002,12 @@ class CycleDeployer:
         for w in self.worktrees:
             b_name = w.get("branch", "")
             commit = w.get("commit", "")
+            if not b_name:
+                if not self.args.branch:
+                    print(
+                        f"{Colors.YELLOW}Note: Skipping detached-HEAD worktree: {w.get('worktree', '')}{Colors.RESET}"
+                    )
+                continue
             if self.args.branch and b_name != self.args.branch:
                 continue
 
@@ -1055,15 +1043,48 @@ class CycleDeployer:
             print(f"{Colors.YELLOW}No matching worktrees to cycle through.{Colors.RESET}")
             return 0
 
+        has_target_config = bool(self.config_path) or any(
+            find_config_file(
+                self.main_repo, worktree=w.get("worktree"), custom_path=self.args.config
+            )
+            for w in targets
+        )
+        if not has_target_config:
+            legacy_paths = [os.path.join(self.main_repo, ".cycle-deploy.sh")] + [
+                os.path.join(w.get("worktree", ""), ".cycle-deploy.sh")
+                for w in targets
+                if w.get("worktree")
+            ]
+            legacy_found = next((p for p in legacy_paths if os.path.isfile(p)), None)
+            if legacy_found:
+                sys.stderr.write(
+                    f"❌ Error: Legacy .cycle-deploy.sh config '{legacy_found}' is not supported; please migrate to .cycle-deploy.json.\n"
+                )
+                return 1
+            print(
+                f"\n{Colors.RED}❌ Error: No cycle-deploy configuration found in {self.main_repo}.{Colors.RESET}"
+            )
+            print(
+                f"Please create a {Colors.CYAN}.cycle-deploy.json{Colors.RESET} configuration file in the root of your repository."
+            )
+            print(f"\n{Colors.BOLD}Example .cycle-deploy.json:{Colors.RESET}")
+            print(EXAMPLE_CONFIG_TEMPLATE)
+            print("")
+            return 1
+
         print(
             f"{Colors.CYAN}Found {len(targets)} worktrees in {self.main_repo} matching criteria.{Colors.RESET}"
         )
 
         total_targets = len(targets)
-        for idx, w in enumerate(targets, 1):
-            res = self.process_worktree(w, idx, total_targets)
-            if res == "quit":
-                break
+        try:
+            for idx, w in enumerate(targets, 1):
+                res = self.process_worktree(w, idx, total_targets)
+                if res == "quit":
+                    break
+        except KeyboardInterrupt:
+            self.print_summary()
+            return 130
 
         self.print_summary()
         return 0
@@ -1086,12 +1107,33 @@ class CycleDeployer:
         self.current_start_time = time.time()
         self.current_steps_recorded = []
 
+        try:
+            return self._process_worktree_inner(w, idx, total)
+        except KeyboardInterrupt:
+            self._cleanup_interrupted()
+            raise
+        finally:
+            self.current_branch = None
+
+    def _process_worktree_inner(self, w: Dict[str, Any], idx: int, total: int) -> str:
+        branch = w.get("branch", "")
+        worktree = w.get("worktree", "")
+        commit = w.get("commit", "")
+        commit_short = w.get("commit_short", "")
+        commit_msg = w.get("commit_msg", "")
+
         # Find and load config for this worktree
         wt_config_path = find_config_file(
             self.main_repo, worktree=worktree, custom_path=self.args.config
         )
         if not wt_config_path:
             wt_config_path = self.config_path or ""
+        if not wt_config_path:
+            print(
+                f"{Colors.YELLOW}Skipping branch '{branch}' (no .cycle-deploy.json found).{Colors.RESET}"
+            )
+            self.skipped_branches.append(branch)
+            return "continue"
         config = load_config(wt_config_path, self.main_repo)
 
         # Check previous deployment state
@@ -1218,7 +1260,7 @@ class CycleDeployer:
             elif choice.lower().startswith("q"):
                 print(f"{Colors.RED}Stopping cycle deploy on user request.{Colors.RESET}")
                 return "quit"
-            else:
+            elif choice.lower().startswith("s"):
                 print(f"{Colors.YELLOW}Skipping branch '{branch}'...{Colors.RESET}")
                 self.skipped_branches.append(branch)
                 self.state_manager.update_branch(
@@ -1233,6 +1275,12 @@ class CycleDeployer:
                     testing_status="completed",
                     deployed_commit=commit,
                 )
+                return "continue"
+            else:
+                print(
+                    f"{Colors.YELLOW}Skipping branch '{branch}' (keeping passed state)...{Colors.RESET}"
+                )
+                self.skipped_branches.append(branch)
                 return "continue"
         else:
             print(f"\n{Colors.YELLOW}Do you want to deploy branch '{branch}'?{Colors.RESET}")
@@ -1580,7 +1628,7 @@ class CycleDeployer:
             try:
                 choice = input("Select [r/s/q] (default: r): ").strip()
             except EOFError:
-                choice = "r"
+                choice = "q"
 
             if choice.lower().startswith("s"):
                 print(f"{Colors.YELLOW}Skipping branch '{branch}'...{Colors.RESET}")
@@ -1726,7 +1774,7 @@ def create_parser() -> argparse.ArgumentParser:
         "-c",
         "--config",
         metavar="<file>",
-        help="Specify a custom path to .cycle-deploy.json or .cycle-deploy.sh",
+        help="Specify a custom path to .cycle-deploy.json",
     )
 
     return parser

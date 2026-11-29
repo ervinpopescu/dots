@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import argparse
+import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -36,7 +38,7 @@ def parseArgs():
     return parser.parse_args()
 
 
-def messageUpdate(topicPath, label):
+def messageUpdate(topicPath, messageSignal):
     if not HAS_INOTIFY:
         return
 
@@ -46,7 +48,7 @@ def messageUpdate(topicPath, label):
     for event in subscribe.event_gen(yield_nones=False):
         if event[1] == ["IN_CLOSE_WRITE"]:
             if topicPath.exists():
-                label.setText(topicPath.read_text())
+                messageSignal.emit(topicPath.read_text())
         else:
             break
 
@@ -73,15 +75,18 @@ class MainWindow(QMainWindow):
 
 
 class TimedPopup(QLabel):
+    message_received = QtCore.pyqtSignal(str)
+
     def __init__(self, duration, topicPath, mainwin, parent=None):
         super().__init__(parent=parent)
-        self.timer = QtCore.QTimer()
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self.close)
+        self.message_received.connect(self.setText)
         self.topicPath = topicPath
         self.duration = duration
         self.mainwin = mainwin
 
     def startTimer(self):
-        self.timer.timeout.connect(self.close)
         self.timer.setInterval(self.duration)
         self.timer.start()
 
@@ -112,7 +117,16 @@ def main():
 
     topicPath = None
     if args.topic:
-        topicPath = Path(f"/tmp/report_{args.topic}")
+        safe_topic = re.sub(r"[^A-Za-z0-9_-]+", "_", args.topic).strip("_")
+        if not safe_topic:
+            print(
+                "Error: Topic must contain alphanumeric, '_' or '-' characters.", file=sys.stderr
+            )
+            sys.exit(1)
+        runtime_base = os.environ.get("XDG_RUNTIME_DIR")
+        topic_dir = Path(runtime_base) if runtime_base else Path.home() / ".cache"
+        topic_dir.mkdir(parents=True, exist_ok=True)
+        topicPath = topic_dir / f"report_{safe_topic}"
         if topicPath.exists():
             topicPath.write_text(message)
             sys.exit()
@@ -141,7 +155,9 @@ def main():
     popup.ensurePolished()
 
     if args.topic and HAS_INOTIFY:
-        waitEdit = threading.Thread(target=messageUpdate, args=(topicPath, popup), daemon=True)
+        waitEdit = threading.Thread(
+            target=messageUpdate, args=(topicPath, popup.message_received), daemon=True
+        )
         waitEdit.start()
 
     window.show()

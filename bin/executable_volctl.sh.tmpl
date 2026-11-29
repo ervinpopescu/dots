@@ -5,6 +5,7 @@
 
 msgId="991049"
 step="${1:1}" # Extract number (e.g., 5 from -5 or +5)
+step="${step%\%}" # Strip optional trailing %
 direction="${1:0:1}" # Extract sign (- or +)
 icon="$HOME/.local/share/assets/volume.svg"
 
@@ -27,22 +28,32 @@ volume="${new_vol}%"
 {{- else }}
 # Linux / PulseAudio
 if [[ "$direction" == "-" ]]; then
-    pamixer --allow-boost -d "$step" >/dev/null
+  pamixer --allow-boost -d "$step" >/dev/null
 else
-    pamixer --allow-boost -i "$step" >/dev/null
+  pamixer --allow-boost -i "$step" >/dev/null
 fi
-volume="$(pamixer --get-volume-human)"
+volume_human="$(pamixer --get-volume-human)"
+volume_num="$(pamixer --get-volume)"
 
 # Notification
-icon_arg=""
+icon_args=()
 if [ -f "$icon" ]; then
-    icon_arg="-I $icon"
+  icon_args=(-I "$icon")
 fi
 
-dunstify \
+if [[ "$volume_human" == "muted" ]] || [[ "$(pamixer --get-mute)" == "true" ]]; then
+  dunstify \
     -a "changeVolume" \
     -u low \
-    $icon_arg \
+    "${icon_args[@]}" \
     -r "$msgId" \
-    -h int:value:"${volume%\%}" "${volume}"
+    "Volume muted"
+else
+  dunstify \
+    -a "changeVolume" \
+    -u low \
+    "${icon_args[@]}" \
+    -r "$msgId" \
+    -h "int:value:${volume_num}" "${volume_human}"
+fi
 {{- end }}

@@ -35,7 +35,7 @@ class QuotaWatchTests(unittest.TestCase):
             "spent": 0.0,
             "recent_429": False,
         }
-        model, cx, gem, claude, _ = qw.decide(snap, None, google=g)
+        model, cx, gem, claude, _ = qw.decide(snap, google=g)
         self.assertEqual((cx, gem, claude), (0, 0, 0))
         self.assertEqual(model, "PAUSE (all low)")
 
@@ -67,7 +67,7 @@ class QuotaWatchTests(unittest.TestCase):
             "spent": 0.0,
         }
 
-        model, *_ = qw.decide(snap, None, google=google, env={})
+        model, *_ = qw.decide(snap, google=google, env={})
 
         self.assertEqual(model, "openai-codex/gpt-6-luna:high")
 
@@ -86,7 +86,7 @@ class QuotaWatchTests(unittest.TestCase):
             "spent": 0.0,
         }
 
-        model, *_ = qw.decide(snap, None, google=google, env={})
+        model, *_ = qw.decide(snap, google=google, env={})
 
         self.assertEqual(model, "google/gemini-4-hydrogen:medium")
         self.assertNotEqual(model, qw.GEMINI_FLASH)
@@ -105,12 +105,11 @@ class QuotaWatchTests(unittest.TestCase):
             "spent": 1.5,
             "recent_429": False,
         }
-        model, *_ = qw.decide(snap, None, google=g_ok, env={})
+        model, *_ = qw.decide(snap, google=g_ok, env={})
         self.assertEqual(model, "google/gemini-4-hydrogen:medium")
 
         model_ov, *_ = qw.decide(
             snap,
-            None,
             google=g_ok,
             env={"QUOTA_WATCH_GOOGLE_MODEL": "google/gemini-3-8-flash:high"},
         )
@@ -148,7 +147,7 @@ class QuotaWatchTests(unittest.TestCase):
                 "recent_429": False,
             },
         ]:
-            model, *_ = qw.decide(snap, None, google=g, env={})
+            model, *_ = qw.decide(snap, google=g, env={})
             self.assertEqual(model, "PAUSE (all low)")
 
     def test_has_google_key(self):
@@ -296,26 +295,28 @@ class QuotaWatchTests(unittest.TestCase):
             outside = now - timedelta(hours=24, seconds=1)
             rolling_rows = []
             for ts, read, inp in ((within, 40, 10), (outside, 900, 100)):
-                rolling_rows.append(json.dumps({
-                    "type": "message", "timestamp": ts.isoformat(),
-                    "message": {
-                        "role": "assistant", "provider": "google",
-                        "usage": {"cacheRead": read, "input": inp},
-                    },
-                }))
+                rolling_rows.append(
+                    json.dumps(
+                        {
+                            "type": "message",
+                            "timestamp": ts.isoformat(),
+                            "message": {
+                                "role": "assistant",
+                                "provider": "google",
+                                "usage": {"cacheRead": read, "input": inp},
+                            },
+                        }
+                    )
+                )
             file.write_text("\n".join(rolling_rows) + "\n")
             rolling_status = qw.google_status(env={}, sessions_dir=td, now=now)
             self.assertAlmostEqual(rolling_status["cache_pct"], 100 * 40 / 50)
             file.write_text("")
-            self.assertIsNone(
-                qw.google_status(env={}, sessions_dir=td, now=now)["cache_pct"]
-            )
+            self.assertIsNone(qw.google_status(env={}, sessions_dir=td, now=now)["cache_pct"])
 
         with (
             patch.object(qw, "snapshot", side_effect=AssertionError("snapshot called")),
-            patch.object(
-                qw, "scan_google_cache", return_value=({}, [0, 0, 0, 0, 0], 0, 0)
-            ),
+            patch.object(qw, "scan_google_cache", return_value=({}, [0, 0, 0, 0, 0], 0, 0)),
             patch.object(qw.sys, "argv", ["quota-watch", "--cache"]),
             redirect_stdout(io.StringIO()),
         ):
@@ -330,14 +331,13 @@ class QuotaWatchTests(unittest.TestCase):
             "spent": 0.1,
             "recent_429": False,
         }
-        prev_google = "google/gemini-4-hydrogen:medium"
         # Codex recovers into 15-30% band (not at_risk): must switch back to CODEX immediately
         snap_mid = {
             ("codex", "all_models"): ({"effectivePercentRemaining": 20}, {}),
             ("agy", "gemini"): ({"effectivePercentRemaining": 0}, {}),
             ("claude", "all_models"): ({"effectivePercentRemaining": 0}, {}),
         }
-        model_mid, *_ = qw.decide(snap_mid, prev_google, google=g_ok, env={})
+        model_mid, *_ = qw.decide(snap_mid, google=g_ok, env={})
         self.assertEqual(model_mid, qw.CODEX)
 
         # Codex recovers above 30%: also switches back to CODEX
@@ -346,7 +346,7 @@ class QuotaWatchTests(unittest.TestCase):
             ("agy", "gemini"): ({"effectivePercentRemaining": 0}, {}),
             ("claude", "all_models"): ({"effectivePercentRemaining": 0}, {}),
         }
-        model_high, *_ = qw.decide(snap_high, prev_google, google=g_ok, env={})
+        model_high, *_ = qw.decide(snap_high, google=g_ok, env={})
         self.assertEqual(model_high, qw.CODEX)
 
     def test_planner_state_and_recovery_change_exit(self):
@@ -434,9 +434,7 @@ class QuotaWatchTests(unittest.TestCase):
             patch.object(qw.subprocess, "run", return_value=fake_proc) as run_mock,
         ):
             snap = qw.snapshot()
-        self.assertEqual(
-            run_mock.call_args.args[0], ["/usr/local/bin/quota-axi", "--json"]
-        )
+        self.assertEqual(run_mock.call_args.args[0], ["/usr/local/bin/quota-axi", "--json"])
         self.assertEqual(qw._pct(snap.get(("codex", "all_models"))), 72)
 
         with (
@@ -444,9 +442,7 @@ class QuotaWatchTests(unittest.TestCase):
             patch.object(qw.subprocess, "run", return_value=fake_proc) as run_mock,
         ):
             snap = qw.snapshot()
-        self.assertEqual(
-            run_mock.call_args.args[0], ["npx", "-y", "quota-axi", "--json"]
-        )
+        self.assertEqual(run_mock.call_args.args[0], ["npx", "-y", "quota-axi", "--json"])
         self.assertEqual(qw._pct(snap.get(("codex", "all_models"))), 72)
 
     def test_default_google_daily_usd_cap_is_50(self):
@@ -473,7 +469,7 @@ class QuotaWatchTests(unittest.TestCase):
             return_value={"reqs": 10, "spent": 50.0, "recent_429": False},
         ):
             st_full = qw.google_status(env=env)
-            model, *_ = qw.decide(snap_low, None, env=env)
+            model, *_ = qw.decide(snap_low, env=env)
         self.assertEqual(st_full["pct"], 0)
         self.assertEqual(st_full["label"], "0%")
         self.assertEqual(model, "PAUSE (all low)")

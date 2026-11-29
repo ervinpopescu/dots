@@ -1,5 +1,7 @@
 #!/bin/python
 
+import sys
+
 import gi
 
 gi.require_version("Gtk", "3.0")
@@ -58,4 +60,6 @@ win.connect("destroy", Gtk.main_quit)
 win.show_all()
 Gtk.main()
 
+if win.password is None:
+    sys.exit(1)
 print(win.password)

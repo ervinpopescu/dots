@@ -16,18 +16,39 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 RESET='\033[0m'
 
-REPO_ROOT="$(git rev-parse --show-toplevel)"
+COMMON_DIR="$(git rev-parse --git-common-dir)"
+if [[ "$COMMON_DIR" != /* ]]; then
+  COMMON_DIR="$(cd "$COMMON_DIR" && pwd -P)"
+fi
+REPO_ROOT="$(cd "$COMMON_DIR/.." && pwd -P)"
 ORIGINAL_DIR="$(pwd)"
 
 # Retrieve worktree directories safely
 worktrees=()
+curr_wt=""
+curr_branch=""
 while IFS= read -r line; do
-  path=$(echo "$line" | awk '{print $1}')
-  # Exclude the main worktree and any path matching the main branch
-  if [[ "$path" != "$REPO_ROOT" && ! "$line" =~ \[main\]$ ]]; then
-    worktrees+=("$path")
-  fi
-done < <(git -C "$REPO_ROOT" worktree list)
+  case "$line" in
+    "worktree "*)
+      curr_wt="${line#worktree }"
+      curr_wt="$(cd "$curr_wt" 2>/dev/null && pwd -P || printf '%s' "$curr_wt")"
+      curr_branch=""
+      ;;
+    "branch refs/heads/"*)
+      curr_branch="${line#branch refs/heads/}"
+      ;;
+    "")
+      if [ -n "$curr_wt" ] && [ "$curr_wt" != "$REPO_ROOT" ] && [ "$curr_branch" != "main" ]; then
+        worktrees+=("$curr_wt")
+      fi
+      curr_wt=""
+      curr_branch=""
+      ;;
+  esac
+done < <(
+  git -C "$REPO_ROOT" worktree list --porcelain
+  printf '\n'
+)
 
 if [ ${#worktrees[@]} -eq 0 ]; then
   echo "No non-main worktrees found."

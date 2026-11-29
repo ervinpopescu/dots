@@ -25,10 +25,6 @@ def main():
             status = parts[0]
             filepath = parts[1]
 
-            # Temporary filter: ignore all qtile files
-            if ".config/qtile" in filepath:
-                continue
-
             # Ignore directories unless they are explicitly marked as renamed/moved
             home_dir = os.path.expanduser("~")
             full_path = os.path.join(home_dir, filepath)
@@ -298,10 +294,10 @@ def main():
           let promptStr = "";
           let labelText = "";
           if (action === "add") {
-            promptStr = `chezmoi add ~/${filepath}`;
+            promptStr = `chezmoi add ${shellQuoteHomePath(filepath)}`;
             labelText = `Keep Local: ${filepath}`;
           } else if (action === "revert") {
-            promptStr = `chezmoi apply --force ~/${filepath}`;
+            promptStr = `chezmoi apply --force ${shellQuoteHomePath(filepath)}`;
             labelText = `Revert: ${filepath}`;
           }
 
@@ -354,6 +350,10 @@ def main():
     });
   });
 
+  function shellQuoteHomePath(filepath) {
+    return "~/'"+ String(filepath).replace(/'/g, "'\\\\''") + "'";
+  }
+
   function openReviewModal() {
     const output = [];
     output.push("#!/usr/bin/env bash");
@@ -372,7 +372,7 @@ def main():
     if (adds.length > 0) {
       output.push("# --- Apply Local Changes (Keep Local, Add to Chezmoi) ---");
       adds.forEach(f => {
-        output.push(`chezmoi add ~/${f}`);
+        output.push(`chezmoi add ${shellQuoteHomePath(f)}`);
       });
       output.push("");
     }
@@ -380,7 +380,7 @@ def main():
     if (reverts.length > 0) {
       output.push("# --- Revert to Chezmoi Source (Discard Local Changes) ---");
       reverts.forEach(f => {
-        output.push(`chezmoi apply --force ~/${f}`);
+        output.push(`chezmoi apply --force ${shellQuoteHomePath(f)}`);
       });
     }
 
@@ -405,14 +405,21 @@ def main():
 </html>
 """
 
-    safe_diffs = json.dumps(diffs).replace("</script>", "<\\/script>")
+    safe_diffs = json.dumps(diffs).replace("<", "\\u003c")
     html_out = html_template.replace("__FILE_PANELS__", "\n".join(file_panels)).replace(
         "__DIFF_JSON__", safe_diffs
     )
 
-    out_path = os.path.join(tempfile.gettempdir(), "chezmoi-review.html")
+    out_path = ""
     try:
-        with open(out_path, "w") as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            prefix="chezmoi-review-",
+            suffix=".html",
+            delete=False,
+            encoding="utf-8",
+        ) as f:
+            out_path = f.name
             f.write(html_out)
         print(f"\n\033[1;32m✓ Generated interactive review artifact at {out_path}\033[0m")
         print("\033[1mTo open the review UI, run:\033[0m")

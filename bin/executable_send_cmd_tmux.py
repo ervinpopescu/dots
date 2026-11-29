@@ -127,6 +127,7 @@ def calculate_target_datetime(time_str, tz_str):
 
     now = datetime.now(tz)
     time_str = time_str.lower().strip()
+    time_str = re.sub(r"\s+(am|pm)\b", r"\1", time_str)
 
     # Check for duration (e.g., 10m, 1h)
     duration_match = re.match(r"^(\d+)([mh])$", time_str)
@@ -181,6 +182,12 @@ def calculate_target_datetime(time_str, tz_str):
     return target_dt
 
 
+def send_prompt(pane_id, prompt):
+    """Send literal prompt text followed by Enter to a tmux pane."""
+    subprocess.run(["tmux", "send-keys", "-l", "-t", pane_id, "--", prompt], check=True)
+    subprocess.run(["tmux", "send-keys", "-t", pane_id, "C-m"], check=True)
+
+
 if __name__ == "__main__":
     try:
         # Optional manual override/fallback via argument
@@ -224,6 +231,11 @@ if __name__ == "__main__":
             for time_str, tz_str in matches:
                 target_dt = calculate_target_datetime(time_str, tz_str)
                 delay_sec = (target_dt - datetime.now(target_dt.tzinfo)).total_seconds()
+                if delay_sec <= 0:
+                    print(
+                        f"Warning: Reset '{time_str} ({tz_str})' is already in the past; skipping."
+                    )
+                    continue
 
                 h, r = divmod(int(delay_sec), 3600)
                 m, s = divmod(r, 60)
@@ -243,6 +255,10 @@ if __name__ == "__main__":
                 )
         except KeyboardInterrupt:
             print("\nConfiguration cancelled.")
+            sys.exit(0)
+
+        if not tasks:
+            print("No future reset triggers remaining. Exiting.")
             sys.exit(0)
 
         # 5. Sort tasks chronologically (crucial if resets are out of order)
@@ -268,7 +284,7 @@ if __name__ == "__main__":
             print(f"Reset reached. Waiting {SEND_DELAY}s before sending...")
             sleep_with_progress(SEND_DELAY, "post-reset delay")
 
-            subprocess.run(["tmux", "send-keys", "-t", dest_pane["id"], task["prompt"], "C-m"])
+            send_prompt(dest_pane["id"], task["prompt"])
             print(f"Sent command for {task['label']}.")
 
         print("\nAll tasks completed successfully!")

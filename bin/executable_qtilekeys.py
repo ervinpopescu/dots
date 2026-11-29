@@ -135,16 +135,9 @@ def keyslist():
         "XF86MonBrightnessDown": " -",
         # "Escape": "Esc",
     }
-    for row_index, row in enumerate(keyslist):
-        for col_index, string in enumerate(row):
-            if string in [
-                "Update system",
-                # "XF86MonBrightnessUp",
-                # "XF86MonBrightnessDown",
-            ]:
-                continue
-            else:
-                keyslist[row_index][col_index] = multireplace(string, replace_dict, False)
+    for row in keyslist:
+        for col_index in (0, 1):
+            row[col_index] = multireplace(row[col_index], replace_dict, False)
 
     return keyslist
 
