@@ -59,13 +59,13 @@ mkdir -p "$MOCK_REPO" "$MOCK_BIN"
 git -C "$MOCK_REPO" init -q -b main
 git -C "$MOCK_REPO" config user.name "watch-runs test"
 git -C "$MOCK_REPO" config user.email "watch-runs@example.com"
-echo "test" > "$MOCK_REPO/README.md"
+echo "test" >"$MOCK_REPO/README.md"
 git -C "$MOCK_REPO" add README.md
 git -C "$MOCK_REPO" commit -q -m "test: initialize watch-runs repository"
 git -C "$MOCK_REPO" worktree add -q -b feature/watch-runs "$MOCK_WORKTREE"
 
 # Run one watch iteration instead of starting an interactive watcher.
-cat > "$MOCK_BIN/watch" <<'EOF'
+cat >"$MOCK_BIN/watch" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 command="${!#}"
@@ -73,7 +73,7 @@ command="${!#}"
 EOF
 
 # Emulate macOS/BSD column: reject GNU-only -o and pass through accepted output.
-cat > "$MOCK_BIN/column" <<'EOF'
+cat >"$MOCK_BIN/column" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 for argument in "$@"; do
@@ -85,7 +85,7 @@ done
 cat
 EOF
 
-cat > "$MOCK_BIN/no-mistakes" <<'EOF'
+cat >"$MOCK_BIN/no-mistakes" <<'EOF'
 #!/bin/bash
 if [ "$1" = "axi" ] && [ "$2" = "status" ]; then
   cat <<'STATUS'
@@ -106,6 +106,26 @@ set -e
 assert_eq "watch-runs succeeds with BSD column behavior" "0" "$watch_status"
 assert_contains "reports active run" "feature/watch-runs running 1 (AWAITING APPROVAL)" "$watch_output"
 assert_not_contains "does not use GNU column -o" "illegal option -- o" "$watch_output"
+
+echo "Test 2: Worktree path containing 'main' is not excluded"
+DOMAIN_WT="$TEST_DIR/domain-worktree"
+git -C "$MOCK_REPO" worktree add -q -b feature/work-item "$DOMAIN_WT"
+cat >"$MOCK_BIN/no-mistakes" <<'EOF'
+#!/bin/bash
+if [ "$1" = "axi" ] && [ "$2" = "status" ]; then
+  b="$(git branch --show-current)"
+  cat <<STATUS
+  branch: $b
+  status: running
+  active_steps:
+    1,awaiting_approval
+STATUS
+fi
+EOF
+chmod +x "$MOCK_BIN/no-mistakes"
+domain_output="$(cd "$MOCK_REPO" && PATH="$MOCK_BIN:$PATH" "$WATCH_RUNS_BIN" 2>&1)"
+assert_contains "includes worktree with main in path" "feature/work-item running 1 (AWAITING APPROVAL)" "$domain_output"
+assert_not_contains "excludes main branch worktree" "main running" "$domain_output"
 
 echo ""
 echo "Test results: $passes passed, $failures failed"

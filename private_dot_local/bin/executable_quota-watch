@@ -135,12 +135,14 @@ def scan_google_usage(sessions_dir=None, now=None):
                     if msg.get("role") != "assistant" or msg.get("provider") != "google":
                         continue
                     ts_raw = obj.get("timestamp")
-                    if not ts_raw:
+                    if not isinstance(ts_raw, str) or not ts_raw:
                         continue
                     try:
                         ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
                     except ValueError:
                         continue
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=timezone.utc)
                     usage = msg.get("usage") or {}
                     if ts >= day_start:
                         reqs += 1
@@ -150,8 +152,7 @@ def scan_google_usage(sessions_dir=None, now=None):
                     if ts >= cache_cutoff and msg.get("stopReason") != "error":
                         cache_read += _number(usage.get("cacheRead"))
                         prompt_tokens += sum(
-                            _number(usage.get(k))
-                            for k in ("input", "cacheRead", "cacheWrite")
+                            _number(usage.get(k)) for k in ("input", "cacheRead", "cacheWrite")
                         )
                     if ts.timestamp() >= cutoff_429:
                         err = str(msg.get("errorMessage") or "")
@@ -248,8 +249,8 @@ def google_status(auth_path=None, sessions_dir=None, env=None, now=None):
     env = os.environ if env is None else env
     key_ok = has_google_key(auth_path=auth_path, env=env)
     usage = scan_google_usage(sessions_dir=sessions_dir, now=now)
-    daily_usd = float(env.get("GOOGLE_DAILY_USD", DEFAULT_GOOGLE_DAILY_USD))
-    rpd = int(float(env.get("GOOGLE_RPD", DEFAULT_GOOGLE_RPD)))
+    daily_usd = float(env.get("GOOGLE_DAILY_USD") or DEFAULT_GOOGLE_DAILY_USD)
+    rpd = int(float(env.get("GOOGLE_RPD") or DEFAULT_GOOGLE_RPD))
     if not key_ok:
         pct = None
         label = "off"
@@ -271,13 +272,15 @@ def google_status(auth_path=None, sessions_dir=None, env=None, now=None):
         "reqs": usage["reqs"],
         "spent": usage["spent"],
         "recent_429": usage["recent_429"],
-        "cache_pct": 100 * usage.get("cache_read", 0) / usage.get("prompt_tokens", 0)
-        if usage.get("prompt_tokens", 0)
-        else None,
+        "cache_pct": (
+            100 * usage.get("cache_read", 0) / usage.get("prompt_tokens", 0)
+            if usage.get("prompt_tokens", 0)
+            else None
+        ),
     }
 
 
-def decide(snap, prev, google=None, env=None):
+def decide(snap, google=None, env=None):
     env = os.environ if env is None else env
     g = google_status(env=env) if google is None else google
     codex = snap.get(("codex", "all_models"))
@@ -324,7 +327,7 @@ def main():
     first = True
     while True:
         try:
-            model, cx, gem, claude, g = decide(snapshot(), prev_model)
+            model, cx, gem, claude, g = decide(snapshot())
         except Exception as exc:  # transient quota-axi failure: retry next cycle
             if once:
                 sys.exit(f"quota check failed: {exc}")

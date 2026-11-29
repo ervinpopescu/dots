@@ -45,32 +45,39 @@ def dunstify(string):
         print(f"Error: {string}", file=sys.stderr)
 
 
-class CellRendererTextWindow(Gtk.Window):
-    def __init__(self, l: list):
-        super().__init__()
-        self.liststore = Gtk.ListStore(str, str, str, str)
-        for row in l:
-            # Ensure row has enough elements
-            row_padded = row + [""] * (4 - len(row))
-            self.liststore.append(row_padded[:4])
+if Gtk is not None:
 
-        treeview = Gtk.TreeView(model=self.liststore)
-        Gtk.TreeViewColumnSizing(2)
-        treeview.set_grid_lines(3)
+    class CellRendererTextWindow(Gtk.Window):
+        def __init__(self, l: list):
+            super().__init__()
+            self.liststore = Gtk.ListStore(str, str, str, str)
+            for row in l:
+                # Ensure row has enough elements
+                row_padded = row + [""] * (4 - len(row))
+                self.liststore.append(row_padded[:4])
 
-        cols = [("ZI", 0, 100), ("INTERVAL ORAR", 1, 150), ("444Ca", 2, 200), ("444Cb", 3, 200)]
+            treeview = Gtk.TreeView(model=self.liststore)
+            Gtk.TreeViewColumnSizing(2)
+            treeview.set_grid_lines(3)
 
-        for title, idx, width in cols:
-            renderer = Gtk.CellRendererText()
-            renderer.set_alignment(0.5, 0.5)
-            col = Gtk.TreeViewColumn(title, renderer, text=idx)
-            col.set_fixed_width(width)
-            col.set_alignment(0.5)
-            treeview.append_column(col)
+            cols = [
+                ("ZI", 0, 100),
+                ("INTERVAL ORAR", 1, 150),
+                ("444Ca", 2, 200),
+                ("444Cb", 3, 200),
+            ]
 
-        sw = Gtk.ScrolledWindow()
-        sw.add(treeview)
-        self.add(sw)
+            for title, idx, width in cols:
+                renderer = Gtk.CellRendererText()
+                renderer.set_alignment(0.5, 0.5)
+                col = Gtk.TreeViewColumn(title, renderer, text=idx)
+                col.set_fixed_width(width)
+                col.set_alignment(0.5)
+                treeview.append_column(col)
+
+            sw = Gtk.ScrolledWindow()
+            sw.add(treeview)
+            self.add(sw)
 
 
 def get_schedule(refresh: bool):

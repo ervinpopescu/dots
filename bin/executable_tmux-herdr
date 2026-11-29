@@ -12,6 +12,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 
 
 def run(argv, *, input_text=None):
@@ -336,11 +337,7 @@ def resolve_pi_session(
         return None, "unsupported_platform"
     if not proc_root.is_dir():
         return None, "proc_unavailable"
-    if (
-        not str(pane_pid).isdigit()
-        or not pane_tty
-        or not pathlib.Path(pane_tty).is_absolute()
-    ):
+    if not str(pane_pid).isdigit() or not pane_tty or not pathlib.Path(pane_tty).is_absolute():
         return None, "invalid_pane_metadata"
     root = proc_root / str(pane_pid)
     try:
@@ -361,9 +358,7 @@ def resolve_pi_session(
             visited.add(pid)
             process = proc_root / str(pid)
             try:
-                info = (
-                    root_stat if pid == int(pane_pid) else _proc_stat(process / "stat")
-                )
+                info = root_stat if pid == int(pane_pid) else _proc_stat(process / "stat")
                 queue.extend(_proc_children(proc_root, pid))
                 if info["pgrp"] != root_stat["tpgid"]:
                     continue
@@ -465,12 +460,8 @@ def tmux_snapshot(session, resolve_pi_sessions=False, proc_root="/proc"):
             "#{window_index}\t#{window_name}\t#{window_active}\t#{window_layout}",
         ]
     ).splitlines()
-    attached = (
-        run(
-            ["tmux", "display-message", "-p", "-t", session, "#{session_attached}"]
-        ).strip()
-        == "1"
-    )
+    attached_raw = run(["tmux", "display-message", "-p", "-t", session, "#{session_attached}"])
+    attached = int(attached_raw.strip() or "0") > 0
     result = {
         "schema": 1,
         "source": {"kind": "tmux"},
@@ -592,7 +583,9 @@ def plan(snapshot, allow_continue=False):
                     warning = None
                 elif ref is not None:
                     command = None
-                    warning = f"invalid Pi session reference ignored ({ref_warning}); shell fallback"
+                    warning = (
+                        f"invalid Pi session reference ignored ({ref_warning}); shell fallback"
+                    )
                 elif allow_continue:
                     command = ["tmux-herdr", "continue-pi"]
                     warning = "Pi --continue resumes newest project session, not necessarily this conversation"
@@ -605,7 +598,9 @@ def plan(snapshot, allow_continue=False):
                 command, warning = None, None
             else:
                 command = None
-                warning = f"unknown command {pane['command']!r} not replayed; plain shell fallback"
+                warning = (
+                    f"unknown command {pane['command']!r} not replayed; plain shell fallback"
+                )
             if warning:
                 warnings.append(f"{tab['name']}:{pane['index']}: {warning}")
             operations.append(
@@ -652,17 +647,13 @@ def _object_id(result, object_name, id_name, response):
     obj = result.get(object_name)
     value = obj.get(id_name) if isinstance(obj, dict) else None
     if not isinstance(value, str) or not value or not value.strip():
-        raise ValueError(
-            f"Herdr response missing {object_name}.{id_name}: {response!r}"
-        )
+        raise ValueError(f"Herdr response missing {object_name}.{id_name}: {response!r}")
     return value
 
 
 def _validate_workspace(workspace, index):
     if not isinstance(workspace, dict):
-        raise ValueError(
-            f"Herdr workspace list entry {index} is malformed; refusing apply"
-        )
+        raise ValueError(f"Herdr workspace list entry {index} is malformed; refusing apply")
     workspace_id = workspace.get("workspace_id")
     if not isinstance(workspace_id, str) or not workspace_id.strip():
         raise ValueError(
@@ -702,9 +693,7 @@ def _list_workspaces(response):
             _validate_workspace(workspace, index)
             for index, workspace in enumerate(response["result"]["workspaces"])
         ]
-    raise ValueError(
-        "Herdr workspace list returned an unrecognized response; refusing apply"
-    )
+    raise ValueError("Herdr workspace list returned an unrecognized response; refusing apply")
 
 
 def _pane_label(pane):
@@ -719,11 +708,7 @@ def _validate_snapshot(snapshot):
     if not isinstance(attached, bool):
         raise ValueError("snapshot attached flag is invalid")
     tabs = snapshot.get("tabs")
-    if (
-        not isinstance(tabs, list)
-        or not tabs
-        or any(not isinstance(tab, dict) for tab in tabs)
-    ):
+    if not isinstance(tabs, list) or not tabs or any(not isinstance(tab, dict) for tab in tabs):
         raise ValueError("snapshot contains an empty tab list or malformed tab")
     for tab_index, tab in enumerate(tabs):
         if not isinstance(tab.get("name"), str):
@@ -747,29 +732,17 @@ def _validate_snapshot(snapshot):
                 "application",
             }
             if not required.issubset(pane):
-                raise ValueError(
-                    f"snapshot pane {tab_index}:{pane_index} is missing fields"
-                )
+                raise ValueError(f"snapshot pane {tab_index}:{pane_index} is missing fields")
             if not isinstance(pane["index"], int) or isinstance(pane["index"], bool):
-                raise ValueError(
-                    f"snapshot pane {tab_index}:{pane_index} has an invalid index"
-                )
+                raise ValueError(f"snapshot pane {tab_index}:{pane_index} has an invalid index")
             if not isinstance(pane["active"], bool):
                 raise ValueError(
                     f"snapshot pane {tab_index}:{pane_index} has an invalid active flag"
                 )
-            if not isinstance(pane["cwd"], str) or not isinstance(
-                pane["cwd_exists"], bool
-            ):
-                raise ValueError(
-                    f"snapshot pane {tab_index}:{pane_index} has an invalid cwd"
-                )
-            if not isinstance(pane["command"], str) or not isinstance(
-                pane["title"], str
-            ):
-                raise ValueError(
-                    f"snapshot pane {tab_index}:{pane_index} has invalid labels"
-                )
+            if not isinstance(pane["cwd"], str) or not isinstance(pane["cwd_exists"], bool):
+                raise ValueError(f"snapshot pane {tab_index}:{pane_index} has an invalid cwd")
+            if not isinstance(pane["command"], str) or not isinstance(pane["title"], str):
+                raise ValueError(f"snapshot pane {tab_index}:{pane_index} has invalid labels")
             geometry = pane["geometry"]
             if not isinstance(geometry, dict) or not {
                 "x",
@@ -777,9 +750,7 @@ def _validate_snapshot(snapshot):
                 "width",
                 "height",
             }.issubset(geometry):
-                raise ValueError(
-                    f"snapshot pane {tab_index}:{pane_index} has invalid geometry"
-                )
+                raise ValueError(f"snapshot pane {tab_index}:{pane_index} has invalid geometry")
             for key in ("x", "y", "width", "height"):
                 value = geometry[key]
                 if (
@@ -795,9 +766,7 @@ def _validate_snapshot(snapshot):
                         f"snapshot pane {tab_index}:{pane_index} has non-positive geometry"
                     )
             application = pane["application"]
-            if not isinstance(application, dict) or not isinstance(
-                application.get("kind"), str
-            ):
+            if not isinstance(application, dict) or not isinstance(application.get("kind"), str):
                 raise ValueError(
                     f"snapshot pane {tab_index}:{pane_index} has invalid application"
                 )
@@ -814,9 +783,7 @@ def _precompute_import(snapshot, allow_continue):
             split = None
             if pane_index:
                 direction = (
-                    "right"
-                    if pane["geometry"]["x"] > first_pane["geometry"]["x"]
-                    else "down"
+                    "right" if pane["geometry"]["x"] > first_pane["geometry"]["x"] else "down"
                 )
                 extent_key = "width" if direction == "right" else "height"
                 extent = first_pane["geometry"][extent_key]
@@ -844,6 +811,26 @@ def _source_name(snapshot):
     return source
 
 
+def _write_private_file(path, text):
+    """Atomically write a 0o600 file in the destination directory."""
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def _marker_path(state_dir, target, source):
     source_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
     return state_dir / f"{target}-{source_hash}.json"
@@ -859,9 +846,7 @@ def _read_marker(marker):
         or info.st_uid != os.getuid()
         or stat.S_IMODE(info.st_mode) != 0o600
     ):
-        raise ValueError(
-            f"marker is not a private regular file; refusing duplicate: {marker}"
-        )
+        raise ValueError(f"marker is not a private regular file; refusing duplicate: {marker}")
     try:
         value = json.loads(marker.read_text())
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -876,9 +861,7 @@ def _require_running_server(status):
         raise ValueError("target Herdr server status was malformed; refusing apply")
     state = status.strip().lower()
     if state not in {"running", "status: running", "server: running"}:
-        raise ValueError(
-            "target Herdr server is not explicitly running; refusing apply"
-        )
+        raise ValueError("target Herdr server is not explicitly running; refusing apply")
 
 
 def _legacy_marker_matches(marker, snapshot, target, allow_continue, label, workspaces):
@@ -890,9 +873,7 @@ def _legacy_marker_matches(marker, snapshot, target, allow_continue, label, work
         {"snapshot": snapshot, "allow_pi_continue": allow_continue}, sort_keys=True
     )
     if old.get("status") != "applied" or old.get("identity") != legacy_identity:
-        raise ValueError(
-            f"legacy marker identity differs; refusing duplicate: {marker}"
-        )
+        raise ValueError(f"legacy marker identity differs; refusing duplicate: {marker}")
     labels = [workspace.get("label") for workspace in workspaces]
     if labels.count(label) != 1:
         raise ValueError(
@@ -918,13 +899,8 @@ def apply(snapshot, target, allow_continue=False):
         raise ValueError(
             f"marker directory is unavailable; refusing apply: {marker_dir}"
         ) from exc
-    if (
-        not stat.S_ISDIR(marker_dir_info.st_mode)
-        or marker_dir_info.st_uid != os.getuid()
-    ):
-        raise ValueError(
-            f"marker directory is not private; refusing apply: {marker_dir}"
-        )
+    if not stat.S_ISDIR(marker_dir_info.st_mode) or marker_dir_info.st_uid != os.getuid():
+        raise ValueError(f"marker directory is not private; refusing apply: {marker_dir}")
     marker_dir.chmod(0o700)
     marker = _marker_path(marker_dir, target, source)
     legacy_marker = marker_dir / (target + ".json")
@@ -984,22 +960,15 @@ def apply(snapshot, target, allow_continue=False):
 
     prepared = _precompute_import(snapshot, allow_continue)
     unavailable = [
-        pane["cwd"]
-        for tab in snapshot["tabs"]
-        for pane in tab["panes"]
-        if not pane["cwd_exists"]
+        pane["cwd"] for tab in snapshot["tabs"] for pane in tab["panes"] if not pane["cwd_exists"]
     ]
     if unavailable:
-        raise ValueError(
-            "unavailable cwd(s); refusing apply: " + ", ".join(unavailable)
-        )
+        raise ValueError("unavailable cwd(s); refusing apply: " + ", ".join(unavailable))
     fd = None
     try:
         fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError as exc:
-        raise ValueError(
-            f"target/source already reserved; refusing duplicate: {marker}"
-        ) from exc
+        raise ValueError(f"target/source already reserved; refusing duplicate: {marker}") from exc
     created = []
     mutation_started = False
     try:
@@ -1094,41 +1063,30 @@ def apply(snapshot, target, allow_continue=False):
                         pane["cwd"],
                     ]
                     args.append(
-                        "--focus"
-                        if tab.get("active") and pane.get("active")
-                        else "--no-focus"
+                        "--focus" if tab.get("active") and pane.get("active") else "--no-focus"
                     )
                     reply = herdr(target, *args)
                     created.append(reply)
-                    result = _command_result(
-                        reply, "cli:pane:split", "pane_info", {"pane"}
-                    )
+                    result = _command_result(reply, "cli:pane:split", "pane_info", {"pane"})
                     pane_id = _object_id(result, "pane", "pane_id", reply)
-                label_reply = herdr(
-                    target, "pane", "rename", pane_id, _pane_label(pane)
-                )
+                label_reply = herdr(target, "pane", "rename", pane_id, _pane_label(pane))
                 created.append(label_reply)
-                result = _command_result(
-                    label_reply, "cli:pane:rename", "pane_info", {"pane"}
-                )
+                result = _command_result(label_reply, "cli:pane:rename", "pane_info", {"pane"})
                 _object_id(result, "pane", "pane_id", label_reply)
                 if app_plan["command"]:
                     herdr(target, "pane", "run", pane_id, *app_plan["command"])
             if tab.get("active"):
                 focus_reply = herdr(target, "tab", "focus", tab_id)
                 created.append(focus_reply)
-                result = _command_result(
-                    focus_reply, "cli:tab:focus", "tab_info", {"tab"}
-                )
+                result = _command_result(focus_reply, "cli:tab:focus", "tab_info", {"tab"})
                 _object_id(result, "tab", "tab_id", focus_reply)
         if previous_focused_tab:
             restore_reply = herdr(target, "tab", "focus", previous_focused_tab)
             created.append(restore_reply)
-            result = _command_result(
-                restore_reply, "cli:tab:focus", "tab_info", {"tab"}
-            )
+            result = _command_result(restore_reply, "cli:tab:focus", "tab_info", {"tab"})
             _object_id(result, "tab", "tab_id", restore_reply)
-        marker.write_text(
+        _write_private_file(
+            marker,
             json.dumps(
                 {
                     "status": "applied",
@@ -1140,9 +1098,8 @@ def apply(snapshot, target, allow_continue=False):
                 },
                 indent=2,
             )
-            + "\n"
+            + "\n",
         )
-        marker.chmod(0o600)
         print(f"created workspace with {len(tabs)} tab(s); tmux unchanged")
     except Exception:
         if mutation_started and previous_focused_tab:
@@ -1197,19 +1154,14 @@ def main():
         if args.snapshot:
             text = (
                 json.dumps(
-                    tmux_snapshot(
-                        args.snapshot, resolve_pi_sessions=args.resolve_pi_sessions
-                    ),
+                    tmux_snapshot(args.snapshot, resolve_pi_sessions=args.resolve_pi_sessions),
                     indent=2,
                     ensure_ascii=False,
                 )
                 + "\n"
             )
             if args.output:
-                path = pathlib.Path(args.output)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text)
-                path.chmod(0o600)
+                _write_private_file(args.output, text)
             else:
                 print(text, end="")
         else:

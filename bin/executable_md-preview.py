@@ -2,17 +2,12 @@
 
 import argparse
 import contextlib
+import shlex
 import subprocess
-import sys
 from time import sleep
 
 import psutil
 from libqtile.command.client import InteractiveCommandClient
-
-
-def notify_send(string):
-    command = "notify-send -t 5000 -a orar -u normal -r 311213".split()
-    subprocess.run(command + ["Error!", string])
 
 
 def check_if_process_running(process_name):
@@ -29,10 +24,10 @@ def check_if_process_running(process_name):
 
 
 def main():
-    c = InteractiveCommandClient()
     parser = argparse.ArgumentParser(description="open Markdown preview in qt window")
     parser.add_argument(
         "url",
+        nargs="?",
         default=None,
         help="url to open in qt window",
     )
@@ -43,10 +38,19 @@ def main():
         default=None,
         help="file to open in qt window",
     )
+    args = parser.parse_args()
+    if not args.url and not args.file:
+        parser.error("either url or --file is required")
+
+    c = InteractiveCommandClient()
     if check_if_process_running("qt_html.py"):
         subprocess.run(["pkill", "-9", "qt_html.py"])
-    browser = f"qt_html.py {' '.join(sys.argv[1:])}"
-    c.spawn(browser)
+    cmd = ["qt_html.py"]
+    if args.file is not None:
+        cmd.extend(["-f", args.file])
+    else:
+        cmd.extend(["-u", args.url])
+    c.spawn(shlex.join(cmd))
     c.group.setlayout("monadtall")
     sleep(1)
     c.group.focus_back()

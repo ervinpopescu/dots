@@ -58,22 +58,24 @@ def main():
         print(f"Error: Could not find AC or Battery paths in {POWER_SUPPLY_DIR}", file=sys.stderr)
         sys.exit(1)
 
+    alerted = False
     while True:
         try:
+            if not bat_path.exists():
+                time.sleep(CHECK_INTERVAL)
+                continue
+
             # Read current state
             ac_online = False
             if ac_path.exists():
                 ac_content = ac_path.read_text().strip()
                 ac_online = int(ac_content) == 1
 
-            percentage = 0
-            if bat_path.exists():
-                bat_content = bat_path.read_text().strip()
-                percentage = int(bat_content)
+            bat_content = bat_path.read_text().strip()
+            percentage = int(bat_content)
 
-            if percentage < 10:
-                if ac_online:
-                    # Clear the warning if plugged in
+            if ac_online or percentage >= 10:
+                if alerted:
                     try:
                         subprocess.run(
                             ["dunstify", "-C", NOTIFICATION_ID],
@@ -82,12 +84,14 @@ def main():
                         )
                     except FileNotFoundError:
                         pass
-                else:
-                    dunstify(
-                        notification="charge your laptop!",
-                        urgency="critical",
-                        msg_id=NOTIFICATION_ID,
-                    )
+                    alerted = False
+            else:
+                dunstify(
+                    notification="charge your laptop!",
+                    urgency="critical",
+                    msg_id=NOTIFICATION_ID,
+                )
+                alerted = True
         except ValueError:
             # Handle cases where file read might return partial/empty content temporarily
             pass

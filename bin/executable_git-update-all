@@ -4,34 +4,68 @@ set -e
 
 # Check if working directory is dirty
 if [ -n "$(git status --porcelain)" ]; then
-    echo "Error: Working directory is dirty. Please commit or stash changes before running this script."
-    exit 1
+  echo "Error: Working directory is dirty. Please commit or stash changes before running this script."
+  exit 1
 fi
 
 # Get current branch name
 current_branch=$(git branch --show-current)
 
 # Ensure we switch back to the original branch even if something fails
-trap 'echo "--------------------------------------------------"; echo "Returning to original branch: $current_branch"; git checkout "$current_branch"' EXIT
+cleanup() {
+  if [ -n "$current_branch" ]; then
+    echo "--------------------------------------------------"
+    echo "Returning to original branch: $current_branch"
+    git checkout "$current_branch"
+  fi
+}
+trap cleanup EXIT
+
+# Collect branches checked out in other worktrees so we skip them
+current_wt=$(pwd -P)
+declare -A wt_branches=()
+curr_wt=""
+while IFS= read -r line; do
+  case "$line" in
+    "worktree "*)
+      curr_wt=$(cd "${line#worktree }" 2>/dev/null && pwd -P || printf '%s' "${line#worktree }")
+      ;;
+    "branch refs/heads/"*)
+      if [ "$curr_wt" != "$current_wt" ]; then
+        wt_branches["${line#branch refs/heads/}"]=1
+      fi
+      ;;
+    "")
+      curr_wt=""
+      ;;
+  esac
+done < <(
+  git worktree list --porcelain
+  printf '\n'
+)
 
 # Get all local branches
 # Use process substitution and read into array to handle names with spaces (though rare for branches)
 mapfile -t branches < <(git branch --format='%(refname:short)')
 
 for branch in "${branches[@]}"; do
-    echo "--------------------------------------------------"
-    echo "Processing branch: $branch"
-    git checkout "$branch"
+  if [ -n "${wt_branches[$branch]+x}" ]; then
+    echo "Skipping branch '$branch' (checked out in another worktree)."
+    continue
+  fi
+  echo "--------------------------------------------------"
+  echo "Processing branch: $branch"
+  git checkout "$branch"
 
-    echo "Fetching..."
-    git fetch
+  echo "Fetching..."
+  git fetch
 
-    # Check if we have an upstream to pull from
-    if git rev-parse --abbrev-ref "@{u}" >/dev/null 2>&1; then
-        echo "Pulling..."
-        git pull
-    else
-        echo "No upstream configured, skipping pull."
-    fi
-    echo
+  # Check if we have an upstream to pull from
+  if git rev-parse --abbrev-ref "@{u}" >/dev/null 2>&1; then
+    echo "Pulling..."
+    git pull
+  else
+    echo "No upstream configured, skipping pull."
+  fi
+  echo
 done

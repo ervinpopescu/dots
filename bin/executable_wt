@@ -11,17 +11,23 @@ get_wt_dir() {
   # Note: git worktree list format is: <path> <commit> [<branch>]
   # We display the branch/path nicely and preview with branch name using git rev-parse on the worktree path ({1})
   local selection
-  selection=$(git worktree list | fzf \
+  selection=$(git worktree list --porcelain | awk '
+    /^worktree / { wt = substr($0, 10); br = "(detached)" }
+    /^branch refs\/heads\// { br = substr($0, 19) }
+    /^$/ { if (wt != "") { printf "%s\t[%s]\n", wt, br; wt = "" } }
+    END { if (wt != "") { printf "%s\t[%s]\n", wt, br } }
+  ' | fzf \
+    --delimiter=$'\t' \
     --height=40% \
     --layout=reverse \
     --border \
     --prompt="Go to Worktree > " \
     --header="Use Up/Down to navigate, Enter to select, Esc to cancel" \
-    --preview="echo -e '\033[1;36mBranch: '\$(git -C {1} rev-parse --abbrev-ref HEAD)'\033[0m\n'; git -C {1} log -n 5 --oneline --color=always" \
+    --preview='echo -e "\033[1;36mBranch: $(git -C {1} rev-parse --abbrev-ref HEAD)\033[0m\n"; git -C {1} log -n 5 --oneline --color=always' \
     --preview-window="right:60%:wrap")
 
   if [ -n "$selection" ]; then
-    echo "$selection" | awk '{print $1}'
+    printf '%s\n' "${selection%%$'\t'*}"
   fi
 }
 

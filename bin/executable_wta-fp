@@ -1,60 +1,144 @@
 #!/bin/bash
 
-# Target remote, defaults to origin or $1
-REMOTE=${1:-origin}
+AUTO_YES=0
+REMOTE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -y | --yes)
+      AUTO_YES=1
+      shift
+      ;;
+    -h | --help)
+      echo "Usage: $(basename "$0") [-y|--yes] [REMOTE]"
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "Error: Unknown option '$1'" >&2
+      exit 1
+      ;;
+    *)
+      if [ -z "$REMOTE" ]; then
+        REMOTE="$1"
+      else
+        echo "Error: Unexpected argument '$1'" >&2
+        exit 1
+      fi
+      shift
+      ;;
+  esac
+done
+if [ -z "$REMOTE" ] && [ $# -gt 0 ]; then
+  REMOTE="$1"
+fi
+REMOTE="${REMOTE:-origin}"
 
 # Ask for repository directory
 if command -v fzf >/dev/null 2>&1; then
-    # Look for git repositories in the home directory
-    # Using fd if available for speed, fallback to find
-    if command -v fd >/dev/null 2>&1; then
-        REPO_DIR=$(fd -H '^\.git$' ~ --max-depth 4 -t d -x echo "{//}" | fzf --prompt="Select Repo (for $REMOTE)> " --select-1 --query "$PWD")
-    else
-        REPO_DIR=$(find ~ -maxdepth 4 -name .git -type d -prune 2>/dev/null | sed 's|/\.git$||' | fzf --prompt="Select Repo (for $REMOTE)> " --select-1 --query "$PWD")
-    fi
+  # Look for git repositories in the home directory
+  # Using fd if available for speed, fallback to find
+  if command -v fd >/dev/null 2>&1; then
+    REPO_DIR=$(fd -H '^\.git$' ~ --max-depth 4 -t d -x echo "{//}" | fzf --prompt="Select Repo (for $REMOTE)> " --select-1 --query "$PWD")
+  else
+    REPO_DIR=$(find ~ -maxdepth 4 -name .git -type d -prune 2>/dev/null | sed 's|/\.git$||' | fzf --prompt="Select Repo (for $REMOTE)> " --select-1 --query "$PWD")
+  fi
 
-    if [ -z "$REPO_DIR" ]; then
-        echo "No repository selected."
-        exit 1
-    fi
+  if [ -z "$REPO_DIR" ]; then
+    echo "No repository selected."
+    exit 1
+  fi
 else
-    # Fallback to readline completion if fzf is not installed
-    read -e -i "$PWD" -p "Enter repository directory: " REPO_DIR
+  # Fallback to readline completion if fzf is not installed
+  if ! read -r -e -i "$PWD" -p "Enter repository directory: " REPO_DIR; then
+    echo "Aborted." >&2
+    exit 1
+  fi
 fi
 
 if [ ! -d "$REPO_DIR" ]; then
-    echo "Error: Directory '$REPO_DIR' does not exist."
-    exit 1
+  echo "Error: Directory '$REPO_DIR' does not exist."
+  exit 1
 fi
 
 cd "$REPO_DIR" || exit 1
 
 # Check if inside a git repository
 if [ ! -d ".git" ] && [ ! -f ".git" ]; then
-    echo "Error: '$REPO_DIR' is not a git repository."
-    exit 1
+  echo "Error: '$REPO_DIR' is not a git repository."
+  exit 1
 fi
 
 echo "Repository: $(pwd)"
 
-# Extract all branch names associated with worktrees
-# `git worktree list --porcelain` outputs lines like:
-# branch refs/heads/branch_name
-BRANCHES=$(git worktree list --porcelain | grep '^branch ' | sed 's|^branch refs/heads/||')
+COMMON_DIR=$(git rev-parse --git-common-dir)
+if [[ "$COMMON_DIR" != /* ]]; then
+  COMMON_DIR="$(cd "$COMMON_DIR" && pwd -P)"
+fi
+PRIMARY_WT="$(cd "$COMMON_DIR/.." && pwd -P)"
 
-if [ -z "$BRANCHES" ]; then
-    echo "No worktree branches found."
-    exit 0
+# Extract branch names associated with non-main worktrees (excluding primary worktree and main/master)
+BRANCHES=()
+curr_wt=""
+curr_branch=""
+while IFS= read -r line; do
+  case "$line" in
+    "worktree "*)
+      curr_wt="${line#worktree }"
+      curr_wt="$(cd "$curr_wt" 2>/dev/null && pwd -P || printf '%s' "$curr_wt")"
+      curr_branch=""
+      ;;
+    "branch refs/heads/"*)
+      curr_branch="${line#branch refs/heads/}"
+      ;;
+    "")
+      if [ -n "$curr_wt" ] && [ "$curr_wt" != "$PRIMARY_WT" ] && [ -n "$curr_branch" ] && [ "$curr_branch" != "main" ] && [ "$curr_branch" != "master" ]; then
+        BRANCHES+=("$curr_branch")
+      fi
+      curr_wt=""
+      curr_branch=""
+      ;;
+  esac
+done < <(
+  git worktree list --porcelain
+  printf '\n'
+)
+
+if [ ${#BRANCHES[@]} -eq 0 ]; then
+  echo "No non-main worktree branches found."
+  exit 0
 fi
 
-echo "Force pushing the following branches to '$REMOTE':"
-echo "$BRANCHES"
+echo "Force pushing (--force-with-lease) the following branches to '$REMOTE':"
+printf '  %s\n' "${BRANCHES[@]}"
 echo ""
 
-# Loop over the branches and force push them
-for BRANCH in $BRANCHES; do
-    echo "Pushing $BRANCH..."
-    git push --force "$REMOTE" "$BRANCH"
+if [ "$AUTO_YES" -ne 1 ]; then
+  if [ ! -t 0 ]; then
+    echo "Aborted: confirmation required on an interactive terminal (use -y/--yes for non-interactive use)." >&2
+    exit 1
+  fi
+  printf "Continue? [y/N]: "
+  if ! IFS= read -r confirm; then
+    echo ""
+    echo "Aborted."
+    exit 1
+  fi
+  case "$confirm" in
+    [yY] | [yY][eE][sS]) ;;
+    *)
+      echo "Aborted."
+      exit 1
+      ;;
+  esac
+fi
+
+# Loop over the branches and force push them with lease
+for BRANCH in "${BRANCHES[@]}"; do
+  echo "Pushing $BRANCH..."
+  git push --force-with-lease "$REMOTE" "$BRANCH"
 done
 
 echo "Done."
