@@ -1,8 +1,9 @@
 onboarding = false
 # Native Herdr defaults. Alacritty remains the outer terminal; do not nest in tmux.
 [theme]
-name = "catppuccin"
+name = "terminal"
 
+auto_switch = false
 [terminal]
 default_shell = "/bin/zsh"
 new_cwd = "follow"
@@ -15,6 +16,8 @@ settings = "prefix+shift+s"
 detach = "prefix+d"
 reload_config = "prefix+r"
 workspace_picker = "prefix+s"
+next_workspace = "shift+down"
+previous_workspace = "shift+up"
 new_tab = "prefix+c"
 rename_tab = "prefix+comma"
 previous_tab = ["shift+left", "alt+shift+h"]
@@ -36,15 +39,26 @@ zoom = "prefix+z"
 resize_mode = "prefix+shift+r"
 toggle_sidebar = "prefix+b"
 
+[[keys.command]]
+key = "prefix+o"
+type = "plugin_action"
+command = "sf1tzp.herdr-pane-orientation-switcher.toggle"
+
 [ui]
-tab_bar_position = "bottom"
+tab_bar_position = "top"
 tab_bar_right = [
   { type = "zoom" },
   { type = "hostname" },
-  { type = "datetime", format = "%H:%M %d-%b-%y" },
+  { type = "datetime", format = "%H:%M | %d-%b-%y" },
 ]
-tab_bar_right_separator = " · "
+tab_bar_right_separator = " | "
 status_indicators = "symbols"
 
 [session]
 resume_agents_on_restore = true
+
+[ui.toast]
+delivery = "herdr"
+
+[ui.sound]
+enabled = true
