@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 022
 
 # Test suite for system-deploy dry-run functionality
 
@@ -326,6 +327,7 @@ cat << 'EOF' > "$LEGACY_SOURCE/run_after_system-deploy.sh.tmpl"
 {{ if .is_linux -}}
 #!/bin/bash
 set -euo pipefail
+umask 022
 echo "LEGACY_EXECUTED"
 {{ end -}}
 EOF
@@ -410,6 +412,53 @@ dry_apply_out="$(
 chezmoi_log_content="$(cat "$CHEZMOI_LOG")"
 assert_contains "chezmoi apply received worktree source" "-S $FEATURE_WT apply --dry-run" "$chezmoi_log_content"
 assert_contains "system deploy previewed worktree file" "feat-wt.conf" "$dry_apply_out"
+
+# Test 19: Cross-profile template rendering and pacman.conf precedence
+echo "Test 19: Cross-profile rendering (macbook, hetzner, lenovo) and unreadable target"
+mac_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":true,"is_linux":false,"is_arch":false,"is_hetzner":false}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
+assert_not_contains "macbook template avoids GNU install -D" "install -D" "$mac_rendered"
+assert_contains "macbook template creates parent dirs with mkdir -p" "mkdir -p" "$mac_rendered"
+
+hetzner_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":false,"is_linux":true,"is_arch":true,"is_hetzner":true}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
+HETZNER_TARGET="$TEST_DIR/hetzner_target"
+mkdir -p "$HETZNER_TARGET"
+hetzner_dry="$(SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$HETZNER_TARGET" bash -s -- --dry-run <<< "$hetzner_rendered")"
+hetzner_pacman_diff_count="$(grep -c "diff --git a/etc/pacman.conf b/etc/pacman.conf" <<< "$hetzner_dry" || true)"
+assert_eq "hetzner dry-run diffs /etc/pacman.conf exactly once" "1" "$hetzner_pacman_diff_count"
+
+hetzner_live="$(SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$HETZNER_TARGET" bash -s <<< "$hetzner_rendered")"
+hetzner_pacman_install_count="$(grep -c "System file changed: /etc/pacman.conf" <<< "$hetzner_live" || true)"
+assert_eq "hetzner live installs /etc/pacman.conf exactly once" "1" "$hetzner_pacman_install_count"
+hetzner_pacman_content="$(cat "$HETZNER_TARGET/etc/pacman.conf")"
+assert_contains "hetzner pacman.conf disables core-testing" "#[core-testing]" "$hetzner_pacman_content"
+assert_contains "hetzner pacman.conf disables multilib-testing" "#[multilib-testing]" "$hetzner_pacman_content"
+assert_not_contains "hetzner pacman.conf has no enabled core-testing" $'\n[core-testing]' "$hetzner_pacman_content"
+
+lenovo_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":false,"is_linux":true,"is_arch":true,"is_hetzner":false}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
+LENOVO_TARGET="$TEST_DIR/lenovo_target"
+mkdir -p "$LENOVO_TARGET"
+SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$LENOVO_TARGET" bash -s <<< "$lenovo_rendered" >/dev/null
+lenovo_pacman_content="$(cat "$LENOVO_TARGET/etc/pacman.conf")"
+assert_contains "lenovo pacman.conf enables core-testing" $'\n[core-testing]' "$lenovo_pacman_content"
+assert_contains "lenovo pacman.conf enables multilib-testing" $'\n[multilib-testing]' "$lenovo_pacman_content"
+
+# Unreadable target returns unverified in dry-run without counting as confirmed diff
+UNREAD_SRC="$TEST_DIR/unread_src"
+UNREAD_TGT="$TEST_DIR/unread_tgt"
+MOCK_STAT_BIN="$TEST_DIR/mock_stat_bin"
+mkdir -p "$UNREAD_SRC/system/etc" "$UNREAD_TGT/etc" "$MOCK_STAT_BIN"
+cat << 'EOF' > "$MOCK_STAT_BIN/stat"
+#!/bin/bash
+echo "644 root root"
+EOF
+chmod +x "$MOCK_STAT_BIN/stat"
+echo "secret" > "$UNREAD_SRC/system/etc/secret.conf"
+echo "secret" > "$UNREAD_TGT/etc/secret.conf"
+chmod 000 "$UNREAD_TGT/etc/secret.conf"
+unread_dry="$(PATH="$MOCK_STAT_BIN:$PATH" SYSTEM_SOURCE_DIR="$UNREAD_SRC" SYSTEM_TARGET_DIR="$UNREAD_TGT" "$DEPLOY_BIN" --dry-run)"
+chmod 644 "$UNREAD_TGT/etc/secret.conf"
+assert_contains "unreadable target reports unverified (needs sudo)" "unverified (needs sudo)" "$unread_dry"
+assert_contains "unreadable target is not counted as confirmed diff" "No system file changes detected." "$unread_dry"
 
 echo ""
 echo "Test results: $passes passed, $failures failed"
