@@ -165,14 +165,18 @@ function is_true(expr)
   return (#s > 3)
 end
 
+local function shell_quote(p)
+  return "'" .. p:gsub("'", "'\\''") .. "'"
+end
+
 -- is dir or file
 function is_dir(p)
-  return is_true('[ -d "' .. p .. '" ]')
+  return is_true("[ -d " .. shell_quote(p) .. " ]")
 end
 
 -- is path readable
 function is_readable(p)
-  return is_true('[ -r "' .. p .. '" ]')
+  return is_true("[ -r " .. shell_quote(p) .. " ]")
 end
 
 -- is running in a docker container
