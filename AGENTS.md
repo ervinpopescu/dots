@@ -45,11 +45,11 @@ completions, prompt, and hooks), and `.zprofile` -> X on tty2 or Qtile Wayland
 on tty3. `ZDOTDIR` is `$XDG_CONFIG_HOME/zsh`, set by `/etc/zsh/zshenv`, not
 `$HOME`. Plugins use zplug, with `ZPLUG_HOME` selected by OS or machine.
 
-### Qtile Wayland (`dot_config/qtile-wl/`)
+### Qtile (`dot_config/qtile/`)
 
-See `dot_config/qtile-wl/AGENTS.md`. The entry point is `config.py`; the
-configuration is modular Python with JSON-driven settings. Format with Black
-(line length 98) and isort (profile `black`).
+See `dot_config/qtile/AGENTS.md`. The entry point is `config.py`; a single
+backend-aware modular Python config with JSON-driven settings supports both X11
+and Wayland. Format with Black (line length 98) and isort (profile `black`).
 
 ### Tmux (`dot_config/tmux/`)
 

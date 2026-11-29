@@ -14,18 +14,19 @@ class TaskList(widget.TaskList):
 
     def close_window(self):
         if self.clicked:
-            window = self.clicked
-            window.kill()
+            self.clicked.kill()
 
     def update(self, window=None):
+        if not getattr(self, "configured", False) or not hasattr(self, "max_width"):
+            return
+        win = getattr(self.drawer, "_win", None)
+        if win is not None and getattr(win, "scale", 1) == 0:
+            return
         if not window or window in self.windows:
             self.draw()
 
     @property
     def windows(self):
         if self.qtile.core.name == "wayland":
-            windows = [
-                w for w in self.bar.screen.group.windows if w.match(~Match(title="qalttab"))
-            ]
-            return windows
+            return [w for w in self.bar.screen.group.windows if w.match(~Match(title="qalttab"))]
         return self.bar.screen.group.windows

@@ -21,13 +21,12 @@ pkgs
 .config/vim/vimrc
 {{ end }}
 
-.config/qtile{,-wl}/json/keys.json
+.config/qtile/json/keys.json
 
 bin/teriyaki.sh
 bin/update-qtile.py
 
 {{ if not .is_lenovo }}
-.config/qtile-wl/**
 bin/battery-notification.py
 {{ end }}
 

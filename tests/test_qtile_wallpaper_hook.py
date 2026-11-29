@@ -36,7 +36,7 @@ utils = types.ModuleType("libqtile.utils")
 utils.send_notification = lambda *_args: None
 sys.modules.update({"libqtile": libqtile, "libqtile.utils": utils})
 
-path = Path(__file__).parents[1] / "dot_config/qtile-wl/modules/hooks/misc.py"
+path = Path(__file__).parents[1] / "dot_config/qtile/modules/hooks/misc.py"
 spec = importlib.util.spec_from_file_location("qtile_misc", path)
 assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)

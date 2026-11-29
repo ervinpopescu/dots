@@ -116,14 +116,14 @@ and machine-specific behavior.
 
 Pre-commit hooks run on every commit:
 
-| Hook               | Covers                                 |
-| ------------------ | -------------------------------------- |
-| black + isort      | Python (`bin/`, `qtile/`, `qtile-wl/`) |
-| ruff               | Python linting + auto-fix              |
-| stylua             | Lua (`nvim/`)                          |
-| prettier           | JSON, YAML, CSS, Markdown              |
-| shellcheck + shfmt | Shell scripts (`bin/`)                 |
-| gitleaks           | Secret detection                       |
+| Hook               | Covers                    |
+| ------------------ | ------------------------- |
+| black + isort      | Python (`bin/`, `qtile/`) |
+| ruff               | Python linting + auto-fix |
+| stylua             | Lua (`nvim/`)             |
+| prettier           | JSON, YAML, CSS, Markdown |
+| shellcheck + shfmt | Shell scripts (`bin/`)    |
+| gitleaks           | Secret detection          |
 
 ```bash
 pre-commit install        # install hooks

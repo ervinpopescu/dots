@@ -5,7 +5,11 @@ fi
 {{ end -}}
 {{ if .has_wayland -}}
 if [ -z "$WAYLAND_DISPLAY" ] && [ "$XDG_VTNR" -eq 3 ]; then
-  exec qtile start -b wayland -c ~/.config/qtile-wl/config.py 2>&1 >/tmp/qtile-wl.log
+  if [ -x ~/.config/qtile/.venv/bin/qtile ]; then
+    exec ~/.config/qtile/.venv/bin/qtile start -b wayland -c ~/.config/qtile/config.py >/tmp/qtile-wl.log 2>&1
+  else
+    exec qtile start -b wayland -c ~/.config/qtile/config.py >/tmp/qtile-wl.log 2>&1
+  fi
 fi
 {{ end -}}
 {{ if .is_macbook -}}

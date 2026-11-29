@@ -8,12 +8,11 @@ import notify2
 from libqtile.command.client import InteractiveCommandClient
 from rofi import Rofi
 
-notify2.init("rofi_layout")
+# notify2.init("rofi_layout")
 
 c = InteractiveCommandClient()
 groups = c.get_groups()
-keys = list(groups.keys())
-layouts: str = groups[keys[0]]["layouts"]
+layouts: list[str] = next(iter(groups.values()))["layouts"]
 
 folder = f"{pathlib.Path(inspect.getfile(InteractiveCommandClient)).parent.parent}/resources/layout-icons/"
 icons = os.listdir(folder)
@@ -24,7 +23,9 @@ options = [None] * len(layouts)
 for icon in icons:
     for layout in layouts:
         if layout in icon:
-            options[layouts.index(layout)] = f" {layout}" + f"\x00icon\x1f{folder}" + icon
+            options[layouts.index(layout)] = (  # type: ignore
+                f" {layout}" + f"\x00icon\x1f{folder}" + icon
+            )
 r = Rofi(
     lines=len(layouts),
     rofi_args=[

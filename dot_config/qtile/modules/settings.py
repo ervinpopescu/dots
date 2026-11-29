@@ -4,14 +4,20 @@ import os
 import pathlib
 
 from libqtile import qtile
+from libqtile.config import Match
 from libqtile.utils import rgb
+from qtile_extras.layout.decorations.borders import ConditionalBorderWidth, CustomBorder
 
 from modules.models import Settings
 
+IS_WAYLAND = (
+    getattr(getattr(qtile, "core", None), "name", None) == "wayland"
+    or os.environ.get("QTILE_BACKEND") == "wayland"
+)
 
-def load_theme(config_path):
-    theme = settings.theme
-    theme_file = os.path.join(config_path, "themes", f"{theme}.json")
+
+def load_theme(path: str, theme: str) -> dict[str, str]:
+    theme_file = os.path.join(path, "themes", f"{theme}.json")
     if not os.path.isfile(theme_file):
         raise FileNotFoundError(f'"{theme_file}" does not exist')
     with open(theme_file) as f:
@@ -26,48 +32,48 @@ except AttributeError:
 
 with open(os.path.join(config_path, "json", "settings.json")) as f:
     settings = Settings(**json.load(f))
-colors = load_theme(config_path)
 
+colors = load_theme(config_path, settings.theme)
 bar_bg = "2e344000"
 decor_bg = colors["bg0"]
 
 
-def rounded_corners_bg0(ctx, bw, width, height):
-    radius = int(bw / 2)
-    degrees = math.pi / 180.0
-    ctx.new_sub_path()
-    ctx.arc(width - bw, bw, radius, -90 * degrees, 0 * degrees)
-    ctx.arc(width - bw, height - bw, radius, 0 * degrees, 90 * degrees)
-    ctx.arc(bw, height - bw, radius, 90 * degrees, 180 * degrees)
-    ctx.arc(bw, bw, radius, 180 * degrees, 270 * degrees)
-    ctx.close_path()
+def rounded_corners(color_hex: str):
+    rgba = rgb(color_hex)
 
-    ctx.set_line_width(bw)
-    ctx.set_source_rgba(*rgb(colors["bg0"]))  # type: ignore
-    ctx.stroke()
+    def _draw(ctx, bw, width, height):
+        radius = int(bw / 2)
+        degrees = math.pi / 180.0
+        ctx.new_sub_path()
+        ctx.arc(width - bw, bw, radius, -90 * degrees, 0 * degrees)
+        ctx.arc(width - bw, height - bw, radius, 0 * degrees, 90 * degrees)
+        ctx.arc(bw, height - bw, radius, 90 * degrees, 180 * degrees)
+        ctx.arc(bw, bw, radius, 180 * degrees, 270 * degrees)
+        ctx.close_path()
+        ctx.set_line_width(bw)
+        ctx.set_source_rgba(*rgba)  # type: ignore
+        ctx.stroke()
 
-
-def rounded_corners_purple(ctx, bw, width, height):
-    radius = int(bw / 2)
-    degrees = math.pi / 180.0
-
-    ctx.new_sub_path()
-    ctx.arc(width - bw, bw, radius, -90 * degrees, 0 * degrees)
-    ctx.arc(width - bw, height - bw, radius, 0 * degrees, 90 * degrees)
-    ctx.arc(bw, height - bw, radius, 90 * degrees, 180 * degrees)
-    ctx.arc(bw, bw, radius, 180 * degrees, 270 * degrees)
-    ctx.close_path()
-
-    ctx.set_line_width(bw)
-    ctx.set_source_rgba(*rgb(colors["purple"]))  # type: ignore
-    ctx.stroke()
+    return _draw
 
 
-layout_defaults = dict(
-    margin=settings.margin_size,
-    border_width=4,
-    border_normal=colors["bg0"],
-    border_focus=colors["purple"],
-)
+if IS_WAYLAND:
+    layout_defaults = dict(
+        margin=settings.margin_size,
+        border_width=ConditionalBorderWidth(
+            matches=[(Match(title="qalttab"), 0)],
+            default=4,
+        ),
+        border_normal=CustomBorder(func=rounded_corners(colors["bg0"])),
+        border_focus=CustomBorder(func=rounded_corners(colors["purple"])),
+    )
+else:
+    layout_defaults = dict(
+        margin=settings.margin_size,
+        border_width=4,
+        border_normal=colors["bg0"],
+        border_focus=colors["purple"],
+    )
+
 widget_defaults = settings.widget_defaults.model_dump()
 extension_defaults = widget_defaults.copy()

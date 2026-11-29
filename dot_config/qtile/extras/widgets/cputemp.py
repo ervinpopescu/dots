@@ -5,7 +5,14 @@ from modules.settings import colors, settings
 
 
 def cpu_temp():
-    return sensors_temperatures()["k10temp"][0].current
+    temps = sensors_temperatures()
+    for key in ("k10temp", "coretemp"):
+        if temps.get(key):
+            return temps[key][0].current
+    for entries in temps.values():
+        if entries:
+            return entries[0].current
+    return None
 
 
 class CPUTemp(widget.GenPollText):
@@ -22,6 +29,9 @@ class CPUTemp(widget.GenPollText):
         self.add_defaults(CPUTemp.defaults)
 
     def poll(self):
-        data = int(cpu_temp())
+        temp = cpu_temp()
+        if temp is None:
+            return "N/A"
+        data = int(temp)
         self.foreground = colors["red"] if data > 65 else colors["lightgreen"]
         return f"{data}°C"

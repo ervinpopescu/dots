@@ -1,10 +1,9 @@
+import json
 import os
-
-import json5
 
 from modules.settings import config_path, settings
 
 with open(os.path.join(config_path, "json", "matches.json"), "r") as f:
-    data = json5.loads(f.read())
+    _data: dict[str, list[str]] = json.load(f)
 
-matches = {g.name: data[str(i)] for i, g in enumerate(settings.groups)}
+matches = {g.name: _data.get(g.name, []) for g in settings.groups}

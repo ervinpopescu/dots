@@ -1,40 +1,66 @@
 import contextlib
 import os
+import random
 import signal
 import subprocess
+from pathlib import Path
 
-import psutil  # type: ignore
 from libqtile import hook, qtile
+from libqtile.utils import send_notification
+
+
+def _is_wayland() -> bool:
+    core = getattr(qtile, "core", None)
+    if core is None:
+        return True
+    return getattr(core, "name", "wayland") == "wayland"
+
+
+def wallpaper_folder() -> Path:
+    try:
+        pictures_dir = subprocess.check_output(["xdg-user-dir", "PICTURES"], text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        pictures_dir = os.path.expanduser("~/Pictures")
+    if not pictures_dir:
+        pictures_dir = os.path.expanduser("~/Pictures")
+    base_folder = Path(pictures_dir) / "wallpapers"
+    rand_folder = base_folder / "rand"
+    return rand_folder if rand_folder.is_dir() else base_folder
 
 
 @hook.subscribe.screen_change
-def screen_change(event):
-    qtile.reconfigure_screens()
-    qtile.reconfigure_screens()
+def change_wallpaper(event):
+    state_dir = os.path.expanduser("~/.local/share/wallpaper")
+    os.makedirs(state_dir, exist_ok=True)
+    lockscreen = os.path.join(state_dir, "lockscreen")
+    wallpaper = os.path.realpath(lockscreen) if os.path.exists(lockscreen) else None
+    if wallpaper is None:
+        files = [path for path in wallpaper_folder().glob("*") if path.is_file()]
+        if files:
+            wallpaper = str(random.choice(files))
+    if wallpaper is not None:
+        if _is_wayland():
+            subprocess.Popen(["run_wall_wl.sh", wallpaper, "all"])
+        else:
+            subprocess.Popen([os.path.expanduser("~/bin/run_wall.sh"), wallpaper, "all"])
 
 
-@hook.subscribe.screens_reconfigured
-async def change_wallpaper():
-    with open(os.path.expanduser("~/.local/share/wallpaper/log")) as f:
-        path = f.readlines()
-    if path and len(path) > 0:
-        subprocess.call([os.path.expanduser("~/bin/run_wall.sh"), path[-1].strip(), "all"])
-    else:
-        subprocess.call([os.path.expanduser("~/bin/run_wall.sh"), "rand", "all"])
-
-
-@hook.subscribe.client_killed
-def switch_group(client):
-    with contextlib.suppress(AttributeError):
-        num_windows_in_group = len(client.group.info()["windows"])
-        if num_windows_in_group == 0:
-            qtile.current_screen.toggle_group(qtile.current_screen.previous_group)
+@hook.subscribe.client_urgent_hint_changed
+def client_urgency_change(client):
+    send_notification("qtile", f"{client.name} has changed its urgency state")
 
 
 @hook.subscribe.startup
-def set_properties():
+@hook.subscribe.screens_reconfigured
+def set_x11_properties():
+    if _is_wayland():
+        return
+    import psutil  # type: ignore
+
     for screen in qtile.screens:
-        screen.bottom.window.window.set_property("ROUNDED_CORNERS_EXCLUDE", 1, "CARDINAL", 32)
-    for p in psutil.process_iter():
-        if p.name() == "picom":
-            p.send_signal(signal.SIGUSR1)
+        with contextlib.suppress(AttributeError):
+            screen.bottom.window.window.set_property("ROUNDED_CORNERS_EXCLUDE", 1, "CARDINAL", 32)
+    for proc in psutil.process_iter():
+        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            if proc.name() == "picom":
+                proc.send_signal(signal.SIGUSR1)

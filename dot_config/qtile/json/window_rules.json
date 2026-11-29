@@ -1,54 +1,150 @@
-{
-  "Torrent Properties": {
-    "center": true,
-    "h": 1000,
-    "set_size_floating": true,
-    "w": 1440
+[
+  {
+    "name": "arandr",
+    "rules": {
+      "center": true,
+      "h": 1000,
+      "set_size_floating": true,
+      "w": 2160
+    },
+    "wm_class": "arandr"
   },
-  "arandr": {
-    "center": true,
-    "h": 1000,
-    "set_size_floating": true,
-    "w": 2160
+  {
+    "name": "devtools",
+    "rules": {
+      "center": true,
+      "h": 1000,
+      "set_size_floating": true,
+      "w": 1440
+    },
+    "wm_class": "devtools"
   },
-  "devtools": {
-    "center": true,
-    "h": 1000,
-    "set_size_floating": true,
-    "w": 1440
+  {
+    "name": "gsimplecal",
+    "rules": {
+      "center": true,
+      "h": 408,
+      "set_position_floating": true,
+      "w": 482
+    },
+    "wm_class": "gsimplecal"
   },
-  "discord": {
-    "group": 2,
-    "move": true
+  {
+    "name": "nemo-terminal",
+    "rules": {
+      "center": true,
+      "h": 1000,
+      "set_size_floating": true,
+      "w": 1440
+    },
+    "wm_class": "nemo-terminal"
   },
-  "file_progress": {
-    "keep_above": true
+  {
+    "name": "normcap",
+    "rules": {
+      "toggle_fullscreen": true
+    },
+    "wm_class": "normcap"
   },
-  "gsimplecal": {
-    "center": true,
-    "h": 408,
-    "set_position_floating": true,
-    "w": 482
+  {
+    "rules": {
+      "center": true,
+      "h": 1036,
+      "set_size_floating": true,
+      "w": 1302
+    },
+    "wm_class": "orar.py"
   },
-  "nemo-terminal": {
-    "center": true,
-    "h": 1000,
-    "set_size_floating": true,
-    "w": 1440
+  {
+    "name": "toolbox",
+    "rules": {
+      "center": true,
+      "h": 1000,
+      "set_size_floating": true,
+      "w": 1440
+    },
+    "wm_class": "toolbox"
   },
-  "normcap": {
-    "toggle_fullscreen": true
+  {
+    "name": "Torrent Properties",
+    "rules": {
+      "center": true,
+      "h": 1000,
+      "set_size_floating": true,
+      "w": 1440
+    },
+    "wm_class": "transmission-qt"
   },
-  "orar.py": {
-    "center": true,
-    "h": 1036,
-    "set_size_floating": true,
-    "w": 1302
+  {
+    "name": "file_progress",
+    "rules": {
+      "keep_above": true
+    },
+    "wm_class": "file_progress"
   },
-  "toolbox": {
-    "center": true,
-    "h": 1000,
-    "set_size_floating": true,
-    "w": 1440
+  {
+    "name": "feh_thumbnail",
+    "rules": {
+      "h": 300,
+      "keep_above": true,
+      "set_size_floating": true,
+      "w": 400
+    },
+    "wm_class": "feh_thumbnail"
+  },
+  {
+    "name": "discord",
+    "rules": {
+      "group": 2,
+      "move": true
+    },
+    "wm_class": "discord"
+  },
+  {
+    "name": "nm-tray",
+    "rules": {
+      "center": true,
+      "h": 600,
+      "keep_above": true,
+      "set_size_floating": true,
+      "w": 300
+    },
+    "wm_class": "nm-tray"
+  },
+  {
+    "name": "woomer",
+    "rules": {
+      "keep_above": true,
+      "toggle_fullscreen": true
+    },
+    "wm_class": "woomer"
+  },
+  {
+    "name": "flameshot",
+    "rules": {
+      "keep_above": true,
+      "toggle_fullscreen": true
+    },
+    "wm_class": "flameshot"
+  },
+  {
+    "name": "qalttab",
+    "rules": {
+      "center": true,
+      "h": 1000,
+      "keep_above": true,
+      "set_size_floating": true,
+      "w": 400
+    },
+    "wm_class": null
+  },
+  {
+    "name": "nwgbar",
+    "rules": {
+      "center": true,
+      "keep_above": true,
+      "toggle_fullscreen": true
+    },
+    "wm_class": null
   }
-}
+]

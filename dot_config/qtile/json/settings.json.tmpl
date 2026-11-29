@@ -1,5 +1,5 @@
 {
-  "bar_height": {{ if .is_cloudtop }}30{{ else }}56{{ end }},
+  "bar_height": {{ if .is_cloudtop }}30{{ else if .is_lenovo }}36{{ else }}56{{ end }},
   "cmds": {
     "blueman": [
       "blueman-manager"
@@ -62,7 +62,7 @@
     "update": [
       "alacritty",
       "-o",
-      "font.size={{ if .is_cloudtop }}13{{ else }}8{{ end }}",
+      "font.size={{ if or .is_cloudtop .is_lenovo }}13{{ else }}8{{ end }}",
       "--class",
       "qtile_yay_update",
       "--hold",
@@ -74,59 +74,98 @@
     ],
     "browser": "firefox-developer-edition"
   },
-  "dropdown_opacity": {{ if .is_cloudtop }}0.95{{ else }}0.8{{ end }},
-  "font_size": {{ if .is_cloudtop }}20{{ else }}30{{ end }},
+  "dropdown_opacity": {{ if or .is_cloudtop .is_lenovo }}0.95{{ else }}0.8{{ end }},
+  "font_size": {{ if or .is_cloudtop .is_lenovo }}20{{ else }}30{{ end }},
   "keymaps": {
     "mod": "mod4",
     "alt": "mod1"
   },
   "groups": [
+{{- if .is_lenovo }}
+    {
+      "name": "www",
+      "label": "",
+      "layout": "max",
+      "screen_affinity": 2
+    },
     {
       "name": "coding",
-      "label": "",
+      "label": "",
+      "layout": "max",
+      "screen_affinity": 1
+    },
+    {
+      "name": "media",
+      "label": "",
+      "layout": "max",
+      "screen_affinity": 0
+    },
+    {
+      "name": "settings",
+      "label": "",
+      "layout": "max",
+      "screen_affinity": 0
+    },
+    {
+      "name": "etc",
+      "label": "",
+      "layout": "max",
+      "screen_affinity": 2
+    },
+    {
+      "name": "social",
+      "label": "",
+      "layout": "max",
+      "screen_affinity": 2
+    }
+{{- else }}
+    {
+      "name": "coding",
+      "label": "",
       "layout": "{{ if .is_cloudtop }}max{{ else }}monadwide{{ end }}",
       "screen_affinity": {{ if .is_cloudtop }}0{{ else }}2{{ end }}
     },
     {
       "name": "www",
-      "label": "",
+      "label": "",
       "layout": "max",
       "screen_affinity": 1
     },
     {
       "name": "social",
-      "label": "",
+      "label": "",
       "layout": "max",
       "screen_affinity": {{ if .is_cloudtop }}1{{ else }}0{{ end }}
     },
     {
       "name": "settings",
-      "label": "",
+      "label": "",
       "layout": "max",
       "screen_affinity": {{ if .is_cloudtop }}2{{ else }}0{{ end }}
     },
     {
       "name": "etc",
-      "label": "",
+      "label": "",
       "layout": "{{ if .is_cloudtop }}max{{ else }}bsp{{ end }}",
       "screen_affinity": {{ if .is_cloudtop }}2{{ else }}1{{ end }}
     },
     {
       "name": "media",
-      "label": "",
+      "label": "",
       "layout": "{{ if .is_cloudtop }}max{{ else }}monadthreecol{{ end }}",
       "screen_affinity": {{ if .is_cloudtop }}2{{ else }}0{{ end }}
     }
+{{- end }}
   ],
   "icon_font": "Font Awesome 6 Free Solid",
-  "icon_fontsize": {{ if .is_cloudtop }}20{{ else }}30{{ end }},
-  "margin_size": {{ if .is_cloudtop }}10{{ else }}20{{ end }},
+  "icon_fontsize": {{ if or .is_cloudtop .is_lenovo }}20{{ else }}30{{ end }},
+  "margin_size": {{ if or .is_cloudtop .is_lenovo }}10{{ else }}20{{ end }},
   "openweather_api_key": "{{ .openweather_api_key }}",
   "text_font": "CaskaydiaCove Nerd Font Mono Bold",
   "theme": "catppuccin",
   "widget_defaults": {
     "font": "Font Awesome 6 Free Solid",
-    "fontsize": {{ if .is_cloudtop }}20{{ else }}30{{ end }},
+    "fontsize": {{ if or .is_cloudtop .is_lenovo }}20{{ else }}30{{ end }},
     "padding": 6
   }
 }

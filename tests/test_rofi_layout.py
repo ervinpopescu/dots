@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as temp_dir:
     original_getfile = inspect.getfile
     inspect.getfile = lambda _object: str(Path(temp_dir) / "command/client.py")
     try:
-        path = Path(__file__).parents[1] / "dot_config/qtile-wl/scripts/rofi_layout.py"
+        path = Path(__file__).parents[1] / "dot_config/qtile/scripts/rofi_layout.py"
         spec = importlib.util.spec_from_file_location("rofi_layout", path)
         assert spec and spec.loader
         module = importlib.util.module_from_spec(spec)

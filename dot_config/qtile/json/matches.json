@@ -1,5 +1,5 @@
 {
-  "0": [
+  "coding": [
     "Alacritty",
     "atom",
     "brackets",
@@ -17,39 +17,14 @@
     "vscodium",
     "matplotlib"
   ],
-  "1": [
-    "brave-browser",
-    "Navigator",
-    "chromium",
-    "google-chrome-beta",
-    "qbittorrent",
-    "transmission-qt"
-  ],
-  "2": [
-    "ferdium",
-    "discord",
-    "telegramDesktop",
-    "whatsapp-for-linux",
-    "whatsapp-nativefier-d40211",
-    "teams-for-linux"
-  ],
-  "3": [
-    "balena-etcher-electron",
-    "gnome-control-center",
-    "nitrogen",
-    "pling-store",
-    "Xfce4-power-manager-settings",
-    "lxappearance",
-    "lightdm-settings"
-  ],
-  "4": [
+  "etc": [
     "virt-manager",
     "VirtualBox Machine",
     "VirtualBox Manager",
     "gimp-2.10",
     "Gimp-2.10"
   ],
-  "5": [
+  "media": [
     "jellyfinmediaplayer",
     "gl",
     "plexmediaplayer",
@@ -62,5 +37,32 @@
     "mpv",
     "obs",
     "kdeconnect-app"
+  ],
+  "settings": [
+    "balena-etcher-electron",
+    "gnome-control-center",
+    "nitrogen",
+    "pling-store",
+    "Xfce4-power-manager-settings",
+    "lxappearance",
+    "lightdm-settings"
+  ],
+  "social": [
+    "ferdium",
+    "discord",
+    "telegramDesktop",
+    "whatsapp-for-linux",
+    "whatsapp-nativefier-d40211",
+    "teams-for-linux"
+  ],
+  "www": [
+    "brave-browser",
+    "Navigator",
+    "firefox",
+    "firefox-developer-edition",
+    "chromium",
+    "google-chrome-beta",
+    "qbittorrent",
+    "transmission-qt"
   ]
 }

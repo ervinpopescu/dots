@@ -1,0 +1,339 @@
+import os
+
+from libqtile import qtile
+from libqtile.config import Key, KeyChord
+from libqtile.lazy import lazy
+
+from modules.functions import (
+    decrease_gaps,
+    groupbox_disable_drag,
+    increase_gaps,
+    set_layout_all,
+    set_layout_current,
+    suspend_toggle,
+    toggle_gaps,
+    toggle_idle_inhibitor,
+    toggle_minimize_all,
+    window_to_next_group,
+    window_to_prev_group,
+)
+from modules.hooks.qalttab import cycle_windows
+from modules.popups import close_app_with_warning_window
+from modules.settings import IS_WAYLAND, config_path, settings
+from modules.widget_names import WIDGETBOX_1, WIDGETBOX_2
+
+_MOD = settings.keymaps.mod
+_ALT = settings.keymaps.alt
+_BIN = os.path.expanduser("~/bin")
+_LOCK_CMD = ["swaylock"] if IS_WAYLAND else settings.cmds.lock
+_ZOOM_CMD = "woomer" if IS_WAYLAND else "boomer"
+
+# --- Applications & Scratchpads ---
+apps_keys = [
+    KeyChord(
+        [_MOD],
+        "s",
+        [
+            Key(
+                [],
+                "b",
+                lazy.spawn("rfkill unblock bluetooth", shell=True),
+                lazy.group["scratchpad"].dropdown_toggle("blueman"),
+                desc="Open Bluetooth manager",
+            ),
+            Key([], "h", lazy.group["scratchpad"].dropdown_toggle("htop"), desc="Open htop"),
+            Key(
+                [],
+                "k",
+                lazy.group["scratchpad"].dropdown_toggle("keys"),
+                desc="Open keybindings window",
+            ),
+            Key(
+                [],
+                {{ if or .is_cloudtop .is_lenovo }}"p"{{ else }}"a"{{ end }},
+                lazy.group["scratchpad"].dropdown_toggle("pavucontrol"),
+                desc="Open PulseAudio Volume Control",
+            ),
+            Key([], "s", suspend_toggle(), desc="Toggle suspend"),
+            Key(
+                [],
+                "t",
+                lazy.group["scratchpad"].dropdown_toggle("term"),
+                desc="Open terminal dropdown",
+            ),
+            Key(
+                [],
+                "f",
+                lazy.group["scratchpad"].dropdown_toggle("files"),
+                desc="Open file manager dropdown",
+            ),
+            Key(
+                [],
+                "u",
+                lazy.group["scratchpad"].dropdown_toggle("update"),
+                desc="Open update dropdown",
+            ),
+            Key(
+                [],
+                "m",
+                lazy.group["scratchpad"].dropdown_toggle("spotify"),
+                desc="Open spotify dropdown",
+            ),
+        ],
+        name="scratchpads",
+        mode=False,
+    ),
+    Key([_MOD], "l", lazy.spawn(_LOCK_CMD), desc="Lock screen"),
+    Key([_MOD], "Return", lazy.spawn(settings.cmds.terminal), desc=f"Open {settings.cmds.terminal}"),
+    Key(
+        [_MOD],
+        "slash",
+        lazy.spawn("rofi -modi ask-totoro:ask-totoro -show ask-totoro".split()),
+        desc="Wolfram Alpha API requester",
+    ),
+    Key(
+        [_MOD],
+        {{ if .is_cloudtop }}"p"{{ else }}"a"{{ end }},
+        lazy.spawn(settings.cmds.menu),
+        desc="Open rofi application menu",
+    ),
+    Key([_MOD], "b", lazy.spawn(_ZOOM_CMD), desc="Open zooming app"),
+    Key(
+        [_MOD],
+        "c",
+        lazy.spawn(os.path.expanduser("~/.config/conky/start_qtile.sh -n")),
+        desc="Open conky",
+    ),
+    Key([_MOD], "f", lazy.spawn("nemo"), desc="Open GUI file manager (nemo)"),
+    Key([_MOD], "m", lazy.spawn(f"{_BIN}/start-spotify.py"), desc="Start Spotify"),
+    Key([_MOD], "o", lazy.spawn("alacritty -e zsh -c lf"), desc="Open TUI file manager (lf)"),
+    Key([_MOD], "t", lazy.group["scratchpad"].dropdown_toggle("term"), desc="Toggle terminal"),
+    Key([_MOD], "x", lazy.spawn(settings.cmds.nwgbar), desc="Open powermenu (nwgbar)"),
+    Key([_MOD], "z", lazy.spawn(settings.cmds.browser), desc="Open browser"),
+    Key([_MOD, "shift"], "j", lazy.spawn(settings.cmds.emoji), desc="Open rofi emoji picker"),
+    Key(
+        [_MOD, "shift"],
+        "t",
+        lazy.spawn(os.path.join(config_path, "scripts", "qchanger.py")),
+        desc="Change theme",
+    ),
+    Key(
+        [_MOD, "shift"],
+        "w",
+        lazy.spawn(settings.cmds.wallpaper),
+        desc="Open rofi wallpaper picker",
+    ),
+    Key([_ALT, "shift"], "s", lazy.spawn("flameshot gui"), desc="Open flameshot"),
+]
+
+# --- Windows & Groups ---
+windows_and_groups_keys = [
+    Key([_MOD], "Up", lazy.group.next_window(), desc="Next window in group"),
+    Key([_MOD], "Down", lazy.group.prev_window(), desc="Previous window in group"),
+    Key([_MOD], "Right", lazy.screen.next_group(skip_empty=True), desc="Next group (skip empty)"),
+    Key(
+        [_MOD],
+        "Left",
+        lazy.screen.prev_group(skip_empty=True),
+        desc="Previous group (skip empty)",
+    ),
+    Key([_MOD, _ALT], "Right", window_to_next_group(), desc="Send window to next group"),
+    Key([_MOD, _ALT], "Left", window_to_prev_group(), desc="Send window to previous group"),
+    Key([_MOD], "grave", lazy.window.toggle_minimize(), desc="Minimize current window"),
+    Key(
+        [_MOD, "shift"],
+        "d",
+        toggle_minimize_all(current_group=True),
+        desc="Minimize all windows in current group",
+    ),
+    Key(
+        [_MOD],
+        "d",
+        toggle_minimize_all(current_group=False),
+        desc="Minimize all windows in all groups",
+    ),
+]
+
+# --- Window Management ---
+window_managing_keys = [
+    Key([_MOD], "e", lazy.window.toggle_maximize(), desc="Toggle maximize"),
+    Key([_MOD, "shift"], "e", lazy.window.toggle_fullscreen(), desc="Toggle fullscreen"),
+    Key([_MOD, "shift"], "f", lazy.window.toggle_floating(), desc="Toggle floating"),
+    Key([_MOD, "shift"], "b", lazy.window.bring_to_front(), desc="Bring window to front"),
+    Key([_MOD], "q", lazy.window.kill(), desc="Kill window"),
+    Key([_MOD], "w", close_app_with_warning_window(), desc="Kill window (with confirmation)"),
+]
+
+# --- Layout Navigation & Resizing ---
+layout_keys = [
+    Key(
+        [_MOD],
+        "n",
+        lazy.layout.normalize(),
+        lazy.layout.reset(),
+        desc="Normalize/reset layout",
+    ),
+    Key([_MOD], "Tab", lazy.next_layout(), desc="Next layout"),
+    Key([_MOD, "shift"], "Tab", lazy.prev_layout(), desc="Previous layout"),
+    Key([_MOD, "shift"], "s", lazy.layout.toggle_split().when(layout="bsp"), desc="Toggle bsp split"),
+    Key([_MOD, "shift"], "Up", lazy.layout.shuffle_up(), desc="Shuffle up"),
+    Key([_MOD, "shift"], "Left", lazy.layout.shuffle_left(), desc="Shuffle left"),
+    Key([_MOD, "shift"], "Right", lazy.layout.shuffle_right(), desc="Shuffle right"),
+    Key([_MOD, "shift"], "Down", lazy.layout.shuffle_down(), desc="Shuffle down"),
+    Key(
+        [_MOD, "control"],
+        "Right",
+        lazy.layout.grow().when(layout=["monadwide", "monadtall", "monadthreecol"]),
+        lazy.layout.grow_right().when(layout=["bsp", "columns"]),
+        lazy.layout.increase_ratio().when(layout="spiral"),
+        desc="Grow / grow right / increase ratio",
+    ),
+    Key(
+        [_MOD, "control"],
+        "Left",
+        lazy.layout.shrink().when(layout=["monadwide", "monadtall", "monadthreecol"]),
+        lazy.layout.grow_left().when(layout=["bsp", "columns"]),
+        lazy.layout.decrease_ratio().when(layout="spiral"),
+        desc="Shrink / grow left / decrease ratio",
+    ),
+    Key(
+        [_MOD, "control"],
+        "Up",
+        lazy.layout.grow().when(layout=["monadwide", "monadtall", "monadthreecol"]),
+        lazy.layout.grow_up().when(layout=["bsp", "columns"]),
+        desc="Grow / grow up",
+    ),
+    Key(
+        [_MOD, "control"],
+        "Down",
+        lazy.layout.shrink().when(layout=["monadwide", "monadtall", "monadthreecol"]),
+        lazy.layout.grow_down().when(layout=["bsp", "columns"]),
+        desc="Shrink / grow down",
+    ),
+]
+
+# --- Qtile Control ---
+qtile_keys = [
+    Key([_MOD], "v", lazy.validate_config(), desc="Validate config"),
+    Key(
+        [_MOD],
+        "r",
+        lazy.reload_config(),
+        lazy.spawn(f"{config_path}/scripts/set_spotify_size.py"),
+        desc="Reload qtile config",
+    ),
+    Key(
+        [_MOD, "shift"],
+        "r",
+        lazy.restart(),
+        lazy.spawn(f"{config_path}/scripts/set_spotify_size.py"),
+        desc="Restart qtile",
+    ),
+    Key([_MOD, "shift"], "q", lazy.shutdown(), desc="Shutdown qtile"),
+    Key([_MOD, "shift"], "a", lazy.hide_show_bar(), desc="Hide/show all bars"),
+    Key(
+        [_MOD, "shift"],
+        "x",
+        lazy.widget[WIDGETBOX_1].toggle(),
+        lazy.widget[WIDGETBOX_2].toggle(),
+        desc="Toggle WidgetBoxes",
+    ),
+    Key([_MOD, "shift"], "z", toggle_gaps(), desc="Toggle gaps"),
+    Key([_MOD, "shift"], "equal", increase_gaps(), desc="Increase gaps"),
+    Key([_MOD, "shift"], "minus", decrease_gaps(), desc="Decrease gaps"),
+    Key([_MOD, "shift"], "m", set_layout_all(), desc="Toggle max/default layout on all groups"),
+    Key(
+        [_MOD, "shift"],
+        "n",
+        set_layout_current(),
+        desc="Toggle max/default layout on current group",
+    ),
+    Key(
+        [_MOD],
+        "i",
+        toggle_idle_inhibitor().when(func=lambda: qtile.core.name == "wayland"),
+        desc="Toggle idle inhibitor (Wayland)",
+    ),
+]
+
+# --- Desktop Environment (Audio, Media, Brightness, Keyboard) ---
+de_keys = [
+    Key([], "XF86AudioMute", lazy.spawn(f"{_BIN}/mutevol.sh"), desc="Mute audio"),
+    Key([], "XF86AudioLowerVolume", lazy.spawn(f"{_BIN}/volctl.sh -5%"), desc="Lower volume"),
+    Key([], "XF86AudioRaiseVolume", lazy.spawn(f"{_BIN}/volctl.sh +5%"), desc="Raise volume"),
+    Key(
+        ["shift"],
+        "XF86AudioLowerVolume",
+        lazy.spawn(f"{_BIN}/mediactl.sh previous"),
+        desc="Previous media",
+    ),
+    Key(
+        ["shift"],
+        "XF86AudioRaiseVolume",
+        lazy.spawn(f"{_BIN}/mediactl.sh next"),
+        desc="Next media",
+    ),
+    Key([], "XF86AudioPrev", lazy.spawn(f"{_BIN}/mediactl.sh previous"), desc="Previous media"),
+    Key([], "XF86AudioNext", lazy.spawn(f"{_BIN}/mediactl.sh next"), desc="Next media"),
+    Key(
+        [],
+        "XF86AudioMicMute",
+        lazy.spawn(f"{_BIN}/mediactl.sh play-pause"),
+        desc="Play/pause media",
+    ),
+    Key(
+        [],
+        "XF86AudioPlay",
+        lazy.spawn(f"{_BIN}/mediactl.sh play"),
+        lazy.spawn(f"{_BIN}/mediactl.sh play-pause"),
+        desc="Play/pause media",
+    ),
+    Key([], "XF86AudioPause", lazy.spawn(f"{_BIN}/mediactl.sh pause"), desc="Pause media"),
+    Key([], "XF86MonBrightnessUp", lazy.spawn(f"{_BIN}/brightnessctl.sh up"), desc="Brightness up"),
+    Key(
+        [],
+        "XF86MonBrightnessDown",
+        lazy.spawn(f"{_BIN}/brightnessctl.sh down"),
+        desc="Brightness down",
+    ),
+    Key(
+        [_MOD],
+        "space",
+        lazy.widget["keyboardlayout"].next_keyboard(),
+        desc="Cycle keyboard layouts",
+    ),
+    Key([_ALT], "F5", groupbox_disable_drag(), desc="Toggle GroupBox drag"),
+]
+
+# --- Wayland VT switching & Alt-Tab (only grab on Wayland so X11 alttab keeps Alt+Tab) ---
+wayland_keys = (
+    [
+        *[
+            Key(
+                ["control", "mod1"],
+                f"f{vt}",
+                lazy.core.change_vt(vt),
+                desc=f"Switch to VT{vt}",
+            )
+            for vt in range(1, 8)
+        ],
+        Key(
+            ["mod1"],
+            "Tab",
+            lazy.function(cycle_windows),
+            desc="Cycle windows (Wayland qalttab)",
+        ),
+    ]
+    if IS_WAYLAND
+    else []
+)
+
+keys = [
+    *apps_keys,
+    *windows_and_groups_keys,
+    *window_managing_keys,
+    *layout_keys,
+    *qtile_keys,
+    *de_keys,
+    *wayland_keys,
+]
