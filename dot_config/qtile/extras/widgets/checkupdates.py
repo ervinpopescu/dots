@@ -1,10 +1,10 @@
 import shutil
 import subprocess
+from typing import Any, ClassVar
 
 from libqtile.widget.base import BackgroundPoll
-from qtile_extras.widget import modify
-
 from modules.settings import colors
+from qtile_extras.widget import modify
 
 
 def chkup():
@@ -12,22 +12,16 @@ def chkup():
         num = len(subprocess.check_output("checkupdates").decode("utf-8").splitlines())
         return str(num)
     except subprocess.CalledProcessError as e:
-        if e.returncode == 0:
+        if e.returncode in (0, 2):
             return "0"
-        elif e.returncode == 2:
-            return "0"
-        else:
-            try:
-                shutil.rmtree("/tmp/checkup-db-1000")
-            except Exception:
-                pass
-            return "0"
-    except Exception:
+        shutil.rmtree("/tmp/checkup-db-1000", ignore_errors=True)
+        return "0"
+    except OSError:
         return "0"
 
 
 class CheckUpdates(BackgroundPoll):
-    defaults = [
+    defaults: ClassVar[list[tuple[str, Any, str]]] = [
         ("update_interval", 3600, "Update interval in seconds"),
         ("padding", 5, ""),
         ("fontsize", 12, ""),
@@ -40,8 +34,10 @@ class CheckUpdates(BackgroundPoll):
         self.add_defaults(CheckUpdates.defaults)
 
     def poll(self):
-        data = chkup()
-        self.foreground = colors["lightgreen"] if data == "0" else colors["red"]
-        if self.layout:
+        return chkup()
+
+    def update(self, text):
+        self.foreground = colors["lightgreen"] if text == "0" else colors["red"]
+        if getattr(self, "layout", None):
             self.layout.colour = self.foreground
-        return data
+        super().update(text)

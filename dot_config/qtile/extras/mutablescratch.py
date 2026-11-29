@@ -4,12 +4,11 @@ from libqtile.lazy import lazy
 from libqtile.log_utils import logger
 
 
-class MutableScratch(object):
+class MutableScratch:
     """For creating a mutable scratch workspace (similar to i3's scratch functionality)"""
 
     def __init__(self, win_attr: str = "mutscratch", grp_name: str = ""):
         """
-
         Parameters
         ----------
         win_attr : str
@@ -28,8 +27,10 @@ class MutableScratch(object):
         """Add current window to the MutableScratch system"""
 
         @lazy.function
-        def _add_current_window(qtile):
-            win = qtile.current_window
+        def _add_current_window(qt):
+            win = qt.current_window
+            if win is None:
+                return
             win.hide()
             win.floating = True
             setattr(win, self.win_attr, True)
@@ -39,14 +40,14 @@ class MutableScratch(object):
 
         return _add_current_window
 
-    @lazy.function
-    def qtile_startup(self):
+    def qtile_startup(self, qtile_instance=None):
         """Initialize MutableScratch group on restarts
         Put
             hook.subscribe.startup_complete(<MutScratch>.qtile_startup)
         in your config.py to initialize the windows in the MutScratch group
         """
-        group = qtile.groups_map[self.grp_name]
+        qt = qtile_instance or qtile
+        group = qt.groups_map[self.grp_name]
 
         wins = list(group.windows)
         for win in wins:
@@ -59,8 +60,10 @@ class MutableScratch(object):
         """Remove current window from MutableScratch system"""
 
         @lazy.function
-        def _remove(qtile):
-            win = qtile.current_window
+        def _remove(qt):
+            win = qt.current_window
+            if win is None:
+                return
             setattr(win, self.win_attr, False)
 
             if win in self.win_stack:
@@ -77,12 +80,12 @@ class MutableScratch(object):
         """
 
         @lazy.function
-        def _toggle(qtile):
-            win = qtile.current_window
-            if getattr(win, self.win_attr, False):
+        def _toggle(qt):
+            win = qt.current_window
+            if win is not None and getattr(win, self.win_attr, False):
                 self._push(win)
             else:
-                self._pop(qtile, win)
+                self._pop(qt, win)
 
         return _toggle
 
@@ -97,23 +100,23 @@ class MutableScratch(object):
         win.togroup(self.grp_name)
         self.win_stack.append(win)
 
-    def _pop(self, qtile, win: libqtile.backend.base.Window):
+    def _pop(self, qt, win: libqtile.backend.base.Window | None = None):
         """Show and pop window from stack
 
         Parameters
         ----------
-        qtile : libqtile.qtile
+        qt : libqtile.qtile
             qtile root object
-        win : libqtile.backend.base.Window
-            Window to pop from stack
+        win : libqtile.backend.base.Window | None
+            Unused current window reference
         """
-        group = qtile.groups_map[self.grp_name]
-        if set(self.win_stack) != group.windows:
+        group = qt.groups_map[self.grp_name]
+        if set(self.win_stack) != set(group.windows):
             logger.warning(
                 f"{self}'s win_stack and {group}'s windows have mismatching windows: "
                 f"{set(self.win_stack).symmetric_difference(group.windows)}"
             )
             self.win_stack = list(group.windows)
         if self.win_stack:
-            win = self.win_stack.pop(0)
-            win.togroup(qtile.current_group.name)
+            next_win = self.win_stack.pop(0)
+            next_win.togroup(qt.current_group.name)

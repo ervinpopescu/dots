@@ -1,5 +1,6 @@
-#!/bin/python
+#!/usr/bin/env python3
 import argparse
+import contextlib
 import json
 import os
 import pathlib
@@ -11,9 +12,17 @@ import pycritty
 from libqtile.command.client import InteractiveCommandClient
 from rofi import Rofi
 
-c = InteractiveCommandClient()
-qtile_path = pathlib.Path(c.qtile_info()["config_path"]).parent.resolve()
 themes = ["catppuccin", "nord"]
+
+
+def _get_client() -> InteractiveCommandClient:
+    return InteractiveCommandClient()
+
+
+def _get_qtile_path(client: InteractiveCommandClient | None = None) -> pathlib.Path:
+    if client is not None:
+        return pathlib.Path(client.qtile_info()["config_path"]).parent.resolve()
+    return pathlib.Path(__file__).resolve().parent.parent
 
 
 def load_properties(filepath, sep="=", comment_char="#"):
@@ -27,13 +36,15 @@ def load_properties(filepath, sep="=", comment_char="#"):
             if stripped and not stripped.startswith(comment_char):
                 key_value = stripped.split(sep)
                 key = key_value[0].strip()
-                value = sep.join(key_value[1:]).strip().strip('"')
+                value = sep.join(key_value[1:]).strip()
                 props[key] = value
     return props
 
 
 def dunstify(string):
-    subprocess.run(f"dunstify -a theme -u normal -r 342523 {string}".split())
+    subprocess.run(
+        ["dunstify", "-a", "theme", "-u", "normal", "-r", "342523", string], check=False
+    )
 
 
 def set_pycritty(theme):
@@ -43,6 +54,8 @@ def set_pycritty(theme):
 
 
 def set_qtile(theme):
+    c = _get_client()
+    qtile_path = _get_qtile_path(c)
     config = os.path.join(qtile_path, "json", "config.json")
     with open(config, "r") as f:
         config_json = json.load(f)
@@ -53,6 +66,7 @@ def set_qtile(theme):
 
 
 def set_firefox(theme):
+    qtile_path = _get_qtile_path()
     firefox_theme_file = os.path.join(qtile_path, "firefox_themes", "firefox_theme.json")
     theme_file = os.path.join(qtile_path, "firefox_themes", "themes", f"{theme}.json")
     shutil.copy(theme_file, firefox_theme_file)
@@ -88,12 +102,12 @@ def set_gtk(theme):
             settings["Net/ThemeName"] = '"catppuccin-mocha-mauve-standard+default-dark"'
 
     with open(settings_file, "w") as f:
-        for key, value in settings.items():
-            f.write(f"{key} {value}\n")
+        f.writelines(f"{key} {value}\n" for key, value in settings.items())
 
     for proc in psutil.process_iter():
-        if proc.name() == "xsettingsd":
-            proc.kill()
+        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            if proc.name() == "xsettingsd":
+                proc.kill()
 
     subprocess.Popen(
         "xsettingsd",
@@ -108,17 +122,21 @@ def set_rofi(theme):
     with open(settings_file, "r") as f:
         settings = f.readlines()
 
-    theme_line = []
+    theme_line: list[str] = []
     theme_line_index = None
 
-    for i in range(len(settings)):
-        if "@theme" in settings[i]:
-            theme_line = settings[i].strip().split()
+    for i, line in enumerate(settings):
+        if "@theme" in line:
+            theme_line = line.strip().split()
             theme_line_index = i
 
-    theme_line[1] = f'"{theme}"\n'
-    theme_line = " ".join(theme_line)
-    settings[theme_line_index] = theme_line
+    if theme_line_index is not None and len(theme_line) >= 2:
+        theme_line[1] = f'"{theme}"\n'
+        settings[theme_line_index] = " ".join(theme_line)
+    else:
+        if settings and not settings[-1].endswith("\n"):
+            settings[-1] += "\n"
+        settings.append(f'@theme "{theme}"\n')
 
     with open(settings_file, "w") as f:
         f.writelines(settings)

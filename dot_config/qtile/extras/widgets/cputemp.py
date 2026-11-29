@@ -1,12 +1,13 @@
-from psutil import sensors_temperatures  # type: ignore
-from qtile_extras import widget
+from typing import Any, ClassVar
 
 from modules.settings import colors, settings
+from psutil import sensors_temperatures  # type: ignore
+from qtile_extras import widget
 
 
 def cpu_temp():
     temps = sensors_temperatures()
-    for key in ("k10temp", "coretemp"):
+    for key in ("k10temp", "coretemp", "acpitz"):
         if temps.get(key):
             return temps[key][0].current
     for entries in temps.values():
@@ -16,7 +17,7 @@ def cpu_temp():
 
 
 class CPUTemp(widget.GenPollText):
-    defaults = [
+    defaults: ClassVar[list[tuple[str, Any, str]]] = [
         ("update_interval", 5, ""),
         ("padding", 10, ""),
         ("font", settings.text_font, ""),

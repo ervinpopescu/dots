@@ -1,3 +1,5 @@
+import contextlib
+import os
 import subprocess
 
 from libqtile.lazy import lazy
@@ -9,20 +11,23 @@ from modules.settings import settings
 
 @lazy.function
 def weather_popup(qtile):
-    wttr = (
-        subprocess.check_output(
-            [
-                "/home/ervin/bin/wttr.sh",
-                location(),
-                "?M?T?0",
-            ]
+    try:
+        lines = (
+            subprocess.check_output(
+                [
+                    os.path.expanduser("~/bin/wttr.sh"),
+                    location(),
+                    "?M?T?0",
+                ],
+                timeout=10,
+            )
+            .decode("utf-8")
+            .splitlines()
         )
-        .decode("utf-8")
-        .splitlines()
-    )
-    wttr.pop(0)
-    wttr.pop(0)
-    wttr = "\n".join(wttr)
+        wttr = "\n".join(lines[2:] if len(lines) >= 2 else lines) or "Weather unavailable"
+    except (OSError, subprocess.SubprocessError):
+        wttr = "Weather unavailable"
+
     controls = [
         PopupText(
             font=settings.text_font,
@@ -45,14 +50,12 @@ def weather_popup(qtile):
         initial_focus=None,
     )
     widget_offset = qtile.widgets_map["weather"].info()["offset"]
-    screen_info = qtile.core.get_screen_info()
-    # screen_width = min([screen_info[i].width for i in range(len(screen_info))])
-    screen_height = min([screen_info[i].height for i in range(len(screen_info))])
+    screen_height = qtile.current_screen.height
     if not layout.configured:
         layout._configure(qtile)
-    layout.popup.win.window.set_property("ROUNDED_CORNERS_EXCLUDE", 0, "CARDINAL", 32)
+    with contextlib.suppress(AttributeError):
+        layout.popup.win.window.set_property("ROUNDED_CORNERS_EXCLUDE", 0, "CARDINAL", 32)
     layout.show(
-        # x=2880 - layout.width - settings.margin_size,
         x=widget_offset + settings.margin_size,
         y=screen_height
         - layout.height

@@ -5,13 +5,13 @@
 # than text, mode.
 
 import json
-import os
 import struct
 import sys
+from pathlib import Path
 
 import pyinotify
 
-FIREFOX_THEME_PATH = os.path.expanduser("~/.config/qtile/firefox_themes/firefox_theme.json")
+FIREFOX_THEME_PATH = str(Path(__file__).with_name("firefox_theme.json"))
 
 
 # Read a message from stdin and decode it.

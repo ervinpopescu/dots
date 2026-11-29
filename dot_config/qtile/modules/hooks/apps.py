@@ -17,14 +17,25 @@ def autostart():
 async def run_autostart():
     script = "~/bin/autostart-wl.sh" if IS_WAYLAND else "~/bin/autostart.sh"
     autostart_script = os.path.expanduser(script)
-    with open(os.path.join(config_path, "autostart.log"), "w") as log_file:
+    log_path = os.path.join(config_path, "autostart.log")
+    log_file = await asyncio.to_thread(open, log_path, "w")
+    try:
         proc = await asyncio.create_subprocess_exec(
             autostart_script,
             stdout=log_file,
             stderr=subprocess.STDOUT,
         )
         return await proc.wait()
+    finally:
+        await asyncio.to_thread(log_file.close)
 
 
-def autostart_done(return_code):
-    logger.info(f"Autostart finished with return code {return_code}")
+def autostart_done(task):
+    if task.cancelled():
+        logger.warning("Autostart task was cancelled")
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Autostart failed: %s", exc)
+        return
+    logger.info("Autostart finished with return code %s", task.result())
