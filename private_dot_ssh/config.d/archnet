@@ -1,9 +1,9 @@
+# Override if you are on the local network
+Match originalhost archnet exec "(ip route 2>/dev/null || netstat -rn 2>/dev/null) | grep -q '192\.168\.1'"
+  HostName 192.168.1.128
+
 Host archnet
   Hostname aslan.home.ro
   IdentityFile ~/.ssh/archnet
   Port 8922
   User ervin
-
-# Override if you are on the local network
-Match host archnet exec "ip route | grep -q '192.168.1.0/24'"
-    HostName 192.168.1.128
