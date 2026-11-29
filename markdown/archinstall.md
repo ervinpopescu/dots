@@ -46,19 +46,21 @@ su ervin
 
 ```sh
 cd
+sudo pacman -S --needed chezmoi age
 git clone https://aur.archlinux.org/yay.git && cd yay && makepkg -si --noconfirm
-yay -Syyu < pkgs-to-install.txt
+cd
+git clone https://github.com/ervinpopescu/dots
+yay -S --needed - < dots/pkgs
 ```
 
+Place your age decryption key at `~/.config/chezmoi/key.txt`, then initialize and apply with chezmoi:
+
 ```sh
-cd
-bash <(curl -s https://raw.githubusercontent.com/lunarvim/lunarvim/master/utils/installer/install.sh)
-git clone https://github.com/ervinpopescu/dots && cd dots
-mkdir ~/.config && cp -alrf .config/* ~/.config
-cp -alrf bin ~
-cp -alrf etc /etc
-cp -alrf usr /usr
-cp -alrf etc /etc
+mkdir -p ~/.config/chezmoi
+cp /path/to/key.txt ~/.config/chezmoi/key.txt
+chezmoi init --source ~/dots
+chezmoi-dry-apply
+chezmoi apply
 fc-cache -f -v
 ```
 
