@@ -37,16 +37,20 @@ cmd open ${{
       text/*|application/json|inode/x-empty) nvim $fx;;
       image/x-xcf) setsid -f gimp $f >/dev/null 2>&1 ;;
       image/svg+xml) display -- $f ;;
-      image/*) rotdir $f | grep -i "\.\(png\|jpg\|jpeg\|gif\|webp\|tif\|ico\)\(_large\)*$" |
-        setsid -f feh -d --edit --scale-down --auto-zoom -e yudit/22 2>/dev/null | while read -r file; do
-          [ -z "$file" ] && continue
-          lf -remote "send select \"$file\""
-          lf -remote "send toggle"
-        done &
+      image/*)
+        if command -v nsxiv >/dev/null 2>&1; then
+          setsid -f nsxiv -a "$f" >/dev/null 2>&1
+        elif command -v sxiv >/dev/null 2>&1; then
+          setsid -f sxiv -a "$f" >/dev/null 2>&1
+        elif command -v feh >/dev/null 2>&1; then
+          setsid -f feh --scale-down --auto-zoom "$f" >/dev/null 2>&1
+        else
+          setsid -f "${OPENER:-xdg-open}" "$f" >/dev/null 2>&1
+        fi
         ;;
       audio/*) setsid -f vlc . >/dev/null 2>&1 ;;
       video/*) setsid -f vlc $f >/dev/null 2>&1 ;;
-      application/pdf|application/vnd*|application/epub*) setsid -f zathura $fx >/dev/null 2>&1 ;;
+      application/vnd*|application/epub*) setsid -f zathura $fx >/dev/null 2>&1 ;;
       application/pgp-encrypted) $EDITOR $fx ;;
       *) for f in $fx; do setsid -f $OPENER $f >/dev/null 2>&1; done;;
     esac
@@ -59,8 +63,8 @@ cmd extract ${{
 	set -f
 	printf "%s\n\t" "$fx"
 	printf "extract?[y/N]"
-	read ans
-	[ $ans = "y" ] && aunpack $fx
+	read -r ans || true
+	[ "${ans:-}" = "y" ] && aunpack $fx
 }}
 
 cmd delete ${{
@@ -68,15 +72,18 @@ cmd delete ${{
 	set -f
 	printf "%s\n\t" "$fx"
 	printf "delete?[y/N]"
-	read ans
-	[ $ans = "y" ] && rm -rf -- $fx
+	read -r ans || true
+	[ "${ans:-}" = "y" ] && rm -rf -- $fx
 }}
 
 cmd moveto ${{
+	bm="${XDG_CONFIG_HOME:-$HOME/.config}/shell/bm-dirs"
+	[ -f "$bm" ] || exit 0
 	clear; tput cup $(($(tput lines)/3)); tput bold
 	set -f
 	clear; echo "Move to where?"
-	dest="$(sed -e 's/\s*#.*//' -e '/^$/d' -e 's/^\S*\s*//' ${XDG_CONFIG_HOME:-$HOME/.config}/shell/bm-dirs | fzf)" &&
+	dest="$(sed -e 's/\s*#.*//' -e '/^$/d' -e 's/^\S*\s*//' "$bm" | fzf)" || exit 0
+	[ -n "$dest" ] || exit 0
 	case "$dest" in
 		"~"|"~/"*) dest="$HOME${dest#\~}" ;;
 	esac &&
@@ -87,10 +94,13 @@ cmd moveto ${{
 }}
 
 cmd copyto ${{
+	bm="${XDG_CONFIG_HOME:-$HOME/.config}/shell/bm-dirs"
+	[ -f "$bm" ] || exit 0
 	clear; tput cup $(($(tput lines)/3)); tput bold
 	set -f
 	clear; echo "Copy to where?"
-	dest="$(sed -e 's/\s*#.*//' -e '/^$/d' -e 's/^\S*\s*//' ${XDG_CONFIG_HOME:-$HOME/.config}/shell/bm-dirs | fzf)" &&
+	dest="$(sed -e 's/\s*#.*//' -e '/^$/d' -e 's/^\S*\s*//' "$bm" | fzf)" || exit 0
+	[ -n "$dest" ] || exit 0
 	case "$dest" in
 		"~"|"~/"*) dest="$HOME${dest#\~}" ;;
 	esac &&
@@ -100,12 +110,26 @@ cmd copyto ${{
 	notify-send "📋 File(s) copied." "File(s) copies to $dest."
 }}
 
-cmd setbg "$1"
 cmd bulkrename $vidir
 
 # Bindings
-map <c-f> $lf -remote "send $id select '$(fzf)'"
-map J $lf -remote "send $id cd $(sed -e 's/\s*#.*//' -e '/^$/d' -e 's/^\S*\s*//' ${XDG_CONFIG_HOME:-$HOME/.config}/shell/bm-dirs | fzf)"
+map <c-f> ${{
+	res="$(fzf)" || exit 0
+	[ -n "$res" ] || exit 0
+	res="$(printf '%s' "$res" | tr -d '\n' | sed 's/\\/\\\\/g; s/"/\\"/g')"
+	lf -remote "send $id select \"$res\""
+}}
+map J ${{
+	bm="${XDG_CONFIG_HOME:-$HOME/.config}/shell/bm-dirs"
+	[ -f "$bm" ] || exit 0
+	res="$(sed -e 's/\s*#.*//' -e '/^$/d' -e 's/^\S*\s*//' "$bm" | fzf)" || exit 0
+	[ -n "$res" ] || exit 0
+	case "$res" in
+		"~"|"~/"*) res="$HOME${res#\~}" ;;
+	esac
+	res="$(printf '%s' "$res" | tr -d '\n' | sed 's/\\/\\\\/g; s/"/\\"/g')"
+	lf -remote "send $id cd \"$res\""
+}}
 map gh
 map g top
 map D delete
@@ -127,7 +151,6 @@ map I push A<c-a> # at the very beginning
 map i push A<a-b><a-b><a-f> # before extention
 map a push A<a-b> # after extention
 map B bulkrename
-map b $setbg $f
 
 map <c-e> down
 map <c-y> up

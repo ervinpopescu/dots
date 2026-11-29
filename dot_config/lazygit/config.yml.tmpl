@@ -1,5 +1,5 @@
 os:
-  copyToClipboardCmd: "sh -c 'printf \"\\033]52;c;$(printf {{ `{{text}}` }} | base64 -w 0)\\a\" > /dev/tty'"
+  copyToClipboardCmd: 'printf "\033]52;c;$(printf %s {{ `{{text}}` }} | base64 | tr -d "\n")\a" > /dev/tty'
 git:
   overrideGpg: true
 
@@ -30,7 +30,7 @@ customCommands:
       IFS= read -r remote
       IFS= read -r push_mode
       IFS= read -r selected;
-      mapfile -t branches < <((echo "$selected"; git for-each-ref --format="%(refname:short)" refs/heads/ | grep -vFx "$selected" || true) | fzf --multi --prompt="Push to $remote > " --header="TAB: toggle | Ctrl-A: all | ENTER: push | ESC: cancel");
+      branches=(); while IFS= read -r b; do [ -n "$b" ] && branches+=("$b"); done < <((echo "$selected"; git for-each-ref --format="%(refname:short)" refs/heads/ | grep -vFx "$selected" || true) | fzf --multi --bind="ctrl-a:select-all" --prompt="Push to $remote > " --header="TAB: toggle | Ctrl-A: all | ENTER: push | ESC: cancel");
       if [ ${#branches[@]} -eq 0 ] || [ -z "${branches[0]}" ]; then
         echo "No branch selected.";
         exit 0;
@@ -129,7 +129,7 @@ customCommands:
         "rebase -i --autostash") rebase_args=(rebase -i --autostash) ;;
         *) echo "Unsupported rebase mode." >&2; exit 2 ;;
       esac;
-      mapfile -t branches < <(
+      branches=(); while IFS= read -r b; do [ -n "$b" ] && branches+=("$b"); done < <(
         {
           if [ -n "$selected" ] && [ "$selected" != "$base" ]; then
             echo "$selected";
