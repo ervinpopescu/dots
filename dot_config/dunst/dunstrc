@@ -25,12 +25,12 @@
     width = (300, 1200)
 
     # # The maximum height of a single notification, excluding the frame.
-    height = 1000
+    height = (0, 1000)
 
     origin = top-right
 
     # # Offset from the origin
-    offset = 15x82
+    offset = (15, 82)
 
     # # Scale factor. It is auto-detected if value is 0.
     scale = 1
@@ -297,10 +297,6 @@
     foreground = "#DDB6F2"
     timeout = 3
     highlight = "#DDB6F2"
-    origin = top-left
-
-    # # Offset from the origin
-    offset = 17x86
 
     # Icon for notifications with low urgency, uncomment to enable
     #icon = /path/to/icon
