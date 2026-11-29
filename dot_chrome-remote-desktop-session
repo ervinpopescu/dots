@@ -1,0 +1,2 @@
+# exec /etc/X11/Xsession
+exec ~/.config/qtile/.venv/bin/qtile start -b x11 -c ~/.config/qtile/config.py >~/.local/share/qtile/qtile-stderr.log 2>&1
