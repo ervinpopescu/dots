@@ -1,11 +1,10 @@
 return {
   { "https://gitlab.com/somini/vim-octave.vim", ft = "octave" },
   { "alaviss/nim.nvim" },
-  { "ron-rs/ron.vim", filetype = "ron" },
+  { "ron-rs/ron.vim", ft = "ron" },
   {
     "lervag/vimtex",
-    ft = "latex",
-    lazy = true,
+    lazy = false,
     dependencies = { "L3MON4D3/LuaSnip", "sirver/ultisnips" },
     config = function()
       vim.g.tex_flavor = "xelatex"

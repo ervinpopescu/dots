@@ -22,7 +22,7 @@ set-option -g @resurrect-hook-post-restore-all 'tmux list-windows -a -F "#{windo
 set-hook -gu after-new-window[8921]
 set-hook -gu after-select-window[8921]
 set-hook -gu after-rename-window[8921]
-set-option default-terminal "tmux-256color"
+set-option -g default-terminal "tmux-256color"
 
 # Pane border & dynamic titles
 set-option -g pane-border-status top
@@ -99,11 +99,11 @@ bind-key B set-option -w -F pane-border-status "#{?#{==:#{pane-border-status},of
 bind-key b run-shell '\
   if [ "$(tmux show-option -gv pane-border-status 2>/dev/null)" = "top" ]; then \
     tmux set-option -g pane-border-status off; \
-    tmux list-windows -a -F "#{session_name}:#{window_index}" | while read -r win; do tmux set-window-option -t "$win" -u pane-border-status 2>/dev/null; done; \
+    tmux list-windows -a -F "##{session_name}:##{window_index}" | while read -r win; do tmux set-window-option -t "$win" -u pane-border-status 2>/dev/null; done; \
     tmux display-message "Pane titles disabled globally"; \
   else \
     tmux set-option -g pane-border-status top; \
-    tmux list-windows -a -F "#{session_name}:#{window_index}" | while read -r win; do tmux set-window-option -t "$win" -u pane-border-status 2>/dev/null; done; \
+    tmux list-windows -a -F "##{session_name}:##{window_index}" | while read -r win; do tmux set-window-option -t "$win" -u pane-border-status 2>/dev/null; done; \
     tmux display-message "Pane titles enabled globally"; \
   fi'
 
@@ -116,15 +116,9 @@ set-option -g @plugin 'tmux-plugins/tpm'
 set-option -g @plugin 'ervinpopescu/catppuccin-tmux'
 set-option -g @catppuccin_window_text "#W "
 set-option -g @catppuccin_window_current_text "#W "
-run ~/.config/tmux/plugins/catppuccin-tmux/catppuccin.tmux
-# tmux replaces the status line with command prompts; opaque Mocha surfaces
-# keep prompts and ordinary messages readable instead of showing status through.
-set-option -g message-command-style "fg=#cdd6f4,bg=#1e1e2e,align=left"
-set-option -g message-style "fg=#cdd6f4,bg=#313244,align=left"
 {{ if .has_battery -}}
 set-option -g @plugin 'tmux-plugins/tmux-battery'
 {{ end -}}
-set-option -g @plugin 'tmux-plugins/tmux-cpu'
 
 set-option -g @catppuccin_flavour 'mocha'
 
@@ -185,3 +179,8 @@ set-option -g @plugin 'tmux-plugins/tmux-open'
 set-option -g @plugin 'tmux-plugins/tmux-continuum'
 
 run '~/.config/tmux/plugins/tpm/tpm'
+
+# tmux replaces the status line with command prompts; opaque Mocha surfaces
+# keep prompts and ordinary messages readable instead of showing status through.
+set-option -g message-command-style "fg=#cdd6f4,bg=#1e1e2e,align=left"
+set-option -g message-style "fg=#cdd6f4,bg=#313244,align=left"

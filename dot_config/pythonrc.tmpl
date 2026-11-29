@@ -2,9 +2,7 @@ import atexit
 import os
 import readline
 import time
-{{ if .is_linux -}}
-from libqtile.command.client import InteractiveCommandClient
-{{ end }}
+
 # enable syntax completion
 readline.parse_and_bind("tab: complete")
 
@@ -12,11 +10,17 @@ readline.parse_and_bind("tab: complete")
 def clear():
   os.system('clear')
 
-{{ if .is_linux -}}
-c = InteractiveCommandClient()
-{{ end }}
-if 'PYTHONHISTFILE' in os.environ:
-  history = os.path.expanduser(os.environ['PYTHONHISTFILE'])
+{{ if or .is_lenovo .is_hp -}}
+try:
+  from libqtile.command.client import InteractiveCommandClient
+
+  c = InteractiveCommandClient()
+except Exception:
+  pass
+{{ end -}}
+history_env = os.environ.get("PYTHON_HISTORY") or os.environ.get("PYTHONHISTFILE")
+if history_env:
+  history = os.path.expanduser(history_env)
 elif 'XDG_DATA_HOME' in os.environ:
     history = os.path.join(os.path.expanduser(os.environ['XDG_DATA_HOME']),
                            'python', 'python_history')

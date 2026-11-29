@@ -40,15 +40,11 @@ return {
       formatters = {
         injected = { options = { ignore_errors = true } },
         jqfmt = {
-          command = os.getenv("XDG_DATA_HOME") .. "/go/bin/jqfmt",
+          command = (vim.env.XDG_DATA_HOME or (vim.env.HOME .. "/.local/share")) .. "/go/bin/jqfmt",
           args = { "-ob", "-ar", "-op", "pipe" },
           condition = function(_, ctx)
             return ctx.filename ~= vim.fn.expand("~/.jq")
           end,
-        },
-        matlab_formatter = {
-          command = "matfmt",
-          args = { "$FILENAME", "--indent-width", "2" },
         },
       },
     }
