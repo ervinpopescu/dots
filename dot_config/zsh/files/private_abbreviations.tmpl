@@ -2,13 +2,15 @@ abbr "gck"="git checkout"
 abbr "gcl"="git clone"
 abbr "gd"="git diff"
 abbr "gl1"="git log -1"
-abbr "gsf"="git fetch upstream; git checkout master; git merge upstream/master; git push -f"
+abbr "gsf"="git fetch upstream && git checkout master && git merge upstream/master && git push -f"
 abbr "gst"="git status"
 abbr "lg"="lazygit"
 {{ if .is_macbook -}}
 abbr "u"="brew update && brew upgrade"
-{{ else -}}
+{{ else if .is_arch -}}
 abbr "p"="sudo pacman"
 abbr "SS"="sudo systemctl"
-abbr "u"="env CARGO_TARGET_DIR=./target yay -Syyu --noconfirm --overwrite '*'"
+abbr "u"="env CARGO_TARGET_DIR=./target yay -Syyu --noconfirm"
+{{ else if .is_linux -}}
+abbr "SS"="sudo systemctl"
 {{ end -}}

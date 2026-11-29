@@ -1,28 +1,41 @@
-{{ if eq .machine "cloudtop" -}}
 alias sudo='sudo '
+{{ if .is_macbook -}}
+alias svn="svn --config-dir $XDG_CONFIG_HOME/subversion"
+alias tailscale="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+{{ end -}}
 
 # misc
+{{ if not .is_cloudtop -}}
+alias adb='HOME="$XDG_DATA_HOME"/android adb'
+alias copy="xclip -selection clipboard"
+alias code="code --extensions-dir \"$XDG_DATA_HOME/vscode\""
+alias jess="jq -C | less -r"
+alias mdless="PAGER='less -r' mdless"
+alias stg="sudo suspend-toggle"
+{{ else -}}
+alias csv2json="mlr --c2j cat | jq"
+alias fd="fdfind"
+alias md="mdless"
+alias qtile_to_json="python3 -c 'import sys, json, ast; print(json.dumps(ast.literal_eval(sys.stdin.read()), indent=2))'"
+alias tree="tree -AC --prune --du -h"
+{{ end -}}
 alias birthday="birthday -f ~/.local/share/birthdays -W 7"
 alias calc="noglob calculator"
-alias cat="batcat -p"
-alias clear="clear; tmux server-info &>/dev/null; [[ $? -eq 1 ]] && tmux clearhist"
-alias csv2json="mlr --c2j cat | jq"
-# alias cd=z
-alias cp="cp -v"
+alias cat="{{ if .is_cloudtop }}batcat -p{{ else }}bat -p{{ end }}"
+alias clear="clear_terminal"
+alias cp="{{ if .is_cloudtop }}cp -v{{ else }}cp -vi{{ end }}"
 alias df="df -h{{ if .is_linux }} -x tmpfs -x devtmpfs -x squashfs{{ end }}"
 alias diff="diff --color=auto --ignore-all-space --ignore-blank-lines --ignore-case --ignore-space-change --ignore-trailing-space --ignore-file-name-case --ignore-tab-expansion"
 alias dosbox='dosbox -conf "$XDG_CONFIG_HOME"/dosbox/dosbox.conf'
 alias egrep='egrep --color=auto'
-alias fd="fdfind"
 alias feh="feh -d --edit --scale-down --auto-zoom -e yudit/23 -M yudit/23"
 alias fgrep='fgrep --color=auto'
 alias ff='freshfetch; printf "\n\n\n\n\n\n\n\n\\n\n\n\n\n\n\n\n\n\n"'
 alias gdb="gdb -q"
-alias grep='grep --color=auto'
+alias grep='{{ if .is_cloudtop }}grep{{ else }}rg{{ end }} --color=auto'
 alias ip='ip --color=auto'
 alias less='less -f -r'
 alias lf='lfub'
-alias md="mdless"
 alias mycli="mycli --myclirc ~/.config/mycli/myclirc"
 alias mysql-workbench='mysql-workbench --configdir="$XDG_DATA_HOME/mysql/workbench"'
 alias ncdu="ncdu --color off --exclude-caches"
@@ -31,24 +44,26 @@ alias neo="neo-matrix -D"
 alias nf="neofetch"
 alias o="xdg-open"
 alias parallel="parallel-moreutils"
-alias rm="rm -rf"
+alias rm="rm -ri"
 alias sway="sway --unsupported-gpu"
 alias systeroid-tui="systeroid-tui --bg-color 1e1e2e"
-alias tree="tree -AC --prune --du -h"
 alias tty-clock="tty-clock -c -C 7 -f '%a, %d %b'"
-alias u='sudo pacman -Syu'
 alias v="vscodium"
 alias vim="nvim"
-alias qtile_to_json="python3 -c 'import sys, json, ast; print(json.dumps(ast.literal_eval(sys.stdin.read()), indent=2))'"
 alias wget='wget --hsts-file="$XDG_CACHE_HOME/wget-hsts"'
-{{ if eq .machine "cloudtop" -}}
-alias wt='cd $(command wt)'
-{{ end -}}
 alias xbindkeys='xbindkeys -f $XDG_CONFIG_HOME/xbindkeys/config'
 
+{{ if .is_arch -}}
+alias pacdiff="sudo DIFFPROG='nvim -d -u $HOME/.config/nvim/init.lua' pacdiff"
+alias pacgraph='pacgraph -b "#1e1e2e" -l "#81a1c1" -t "#c9cbff" -d "#f38ba8" -n --disable-palette'
+alias u='sudo pacman -Syu'
+{{ end -}}
+
 # git
-alias gp="git add .; git commit; git push"
-alias gsf='git fetch upstream; git checkout master; git merge upstream/master; git push -f'
+{{ if .is_cloudtop -}}
+alias gp="git add . && git commit && git push"
+alias gsf='git fetch upstream && git checkout master && git merge upstream/master && git push -f'
+{{ end -}}
 
 # power modes
 alias cpu-mode-bs="ideapad-perf -p bs"
@@ -61,10 +76,7 @@ alias bat-mode-off="ideapad-perf -b off"
 alias bat-mode-rc="ideapad-perf -b rc"
 
 # bookmarks
-alias b="cd $HOME/bin/"
-alias c="cd $HOME/.config"
-alias cq="cd $HOME/.config/qtile"
-{{ if eq .machine "cloudtop" -}}
+{{ if .is_cloudtop -}}
 alias d="cd $HOME/prjs/mine/dots"
 {{ else if .is_arch -}}
 alias d="cd $HOME/src/mine/system_and_config/dots"
@@ -72,87 +84,17 @@ alias d="cd $HOME/src/mine/system_and_config/dots"
 
 # ls
 alias ls='eza --color=always --icons -H'
+{{ if .is_cloudtop -}}
 alias ll="ls -ghl --accessed --modified --created --sort=modified --reverse"
-alias lla="ls -ghl --accessed --modified --created --sort=modified --reverse -a"
+alias lla="ll -a"
 alias l1='eza --color=always -1'
+{{ else -}}
+alias ll="ls -ghl --accessed --modified"
+alias lla='ll -a'
+{{ end -}}
 alias la="ls -a"
 
-# checking for tty or not
-if [[ "$(tty | sed -e 's:/dev/::;s/[0-9]//')" == "tty" ]]; then
+if [[ "$TTY" == /dev/tty[0-9]* ]]; then
   alias ls="eza -aH"
   echo -en "\e[?25h"
 fi
-{{ else -}}
-alias sudo='sudo '
-{{ if .is_macbook -}}
-alias svn="svn --config-dir $XDG_CONFIG_HOME/subversion"
-alias wt='cd $(command wt)'
-{{ end -}}
-
-# misc
-alias adb='HOME="$XDG_DATA_HOME"/android adb'
-alias birthday="birthday -f ~/.local/share/birthdays -W 7"
-alias calc="noglob calculator"
-alias cat="bat -p"
-alias clear="clear_terminal"
-alias copy="xclip -selection clipboard"
-alias code="code --extensions-dir \"$XDG_DATA_HOME/vscode\""
-alias cp="cp -vi"
-alias df="df -h{{ if .is_linux }} -x tmpfs -x devtmpfs -x squashfs{{ end }}"
-alias diff="diff --color=auto --ignore-all-space --ignore-blank-lines --ignore-case --ignore-space-change --ignore-trailing-space --ignore-file-name-case --ignore-tab-expansion"
-alias dosbox='dosbox -conf "$XDG_CONFIG_HOME"/dosbox/dosbox.conf'
-alias egrep='egrep --color=auto'
-alias feh="feh -d --edit --scale-down --auto-zoom -e yudit/23 -M yudit/23"
-alias fgrep='fgrep --color=auto'
-alias ff='freshfetch; printf "\n\n\n\n\n\n\n\n\\n\n\n\n\n\n\n\n\n\n"'
-alias gdb="gdb -q"
-alias grep='rg --color=auto'
-alias ip='ip --color=auto'
-alias jess="jq -C | less -r"
-alias less='less -f -r'
-alias lf='lfub'
-alias mdless="PAGER='less -r' mdless"
-alias mycli="mycli --myclirc ~/.config/mycli/myclirc"
-alias mysql-workbench='mysql-workbench --configdir="$XDG_DATA_HOME/mysql/workbench"'
-alias ncdu="ncdu --color off --exclude-caches"
-alias neo-ru="neo-matrix --color=red --charset=cyrillic -m 'IN SOVIET RUSSIA, COMPUTER PROGRAMS YOU'"
-alias neo="neo-matrix -D"
-alias nf="neofetch"
-alias o="xdg-open"
-alias pacdiff="sudo DIFFPROG='nvim -d -u /home/ervin/.config/nvim/init.lua' pacdiff"
-alias pacgraph='pacgraph -b "#1e1e2e" -l "#81a1c1" -t "#c9cbff" -d "#f38ba8" -n --disable-palette'
-alias parallel="parallel-moreutils"
-alias rm="rm -ri"
-alias stg="sudo suspend-toggle"
-alias sway="sway --unsupported-gpu"
-alias systeroid-tui="systeroid-tui --bg-color 1e1e2e"
-{{ if .is_macbook -}}
-alias tailscale="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-{{ end -}}
-alias tty-clock="tty-clock -c -C 7 -f '%a, %d %b'"
-alias u='sudo pacman -Syu'
-alias v="vscodium"
-alias vim="nvim"
-alias wget='wget --hsts-file="$XDG_CACHE_HOME/wget-hsts"'
-alias xbindkeys='xbindkeys -f $XDG_CONFIG_HOME/xbindkeys/config'
-
-# # git
-# alias gp="git add .; git commit; git push"
-# alias gsf='git fetch upstream; git checkout master; git merge upstream/master; git push -f'
-
-# power modes
-alias cpu-mode-bs="ideapad-perf -p bs"
-alias cpu-mode-ic="ideapad-perf -p ic"
-alias cpu-mode-ep="ideapad-perf -p ep"
-
-# battery modes
-alias bat-mode-bc="ideapad-perf -b bc"
-alias bat-mode-off="ideapad-perf -b off"
-alias bat-mode-rc="ideapad-perf -b rc"
-
-# ls
-alias ls='eza --color=always --icons -H'
-alias ll="ls -ghl --accessed --modified"
-alias la="ls -a"
-alias lla='ll -a'
-{{ end -}}

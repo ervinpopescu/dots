@@ -1,5 +1,5 @@
 # plugins
-{{ if eq .machine "cloudtop" -}}
+{{ if .is_cloudtop -}}
 export ZPLUG_HOME="$HOME/.local/share/zplug"
 {{ else if .is_macbook -}}
 export ZPLUG_HOME=/opt/homebrew/opt/zplug
@@ -30,10 +30,10 @@ zplug "zsh-users/zsh-completions"
 zplug "olets/zsh-abbr", at:main, defer:2
 
 # zsh-abbr is loaded by zplug after compinit, rather than sourced last.
-ABBR_TMPDIR=/tmp/zsh-abbr-user/
+ABBR_TMPDIR="${TMPDIR:-/tmp}/zsh-abbr-${UID}/"
 ABBR_USER_ABBREVIATIONS_FILE="$ZDOTDIR"/files/abbreviations
 
-if ! zplug check --verbose; then
+if ! zplug check; then
     printf "Install? [y/N]: "
     if read -q; then
         echo; zplug install
@@ -41,7 +41,7 @@ if ! zplug check --verbose; then
 fi
 zplug load
 
-{{ if eq .machine "cloudtop" -}}
+{{ if .is_cloudtop -}}
 export NVM_DIR="$HOME/.local/share/nvm"
 lazy_load_nvm() {
     unset -f nvm node npm npx
@@ -52,8 +52,17 @@ nvm() { lazy_load_nvm; nvm "$@"; }
 node() { lazy_load_nvm; node "$@"; }
 npm() { lazy_load_nvm; npm "$@"; }
 npx() { lazy_load_nvm; npx "$@"; }
-{{ else if not .is_macbook -}}
-source /usr/share/nvm/init-nvm.sh
+{{ else if .is_linux -}}
+if [ -s /usr/share/nvm/init-nvm.sh ]; then
+    lazy_load_nvm() {
+        unset -f nvm node npm npx
+        source /usr/share/nvm/init-nvm.sh
+    }
+    nvm() { lazy_load_nvm; nvm "$@"; }
+    node() { lazy_load_nvm; node "$@"; }
+    npm() { lazy_load_nvm; npm "$@"; }
+    npx() { lazy_load_nvm; npx "$@"; }
+fi
 {{ end -}}
 
 # modules
@@ -65,7 +74,7 @@ source "$ZDOTDIR/rc/prompt.zsh"
 source "$ZDOTDIR/rc/command_not_found_handler.zsh"
 {{ end -}}
 source "$ZDOTDIR/rc/misc.zsh"
-{{ if ne .machine "cloudtop" -}}
+{{ if not .is_cloudtop -}}
 source "$ZDOTDIR/rc/hooks.zsh"
 {{ end -}}
 
