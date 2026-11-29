@@ -94,14 +94,14 @@ If Step 2 or Step 4 reveals malformed tables, unclosed code fences, or unintende
 
 ## Supported Syntax & Styling Matrix
 
-| Markdown Element                                 | Google Doc Element              | Visual Style / Attributes                                        |
-| :----------------------------------------------- | :------------------------------ | :--------------------------------------------------------------- |
-| First `# Line`                                   | Document `TITLE`                | 26pt font, bold                                                  |
-| First `## Line`                                  | Document `SUBTITLE`             | 15pt font, gray subtitle                                         |
-| `To:` / `From:` / `Case ID:` / `*Italic*` header | Metadata Block                  | Compact spacing, 10pt gray/bold-key metadata                     |
-| `# Section` .. `#### Subtopic`                   | `HEADING_1` .. `HEADING_4`      | 20pt / 16pt / 14pt / 12pt section headers                        |
-| `- item` / `1. item` / `- [x] item`              | Bulleted / Numbered / Checklist | Nested list indentation and inline styles                        |
-| ` ```lang ... ``` `                              | Fenced Code Block               | `Consolas` monospace, shaded box, left accent border             |
-| `> quote`                                        | Blockquote                      | Indented italic paragraph with left border                       |
-| `---`                                            | Horizontal Rule                 | Bottom paragraph border                                          |
-| `\| Col 1 \| Col 2 \|`                           | Native `Table`                  | `#E8F0FE` header shading, bold dark-blue header text, 9.5pt font |
+| Markdown Element                                 | Google Doc Element              | Visual Style / Attributes                                         |
+| :----------------------------------------------- | :------------------------------ | :---------------------------------------------------------------- |
+| First `# Line`                                   | Document `TITLE`                | 26pt font, bold                                                   |
+| `## Line` (under `# Title`, or standalone)       | `HEADING_1` / `HEADING_2`       | 20pt / 16pt section header                                        |
+| `To:` / `From:` / `Case ID:` / `*Italic*` header | Metadata Block                  | Compact spacing, 10pt gray/bold-key metadata                      |
+| `### Subtopic` .. `##### Detail`                 | `HEADING_2` .. `HEADING_4`      | 16pt / 14pt / 12pt subsection headers (or `##`..`####` w/o title) |
+| `- item` / `1. item` / `- [x] item`              | Bulleted / Numbered / Checklist | Nested list indentation and inline styles                         |
+| ` ```lang ... ``` `                              | Fenced Code Block               | `Consolas` monospace, shaded box, left accent border              |
+| `> quote`                                        | Blockquote                      | Indented italic paragraph with left border                        |
+| `---`                                            | Horizontal Rule                 | Bottom paragraph border                                           |
+| `\| Col 1 \| Col 2 \|`                           | Native `Table`                  | `#E8F0FE` header shading, bold dark-blue header text, 9.5pt font  |
