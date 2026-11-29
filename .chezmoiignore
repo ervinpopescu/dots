@@ -47,6 +47,7 @@ bin/systemd-notify-failure.sh
 {{ end }}
 
 {{ if not .is_cloudtop }}
+.chrome-remote-desktop-session
 bin/send_cmd_tmux.py
 {{ end }}
 

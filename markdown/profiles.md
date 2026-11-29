@@ -8,7 +8,7 @@ stored in `.machine`; it is separate from the hostname in some cases.
 | Profile    | Hostname   | Platform   | Linux | Server | Wayland | Battery | Desktop behavior                         |
 | ---------- | ---------- | ---------- | ----- | ------ | ------- | ------- | ---------------------------------------- |
 | `lenovo`   | `lenovo`   | Arch Linux | yes   | no     | yes     | yes     | Qtile Wayland, standard DPI, 24px cursor |
-| `cloudtop` | `cloudtop` | Arch Linux | yes   | no     | no      | no      | Qtile X11, HiDPI, 48px cursor            |
+| `cloudtop` | `cloudtop` | Arch Linux | yes   | no     | no      | no      | Qtile X11 / Wayland, HiDPI, 48px cursor  |
 | `macbook`  | prompted   | macOS      | no    | no     | no      | yes     | Native macOS tools and Homebrew paths    |
 | `hp`       | `hp`       | Linux      | yes   | no     | no      | yes     | Qtile X11, 48px cursor                   |
 | `hetzner`  | `aslan`    | Arch Linux | yes   | yes    | no      | no      | Headless server configuration            |
@@ -56,7 +56,8 @@ do not infer server behavior from `is_linux`.
 
 ## Profile-specific exclusions
 
-- Wayland Qtile files are included only for `lenovo`.
+- A unified Qtile config under `.config/qtile/` handles both X11 and Wayland.
+- `.chrome-remote-desktop-session` is included only for `cloudtop`.
 - GUI-heavy desktop configuration is excluded for `macbook` and `hetzner`.
 - Cloudtop receives the HiDPI/X11 settings and Apigee-related Neovim LSP setup.
 - Aslan receives the `system/hetzner/` runtime configuration.
