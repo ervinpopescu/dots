@@ -1,9 +1,10 @@
 {{- $destPath := joinPath .chezmoi.homeDir ".pi/agent/settings.json" -}}
 {{- $currentVersion := "0.87.1" -}}
 {{- if stat $destPath -}}
-  {{- $current := include $destPath | fromJson -}}
-  {{- if hasKey $current "lastChangelogVersion" -}}
-    {{- $currentVersion = get $current "lastChangelogVersion" -}}
+  {{- $raw := include $destPath -}}
+  {{- $match := regexFind `"lastChangelogVersion"\s*:\s*"[^"\\]+"` $raw -}}
+  {{- if $match -}}
+    {{- $currentVersion = regexReplaceAll `^"lastChangelogVersion"\s*:\s*"([^"\\]+)"$` $match `$1` -}}
   {{- end -}}
 {{- end -}}
 {

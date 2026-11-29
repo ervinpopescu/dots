@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import quotaStartup, {
+  cacheFilePath,
   googleDailyCapUsd,
+  resetSpendCacheForTesting,
   scanGoogleSpentTodayUsd,
 } from "../dot_pi/private_agent/extensions/quota-startup.ts";
 
@@ -478,6 +480,175 @@ test("GOOGLE_DAILY_USD env override controls cap and 0 disables", async () => {
         undefined,
       );
     });
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("tool_call blocks google via chain, workflow string/file, and omitted defaultModel", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "quota-bypass-test-"));
+  const googleSettings = path.join(root, "google-settings.json");
+  fs.writeFileSync(
+    googleSettings,
+    JSON.stringify({
+      subagents: {
+        defaultModel: "google/gemini-3.8-flash:high",
+        defaultProvider: "google",
+        agentOverrides: {
+          codexWorker: { model: "openai-codex/gpt-5.6-luna:high" },
+        },
+      },
+    }),
+  );
+  const workflowFile = path.join(root, "flow.js");
+  fs.writeFileSync(
+    workflowFile,
+    'await runs.run({ agent: "worker", model: "google/gemini-3.8-flash:high" });\n',
+  );
+
+  const f = setupFixture({ spentFn: () => 50, settingsPath: googleSettings });
+  const toolCall = f.handlers.get("tool_call");
+  const codexCtx = makeCtx("openai-codex");
+
+  try {
+    const chainRes = toolCall(
+      {
+        type: "tool_call",
+        toolCallId: "c1",
+        toolName: "subagent",
+        input: {
+          chain: [
+            { model: "openai-codex/gpt-5.6-luna:high" },
+            { model: "google/gemini-3.8-flash:high" },
+          ],
+        },
+      },
+      codexCtx,
+    );
+    assert.equal(chainRes.block, true);
+
+    const wfInline = toolCall(
+      {
+        type: "tool_call",
+        toolCallId: "w1",
+        toolName: "subagent",
+        input: {
+          workflow: 'runs.run({ model: "google/gemini-3.8-flash" })',
+        },
+      },
+      codexCtx,
+    );
+    assert.equal(wfInline.block, true);
+
+    const wfFile = toolCall(
+      {
+        type: "tool_call",
+        toolCallId: "w2",
+        toolName: "subagent",
+        input: { workflow: workflowFile },
+      },
+      codexCtx,
+    );
+    assert.equal(wfFile.block, true);
+
+    const wfFenced = toolCall(
+      {
+        type: "tool_call",
+        toolCallId: "w3",
+        toolName: "subagent",
+        input: {
+          workflow: true,
+          task: '```js workflow\nruns.run({ model: "google/gemini-3.8-flash" })\n```',
+        },
+      },
+      codexCtx,
+    );
+    assert.equal(wfFenced.block, true);
+
+    const omittedModel = toolCall(
+      {
+        type: "tool_call",
+        toolCallId: "d1",
+        toolName: "subagent",
+        input: { agent: "worker", task: "do work" },
+      },
+      codexCtx,
+    );
+    assert.equal(omittedModel.block, true);
+
+    assert.equal(
+      toolCall(
+        {
+          type: "tool_call",
+          toolCallId: "ok1",
+          toolName: "subagent",
+          input: { agent: "codexWorker", task: "do work" },
+        },
+        codexCtx,
+      ),
+      undefined,
+    );
+    assert.equal(
+      toolCall(
+        {
+          type: "tool_call",
+          toolCallId: "ok2",
+          toolName: "subagent",
+          input: { model: "openai-codex/gpt-5.6-luna:high", task: "do work" },
+        },
+        codexCtx,
+      ),
+      undefined,
+    );
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("scanGoogleSpentTodayUsd incrementally reads appended bytes without losing totals", () => {
+  resetSpendCacheForTesting();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "quota-inc-test-"));
+  const sessionsDir = path.join(root, "sessions");
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  const now = new Date("2026-06-15T15:30:00.000Z");
+  const file = path.join(sessionsDir, "inc.jsonl");
+
+  try {
+    fs.writeFileSync(file, `${sessionLine({ total: 10 })}\n`);
+    fs.utimesSync(file, now, now);
+    assert.equal(scanGoogleSpentTodayUsd(sessionsDir, now), 10);
+
+    fs.appendFileSync(file, `${sessionLine({ total: 15.5 })}\n`);
+    const later = new Date(now.getTime() + 2000);
+    fs.utimesSync(file, later, later);
+    assert.equal(scanGoogleSpentTodayUsd(sessionsDir, now), 25.5);
+  } finally {
+    resetSpendCacheForTesting();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cacheFilePath falls back to HOME/.cache instead of /tmp when XDG_RUNTIME_DIR is unset", async () => {
+  const f = setupFixture();
+  writeFakeQuotaWatch(f.binDir, 'echo "12:00:00Z baseline model=home-cache"');
+
+  try {
+    await withEnv(
+      { XDG_RUNTIME_DIR: undefined, HOME: f.root, PATH: "/usr/bin:/bin" },
+      async () => {
+        const expected = path.join(f.root, ".cache", "quota-watch-cache.txt");
+        assert.equal(cacheFilePath(), expected);
+        assert.equal(
+          expected.startsWith(os.tmpdir() + path.sep + "quota-watch-cache"),
+          false,
+        );
+
+        await f.runBeforeStart();
+        assert.equal(fs.existsSync(expected), true);
+        assert.equal(fs.statSync(path.dirname(expected)).mode & 0o777, 0o700);
+      },
+    );
   } finally {
     fs.rmSync(f.root, { recursive: true, force: true });
   }

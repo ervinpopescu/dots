@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-interface RunInfo {
+export interface RunInfo {
 	id: string;
 	shortId: string;
 	asyncDir: string;
@@ -18,8 +18,82 @@ interface RunInfo {
 	state: string;
 	name: string;
 	startedAt?: string;
+	startedAtMs: number;
 	active: boolean;
 	cwd: string;
+}
+
+export function sortRuns(runs: RunInfo[]): RunInfo[] {
+	return [...runs].sort((a, b) => {
+		if (a.active && !b.active) return -1;
+		if (!a.active && b.active) return 1;
+		return b.startedAtMs - a.startedAtMs;
+	});
+}
+
+export function parseInspectArgs(rawArgs: string): {
+	splitMode: boolean;
+	targetId: string;
+} {
+	const tokens = rawArgs.trim().split(/\s+/).filter(Boolean);
+	let splitMode = false;
+	const targetTokens: string[] = [];
+	for (const token of tokens) {
+		if (token === "--split" || token === "-s") {
+			splitMode = true;
+		} else {
+			targetTokens.push(token);
+		}
+	}
+	return { splitMode, targetId: targetTokens.join(" ") };
+}
+
+export function buildInspectorArgv(
+	run: Pick<RunInfo, "asyncDir" | "id">,
+	runnerPath: string,
+	execPath = process.execPath,
+): string[] {
+	return [
+		execPath,
+		runnerPath,
+		"--async-dir",
+		run.asyncDir,
+		"--run-id",
+		run.id,
+		"--allow-steer",
+		"false",
+		"--allow-stop",
+		"false",
+	];
+}
+
+export function buildOutputLogArgv(outputFile: string): string[] {
+	return [
+		"sh",
+		"-c",
+		'while [ ! -f "$1" ]; do sleep 0.2; done; less +F "$1"; exec "${SHELL:-sh}"',
+		"_",
+		outputFile,
+	];
+}
+
+export function formatRunOption(run: RunInfo): string {
+	const badge = run.active ? "● [running]" : "○ [settled]";
+	const title = run.name ? ` - ${run.name.slice(0, 45)}` : "";
+	return `${badge} ${run.shortId}${title}`;
+}
+
+export function resolveSelectedRun(
+	runs: RunInfo[],
+	selected: string,
+	optionMap?: Map<string, RunInfo>,
+): RunInfo | undefined {
+	const mapped = optionMap?.get(selected);
+	if (mapped) return mapped;
+	const selectedShortId = selected.split(" ")[2]?.trim();
+	return selectedShortId
+		? runs.find((r) => r.shortId === selectedShortId)
+		: undefined;
 }
 
 function getAsyncDirRoot(): string {
@@ -63,11 +137,13 @@ function getAvailableRuns(): RunInfo[] {
 	for (const runId of entries) {
 		const runDir = path.join(root, runId);
 		try {
-			if (!fs.statSync(runDir).isDirectory()) continue;
+			const dirStat = fs.statSync(runDir);
+			if (!dirStat.isDirectory()) continue;
 			const statusPath = path.join(runDir, "status.json");
 			let state = "unknown";
 			let name = "";
 			let startedAt: string | undefined;
+			let startedAtMs = dirStat.mtimeMs;
 			let cwd = process.cwd();
 
 			if (fs.existsSync(statusPath)) {
@@ -75,6 +151,13 @@ function getAvailableRuns(): RunInfo[] {
 				state = status.state || "unknown";
 				cwd = status.cwd || cwd;
 				if (status.startedAt) {
+					const parsedMs =
+						typeof status.startedAt === "number"
+							? status.startedAt
+							: Date.parse(String(status.startedAt));
+					if (Number.isFinite(parsedMs)) {
+						startedAtMs = parsedMs;
+					}
 					startedAt = new Date(status.startedAt).toLocaleTimeString();
 				}
 				if (status.steps && status.steps[0]) {
@@ -95,6 +178,7 @@ function getAvailableRuns(): RunInfo[] {
 				state,
 				name,
 				startedAt,
+				startedAtMs,
 				active: activeIds.has(runId) || state === "running",
 				cwd,
 			});
@@ -103,14 +187,7 @@ function getAvailableRuns(): RunInfo[] {
 		}
 	}
 
-	// Sort active runs first, then newest
-	runs.sort((a, b) => {
-		if (a.active && !b.active) return -1;
-		if (!a.active && b.active) return 1;
-		return 0;
-	});
-
-	return runs;
+	return sortRuns(runs);
 }
 
 async function openInTmux(
@@ -146,8 +223,8 @@ async function openInTmux(
 		void _err;
 	}
 
-	const inspectorCmd = `"${process.execPath}" "${runnerPath}" --async-dir "${run.asyncDir}" --run-id "${run.id}" --allow-steer false --allow-stop false`;
-	const outputLogCmd = `sh -c 'while [ ! -f "${run.outputFile}" ]; do sleep 0.2; done; less +F "${run.outputFile}"; exec $SHELL'`;
+	const inspectorArgv = buildInspectorArgv(run, runnerPath);
+	const outputLogArgv = buildOutputLogArgv(run.outputFile);
 
 	if (options.split) {
 		// Split current window horizontally
@@ -159,7 +236,7 @@ async function openInTmux(
 			"#{pane_id}",
 			"-c",
 			run.cwd,
-			inspectorCmd,
+			...inspectorArgv,
 		]);
 		await execFileAsync("tmux", ["select-pane", "-t", paneId.trim()]);
 		return `Opened subagent ${run.shortId} in split pane ${paneId.trim()}`;
@@ -175,7 +252,7 @@ async function openInTmux(
 		windowName,
 		"-c",
 		run.cwd,
-		inspectorCmd,
+		...inspectorArgv,
 	]);
 	const windowId = winOut.trim();
 
@@ -188,7 +265,7 @@ async function openInTmux(
 			windowId,
 			"-c",
 			run.cwd,
-			outputLogCmd,
+			...outputLogArgv,
 		]);
 	} catch (_splitErr) {
 		void _splitErr;
@@ -206,9 +283,7 @@ export default function (pi: ExtensionAPI) {
 		rawArgs: string,
 		ctx: { ui: ExtensionContext["ui"] },
 	) => {
-		const args = rawArgs.trim();
-		const splitMode = args.includes("--split") || args.includes("-s");
-		const targetId = args.replace("--split", "").replace("-s", "").trim();
+		const { splitMode, targetId } = parseInspectArgs(rawArgs);
 
 		const runs = getAvailableRuns();
 		if (runs.length === 0) {
@@ -232,10 +307,11 @@ export default function (pi: ExtensionAPI) {
 			if (activeRuns.length === 1) {
 				chosenRun = activeRuns[0];
 			} else {
+				const optionMap = new Map<string, RunInfo>();
 				const options = runs.slice(0, 10).map((r) => {
-					const badge = r.active ? "● [running]" : "○ [settled]";
-					const title = r.name ? ` — ${r.name.slice(0, 45)}` : "";
-					return `${badge} ${r.shortId}${title}`;
+					const label = formatRunOption(r);
+					optionMap.set(label, r);
+					return label;
 				});
 
 				const selected = await ctx.ui.select(
@@ -244,8 +320,7 @@ export default function (pi: ExtensionAPI) {
 				);
 				if (!selected) return;
 
-				const selectedShortId = selected.split(" ")[1]?.trim();
-				chosenRun = runs.find((r) => r.shortId === selectedShortId);
+				chosenRun = resolveSelectedRun(runs, selected, optionMap);
 			}
 		}
 
