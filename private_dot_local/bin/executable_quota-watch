@@ -104,8 +104,9 @@ def has_google_key(auth_path=None, env=None):
 def scan_google_usage(sessions_dir=None, now=None):
     now_dt = now or datetime.now(timezone.utc)
     day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    cache_cutoff = now_dt - timedelta(hours=24)
     cutoff_429 = now_dt.timestamp() - RECENT_429_SECS
-    mtime_floor = min(day_start.timestamp(), cutoff_429)
+    mtime_floor = min(day_start.timestamp(), cache_cutoff.timestamp(), cutoff_429)
     root = (
         pathlib.Path(sessions_dir) if sessions_dir else pathlib.Path.home() / ".pi/agent/sessions"
     )
@@ -143,15 +144,15 @@ def scan_google_usage(sessions_dir=None, now=None):
                     usage = msg.get("usage") or {}
                     if ts >= day_start:
                         reqs += 1
-                        if msg.get("stopReason") != "error":
-                            cache_read += _number(usage.get("cacheRead"))
-                            prompt_tokens += sum(
-                                _number(usage.get(k))
-                                for k in ("input", "cacheRead", "cacheWrite")
-                            )
                         cost = (usage.get("cost") or {}).get("total")
                         if isinstance(cost, (int, float)):
                             spent += float(cost)
+                    if ts >= cache_cutoff and msg.get("stopReason") != "error":
+                        cache_read += _number(usage.get("cacheRead"))
+                        prompt_tokens += sum(
+                            _number(usage.get(k))
+                            for k in ("input", "cacheRead", "cacheWrite")
+                        )
                     if ts.timestamp() >= cutoff_429:
                         err = str(msg.get("errorMessage") or "")
                         if "429" in err or "RESOURCE_EXHAUSTED" in err.upper():

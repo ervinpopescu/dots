@@ -289,6 +289,23 @@ class QuotaWatchTests(unittest.TestCase):
             self.assertEqual(duplicates, 1)
             status = qw.google_status(env={}, sessions_dir=td, now=now)
             self.assertAlmostEqual(status["cache_pct"], 100 * 180 / 220)
+
+            # Rolling cache window includes prior-day usage within 24h, but not
+            # usage older than 24h. Daily request/spend counters remain separate.
+            within = now - timedelta(hours=23)
+            outside = now - timedelta(hours=24, seconds=1)
+            rolling_rows = []
+            for ts, read, inp in ((within, 40, 10), (outside, 900, 100)):
+                rolling_rows.append(json.dumps({
+                    "type": "message", "timestamp": ts.isoformat(),
+                    "message": {
+                        "role": "assistant", "provider": "google",
+                        "usage": {"cacheRead": read, "input": inp},
+                    },
+                }))
+            file.write_text("\n".join(rolling_rows) + "\n")
+            rolling_status = qw.google_status(env={}, sessions_dir=td, now=now)
+            self.assertAlmostEqual(rolling_status["cache_pct"], 100 * 40 / 50)
             file.write_text("")
             self.assertIsNone(
                 qw.google_status(env={}, sessions_dir=td, now=now)["cache_pct"]
