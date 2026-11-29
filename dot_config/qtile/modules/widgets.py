@@ -5,11 +5,6 @@ from pathlib import Path
 
 import distro
 import psutil  # type: ignore
-from libqtile.lazy import lazy
-from libqtile.widget.base import _Widget
-from qtile_extras import widget
-from qtile_extras.widget import GithubNotifications
-
 from extras.widgets import (
     Battery,
     BatteryIcon,
@@ -23,6 +18,11 @@ from extras.widgets import (
     Weather,
     WidgetBox,
 )
+from libqtile.lazy import lazy
+from libqtile.widget.base import _Widget
+from qtile_extras import widget
+from qtile_extras.widget import GithubNotifications
+
 from modules.decorations import decorations
 from modules.functions import location, set_layout_all
 from modules.popups import weather_popup
@@ -229,7 +229,7 @@ def weather():
             "Button3": lazy.widget[WEATHER].force_update(),
         },
         padding=10,
-        update_interval=30,
+        update_interval=600,
     )
 
 
@@ -240,7 +240,7 @@ def cpu_temp():
         fmt="🌡️{}",
         mouse_callbacks={"Button1": lazy.group["scratchpad"].dropdown_toggle("htop")},
         padding=10,
-        update_interval=30,
+        update_interval=600,
     )
 
 
@@ -314,11 +314,10 @@ def _decorate_box_children(wb):
 
 
 def make_widget_box_1():
-    sm = small_spacer(length=MARGIN_SIZE)
     children: list[_Widget] = []
     if shutil.which("checkupdates"):
-        children.extend([sm, check_updates()])
-    children.extend([sm, uptime()])
+        children.extend([small_spacer(length=MARGIN_SIZE), check_updates()])
+    children.extend([small_spacer(length=MARGIN_SIZE), uptime()])
     return _decorate_box_children(
         WidgetBox(
             name="first_widgetbox",
@@ -334,13 +333,12 @@ def make_widget_box_1():
 
 
 def make_widget_box_2():
-    sm = small_spacer(length=MARGIN_SIZE)
     children: list[_Widget] = []
     if settings.openweather_api_key:
-        children.extend([weather(), sm])
+        children.extend([weather(), small_spacer(length=MARGIN_SIZE)])
     if psutil.sensors_temperatures():
-        children.extend([cpu_temp(), sm])
-    children.extend([kbd_layout(), kbd_layout_icon(), sm])
+        children.extend([cpu_temp(), small_spacer(length=MARGIN_SIZE)])
+    children.extend([kbd_layout(), kbd_layout_icon(), small_spacer(length=MARGIN_SIZE)])
     return _decorate_box_children(
         WidgetBox(
             name="second_widgetbox",

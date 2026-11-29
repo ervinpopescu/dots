@@ -59,14 +59,16 @@ def generate_screens(outputs: list[Any]) -> list[Screen]:
                     _, w_extra, _ = build_widget_lists()
                     result.append(_secondary_screen(w_extra))
     else:
-        secondary_widgets = [w2, w3]
         for i, _o in enumerate(sorted(outputs, key=lambda o: o.rect.x)):
             if i == 0:
                 result.append(_primary_screen(w1))
+            elif i == 1:
+                result.append(_secondary_screen(w2))
+            elif i == 2:
+                result.append(_secondary_screen(w3))
             else:
-                result.append(
-                    _secondary_screen(secondary_widgets[min(i - 1, len(secondary_widgets) - 1)])
-                )
+                _, w_extra, _ = build_widget_lists()
+                result.append(_secondary_screen(w_extra))
 
     return result if result else [_primary_screen(w1)]
 

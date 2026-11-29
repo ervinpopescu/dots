@@ -160,7 +160,7 @@
   "icon_font": "Font Awesome 6 Free Solid",
   "icon_fontsize": {{ if or .is_cloudtop .is_lenovo }}20{{ else }}30{{ end }},
   "margin_size": {{ if or .is_cloudtop .is_lenovo }}10{{ else }}20{{ end }},
-  "openweather_api_key": "{{ .openweather_api_key }}",
+  "openweather_api_key": {{ .openweather_api_key | toJson }},
   "text_font": "CaskaydiaCove Nerd Font Mono Bold",
   "theme": "catppuccin",
   "widget_defaults": {

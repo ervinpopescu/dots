@@ -66,7 +66,8 @@ def close_app_with_warning_window(window):
         window.kill()
         layout.hide()
 
-    layout._configure(qtile)
+    if not layout.configured:
+        layout._configure(qtile)
     layout.update_controls(question=f"You sure you want to kill window\n{window.name}?")
     layout.controls[1].mouse_callbacks = {"Button1": double_kill}
     layout.controls[2].mouse_callbacks = {"Button1": layout.hide}

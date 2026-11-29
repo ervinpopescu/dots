@@ -2,9 +2,12 @@ import json
 import os
 from typing import TYPE_CHECKING, cast
 
-import libqtile.core.manager
 from libqtile import hook, qtile
 from libqtile.backend.base import Window  # type: ignore
+from libqtile.log_utils import logger
+
+if TYPE_CHECKING:
+    from libqtile.core.manager import Core
 
 from modules.matches import matches
 from modules.settings import config_path, settings
@@ -16,12 +19,12 @@ with open(os.path.join(config_path, "json", "window_rules.json"), "r") as _f:
 def get_screen_width_safe() -> int:
     if not TYPE_CHECKING and hasattr(qtile, "core") and getattr(qtile.core, "running", False):
         try:
-            core = cast(libqtile.core.manager.Core, qtile.core)
+            core = cast("Core", qtile.core)
             screen_info = core.get_output_info()
             if screen_info:
                 return max(getattr(o, "rect", o).width for o in screen_info)
-        except Exception:
-            pass
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            logger.debug("Failed to query output width: %s", exc)
     return 1920
 
 

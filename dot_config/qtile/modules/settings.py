@@ -33,6 +33,13 @@ except AttributeError:
 with open(os.path.join(config_path, "json", "settings.json")) as f:
     settings = Settings(**json.load(f))
 
+_config_file = os.path.join(config_path, "json", "config.json")
+if os.path.isfile(_config_file):
+    with open(_config_file) as f:
+        _active_theme = json.load(f).get("theme")
+    if isinstance(_active_theme, str) and _active_theme:
+        settings.theme = _active_theme
+
 colors = load_theme(config_path, settings.theme)
 bar_bg = "2e344000"
 decor_bg = colors["bg0"]
@@ -58,22 +65,22 @@ def rounded_corners(color_hex: str):
 
 
 if IS_WAYLAND:
-    layout_defaults = dict(
-        margin=settings.margin_size,
-        border_width=ConditionalBorderWidth(
+    layout_defaults = {
+        "margin": settings.margin_size,
+        "border_width": ConditionalBorderWidth(
             matches=[(Match(title="qalttab"), 0)],
             default=4,
         ),
-        border_normal=CustomBorder(func=rounded_corners(colors["bg0"])),
-        border_focus=CustomBorder(func=rounded_corners(colors["purple"])),
-    )
+        "border_normal": CustomBorder(func=rounded_corners(colors["bg0"])),
+        "border_focus": CustomBorder(func=rounded_corners(colors["purple"])),
+    }
 else:
-    layout_defaults = dict(
-        margin=settings.margin_size,
-        border_width=4,
-        border_normal=colors["bg0"],
-        border_focus=colors["purple"],
-    )
+    layout_defaults = {
+        "margin": settings.margin_size,
+        "border_width": 4,
+        "border_normal": colors["bg0"],
+        "border_focus": colors["purple"],
+    }
 
 widget_defaults = settings.widget_defaults.model_dump()
 extension_defaults = widget_defaults.copy()

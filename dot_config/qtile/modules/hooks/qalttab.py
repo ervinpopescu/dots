@@ -1,4 +1,3 @@
-# import asyncio
 import json
 import os
 
@@ -19,7 +18,7 @@ message: dict[str, object] = {}
 reloaded = False
 
 CACHE_DIR = get_cache_dir()
-SOCKET_PATH = os.path.join(CACHE_DIR, "qalttab.wayland-0")
+SOCKET_PATH = os.path.join(CACHE_DIR, f"qalttab.{os.environ.get('WAYLAND_DISPLAY', 'wayland-0')}")
 SAVED_HISTORY_PATH = os.path.join(CACHE_DIR, "focus_history.json")
 
 
@@ -36,30 +35,44 @@ def _is_excluded(window):
         ):
             return True
     wm_class = window.get_wm_class()
-    if wm_class and wm_class[0] in excluded_wm_classes:
-        return True
-    return False
+    return bool(wm_class and wm_class[0] in excluded_wm_classes)
+
+
+def _serialize_windows(windows: list[Window]) -> list[dict[str, object]]:
+    serialized: list[dict[str, object]] = []
+    for win in windows:
+        if win.group is None:
+            continue
+        wm_class = win.get_wm_class()
+        if isinstance(wm_class, (list, tuple)):
+            win_class = wm_class[0] if wm_class else "not set"
+        else:
+            win_class = wm_class or "not set"
+        serialized.append(
+            {
+                "class": win_class,
+                "id": str(win.wid),
+                "name": win.name,
+                "group_name": win.group.name,
+                "group_label": win.group.label,
+            }
+        )
+    return serialized
 
 
 def save_focus_history(qtile):
-    global message
-    with open(
-        SAVED_HISTORY_PATH,
-        "w",
-    ) as f:
-        json.dump(
-            message,
-            f,
-        )
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    with open(SAVED_HISTORY_PATH, "w") as f:
+        json.dump(message, f)
 
 
 def load_focus_history(qtile):
     global message, reloaded
-    with open(
-        SAVED_HISTORY_PATH,
-        "r",
-    ) as f:
-        message = json.load(f)
+    try:
+        with open(SAVED_HISTORY_PATH, "r") as f:
+            message = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return
     if os.path.exists(SOCKET_PATH):
         client = Client(socket_path=SOCKET_PATH, is_json=True)
         create_task(
@@ -72,14 +85,14 @@ def load_focus_history(qtile):
 
 @hook.subscribe.user("alt_release")  # type: ignore
 def alt_release():
-    global focus_index
     logger.debug("user_alt_release | focus_index=%s", focus_index)
 
     if focus_history and 0 <= focus_index < len(focus_history):
         next_window = focus_history[focus_index]
-        qtile.current_screen.set_group(next_window.group)
-        next_window.group.focus(next_window, warp=True)  # type: ignore
-        next_window.bring_to_front()
+        if next_window.group is not None:
+            qtile.current_screen.set_group(next_window.group)
+            next_window.group.focus(next_window, warp=True)  # type: ignore
+            next_window.bring_to_front()
 
     reset_focus_index()
 
@@ -88,7 +101,7 @@ def alt_release():
 def record_focus(window):
     if not IS_WAYLAND:
         return
-    global focus_history, message, reloaded
+    global message, reloaded
 
     logger.debug(
         "record_focus: %s (group=%s) | history=%s",
@@ -105,20 +118,7 @@ def record_focus(window):
     if not reloaded:
         message = {
             "message_type": "client_focus",
-            "windows": [
-                {
-                    "class": (
-                        win.get_wm_class()[0]  # type: ignore
-                        if win.get_wm_class() is not None
-                        else "not set"
-                    ),
-                    "id": str(win.wid),
-                    "name": win.name,
-                    "group_name": win.group.name,  # type: ignore
-                    "group_label": win.group.label,  # type: ignore
-                }
-                for win in focus_history
-            ],
+            "windows": _serialize_windows(focus_history),
         }
 
         # write focus_history to qalttab socket
@@ -130,7 +130,7 @@ def record_focus(window):
                 check_response
             )  # type: ignore
 
-        reloaded = False
+    reloaded = False
 
 
 def check_response(response):
@@ -138,12 +138,12 @@ def check_response(response):
         result = response.result()
         if result:
             logger.debug(result)
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError) as e:
         logger.error("qalttab IPC error: %s", e)
 
 
 def cycle_windows(qtile):
-    global focus_index, last_focused_index, message, focus_history, reloaded
+    global focus_index, last_focused_index, message, reloaded
 
     logger.debug(
         "cycle_windows called | focus_index=%s last_focused=%s history=%s",
@@ -183,20 +183,7 @@ def cycle_windows(qtile):
         message = {
             "message_type": "cycle_windows",
             "focus_index": focus_index,
-            "windows": [
-                {
-                    "class": (
-                        win.get_wm_class()[0]  # type: ignore
-                        if win.get_wm_class() is not None
-                        else "not set"
-                    ),
-                    "id": str(win.wid),
-                    "name": win.name,
-                    "group_name": win.group.name,  # type: ignore
-                    "group_label": win.group.label,  # type: ignore
-                }
-                for win in focus_history
-            ],
+            "windows": _serialize_windows(focus_history),
         }
 
         if os.path.exists(SOCKET_PATH) and not _is_excluded(next_window):
@@ -215,7 +202,8 @@ def cycle_windows(qtile):
             )
 
         last_focused_index = focus_index
-        reloaded = False
+
+    reloaded = False
 
 
 def reset_focus_index():
@@ -228,9 +216,8 @@ def reset_focus_index():
 def remove_from_focus_history(group, window):
     if not IS_WAYLAND:
         return
-    global focus_history
 
-    if not _is_excluded(window) and window in focus_history:
+    if window in focus_history:
         focus_history.remove(window)
 
 
@@ -243,17 +230,13 @@ def remove_from_history(window):
     if window in focus_history:
         focus_history.remove(window)
 
-    if hasattr(window, "floating"):
-        if window.floating:
-            return  # Easiest workaround to handle internal pop-ups conflicts.
+    if getattr(window, "floating", False):
+        return  # Easiest workaround to handle internal pop-ups conflicts.
 
-    if len(focus_history) >= 2:
-        focus_index = 1
-        next_window = focus_history[focus_index]
-        next_window.group.focus(next_window, warp=False)  # type: ignore
-    elif focus_history:
+    if focus_history:
         focus_index = 0
-        next_window = focus_history[focus_index]
-        next_window.group.focus(next_window, warp=False)  # type: ignore
+        next_window = focus_history[0]
+        if next_window.group is not None:
+            next_window.group.focus(next_window, warp=False)  # type: ignore
     else:
         focus_index = -1

@@ -9,6 +9,7 @@ from libqtile.core.manager import Qtile
 from libqtile.layout.floating import Floating
 from libqtile.lazy import lazy
 from libqtile.log_utils import logger
+from libqtile.utils import send_notification
 
 from modules.settings import settings
 from modules.widget_names import GROUPBOX
@@ -61,25 +62,41 @@ def groupbox_disable_drag(qtile: Qtile):
 def set_layout_all(qtile: Qtile):
     """Toggle layout for all groups between max and default."""
     groups = list(qtile.groups)
-    groups.pop()
-
-    if all(g.eval("self.layout.name")[1] == "max" for g in groups):
-        for group, layout in zip(groups, group_layouts):
-            group.setlayout(layout)
+    configured_names = {g.name for g in settings.groups if hasattr(g, "name")}
+    if configured_names:
+        groups = [g for g in groups if g.name in configured_names]
+        default_layouts = {g.name: g.layout for g in settings.groups}
+        if all(g.eval("self.layout.name")[1] == "max" for g in groups):
+            for group in groups:
+                group.setlayout(default_layouts[group.name])
+        else:
+            for g in groups:
+                g.setlayout("max")
     else:
-        for g in groups:
-            g.setlayout("max")
+        groups = [g for g in groups if getattr(g, "name", "") not in ("", "scratchpad")]
+        if all(g.eval("self.layout.name")[1] == "max" for g in groups):
+            for group, layout in zip(groups, group_layouts):
+                group.setlayout(layout)
+        else:
+            for g in groups:
+                g.setlayout("max")
 
 
 @lazy.function
 def set_layout_current(qtile: Qtile):
     """Toggle layout for current group between max and default."""
-    groups = list(qtile.groups_map.keys())
-    groups.pop()
     current_layout = qtile.current_screen.group.eval("self.layout.name")[1]
     current_group = qtile.current_screen.group.info()["name"]
-    current_group_index = groups.index(current_group)  # type: ignore
-    target = group_layouts[current_group_index] if current_layout == "max" else "max"
+    if all(hasattr(g, "name") for g in settings.groups):
+        default_layouts = {g.name: g.layout for g in settings.groups}
+        if current_group not in default_layouts:
+            return
+        target = default_layouts[current_group] if current_layout == "max" else "max"
+    else:
+        groups = [n for n in qtile.groups_map if n not in ("", "scratchpad")]
+        if current_group not in groups:
+            return
+        target = group_layouts[groups.index(current_group)] if current_layout == "max" else "max"
     qtile.current_screen.group.setlayout(target)  # type: ignore
 
 
@@ -152,11 +169,18 @@ def decrease_gaps(qtile: Qtile):
 
 @lazy.function
 def suspend_toggle(_):
-    p = subprocess.run(
-        ["sudo", "suspend-toggle"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT
-    )
-    message = p.stdout.decode().strip()
-    subprocess.Popen(["notify-send", "Suspend toggle", message])
+    try:
+        p = subprocess.run(
+            ["sudo", "-n", "suspend-toggle"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=5,
+            check=False,
+        )
+        message = p.stdout.decode(errors="replace").strip() or f"Exited with {p.returncode}"
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        message = str(exc)
+    send_notification("Suspend toggle", message)
 
 
 @lazy.function
@@ -178,7 +202,7 @@ def location() -> str:
     try:
         with open(os.path.expanduser("~/.local/share/location.json"), "r") as f:
             return json.load(f)["location"]
-    except Exception:
+    except (OSError, json.JSONDecodeError, KeyError, TypeError):
         return "Bucharest,RO"
 
 
