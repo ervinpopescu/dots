@@ -27,6 +27,10 @@ fi
 
 xsetroot -solid "#1e1e2e"
 xsetroot -cursor_name left_ptr
-exec qtile start
+if [ -x "$HOME/.config/qtile/.venv/bin/qtile" ]; then
+	exec "$HOME/.config/qtile/.venv/bin/qtile" start -b x11 -c "$HOME/.config/qtile/config.py"
+else
+	exec qtile start
+fi
 # exec i3
 # exec qtile start -c /usr/lib/python3.11/site-packages/libqtile/resources/default_config.py

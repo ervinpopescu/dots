@@ -2,7 +2,7 @@
 
 ## Window Manager — Qtile
 
-Two configs: `qtile/` (X11) and `qtile-wl/` (Wayland). Both share the same architecture:
+A single unified, backend-aware config under `qtile/` handles both X11 and Wayland:
 
 - **Modular Python config** — keys, groups, layouts, screens, hooks each in their own module
 - **JSON-driven settings** — bar height, fonts, groups, keymaps, commands in `json/settings.json`; runtime flags in `json/config.json`

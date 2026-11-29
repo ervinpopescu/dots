@@ -5,11 +5,10 @@ requires = ["setuptools>=61"]
 [project]
 name = "qtile-config"
 version = "0.1.0"
-description = "My Qtile configuration"
-requires-python = ">=3.12"
+description = "Unified Qtile configuration (X11 and Wayland)"
+requires-python = ">=3.13"
 classifiers = [
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
 ]
@@ -24,7 +23,6 @@ dependencies = [
   "pycritty>=0.4",
   "pydantic>=2",
   "pyinotify>=0.9.6",
-  "pyjson5>=0.9.6",
   "pyxdg>=0.28",
   "qtile>=0.33",
   "qtile-extras>=0.33",
@@ -40,11 +38,8 @@ dev = ["mypy", "ruff", "types-psutil"]
 packages.find.where = ["."]
 packages.find.include = ["modules*", "extras*"]
 
-[tool.uv]
-# qtile = { path = "$HOME/prjs/apps/qtile" }
-# qtile = { git = "https://github.com/qtile/qtile", branch = "master" }
 [tool.uv.sources]
-qtile = { git = "https://github.com/sohanglal/qtile", branch = "fix/reload-config-skip-main" }
+qtile = { git = "https://github.com/qtile/qtile", branch = "master" }
 
 [tool.black]
 line-length = 98

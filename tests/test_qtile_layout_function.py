@@ -59,7 +59,7 @@ sys.modules.update(
     }
 )
 
-path = Path(__file__).parents[1] / "dot_config/qtile-wl/modules/functions.py"
+path = Path(__file__).parents[1] / "dot_config/qtile/modules/functions.py"
 spec = importlib.util.spec_from_file_location("qtile_functions", path)
 assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)

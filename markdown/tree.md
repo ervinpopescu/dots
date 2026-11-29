@@ -24,16 +24,11 @@ dots/                              # chezmoi source directory
 │   │       └── lspconfig.lua.tmpl # LSP config (lemminx/Apigee only on cloudtop)
 │   ├── nwg-launchers/             # nwgbar (powermenu), nwgdmenu, nwggrid
 │   ├── picom.conf.tmpl            # Compositor (xrender backend on cloudtop)
-│   ├── qtile/                     # Qtile X11 window manager
+│   ├── qtile/                     # Unified Qtile window manager (X11 & Wayland)
 │   │   ├── modules/               # Python modules (keys, groups, layouts, screens, hooks…)
 │   │   ├── extras/widgets/        # Custom widget implementations
 │   │   ├── json/                  # JSON-driven settings (settings, config, rules, matches)
 │   │   └── themes/                # catppuccin.json, nord.json
-│   ├── qtile-wl/                  # Qtile Wayland window manager
-│   │   ├── modules/               # Same structure as qtile/
-│   │   ├── extras/widgets/
-│   │   ├── json/
-│   │   └── themes/
 │   ├── rofi/                      # App launcher themes
 │   ├── spicetify/                 # Spotify client extensions
 │   ├── tmux/                      # Terminal multiplexer
