@@ -2,9 +2,11 @@
 """Recommend the worker model from quota-axi and exit when that recommendation changes.
 
 quota-watch --once   print the current recommendation and exit
+quota-watch --cache  print all-time Google prompt-cache statistics and exit
 quota-watch          poll every 15 min; print one line and exit on a change
                      (or when Claude, the planner, is at or below 5%)
 """
+
 import json
 import os
 import pathlib
@@ -102,16 +104,18 @@ def has_google_key(auth_path=None, env=None):
 def scan_google_usage(sessions_dir=None, now=None):
     now_dt = now or datetime.now(timezone.utc)
     day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    cache_cutoff = now_dt - timedelta(hours=24)
     cutoff_429 = now_dt.timestamp() - RECENT_429_SECS
-    mtime_floor = min(day_start.timestamp(), cutoff_429)
+    mtime_floor = min(day_start.timestamp(), cache_cutoff.timestamp(), cutoff_429)
     root = (
         pathlib.Path(sessions_dir) if sessions_dir else pathlib.Path.home() / ".pi/agent/sessions"
     )
     reqs = 0
     spent = 0.0
     recent_429 = False
+    cache_read = prompt_tokens = 0
     if not root.is_dir():
-        return {"reqs": 0, "spent": 0.0, "recent_429": False}
+        return {"reqs": 0, "spent": 0.0, "recent_429": False, "cache_read": 0, "prompt_tokens": 0}
 
     for path in root.rglob("*.jsonl"):
         try:
@@ -137,18 +141,107 @@ def scan_google_usage(sessions_dir=None, now=None):
                         ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
                     except ValueError:
                         continue
+                    usage = msg.get("usage") or {}
                     if ts >= day_start:
                         reqs += 1
-                        cost = ((msg.get("usage") or {}).get("cost") or {}).get("total")
+                        cost = (usage.get("cost") or {}).get("total")
                         if isinstance(cost, (int, float)):
                             spent += float(cost)
+                    if ts >= cache_cutoff and msg.get("stopReason") != "error":
+                        cache_read += _number(usage.get("cacheRead"))
+                        prompt_tokens += sum(
+                            _number(usage.get(k))
+                            for k in ("input", "cacheRead", "cacheWrite")
+                        )
                     if ts.timestamp() >= cutoff_429:
                         err = str(msg.get("errorMessage") or "")
                         if "429" in err or "RESOURCE_EXHAUSTED" in err.upper():
                             recent_429 = True
         except OSError:
             continue
-    return {"reqs": reqs, "spent": spent, "recent_429": recent_429}
+    return {
+        "reqs": reqs,
+        "spent": spent,
+        "recent_429": recent_429,
+        "cache_read": cache_read,
+        "prompt_tokens": prompt_tokens,
+    }
+
+
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+
+def scan_google_cache(sessions_dir=None):
+    root = (
+        pathlib.Path(sessions_dir) if sessions_dir else pathlib.Path.home() / ".pi/agent/sessions"
+    )
+    models = {}
+    seen = set()
+    errors = duplicates = 0
+    for path in root.rglob("*.jsonl") if root.is_dir() else ():
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    msg = obj.get("message") or {}
+                    if (
+                        obj.get("type") != "message"
+                        or msg.get("role") != "assistant"
+                        or msg.get("provider") != "google"
+                    ):
+                        continue
+                    usage = msg.get("usage") or {}
+                    values = [
+                        _number(usage.get(k))
+                        for k in ("input", "output", "cacheRead", "cacheWrite")
+                    ]
+                    key = (
+                        msg.get("timestamp", obj.get("timestamp")),
+                        msg.get("model"),
+                        values[0],
+                        _number(usage.get("output")),
+                        values[2],
+                        values[3],
+                        msg.get("responseId"),
+                    )
+                    if key in seen:
+                        duplicates += 1
+                        continue
+                    seen.add(key)
+                    if msg.get("stopReason") == "error":
+                        errors += 1
+                        continue
+                    model = msg.get("model") or "unknown"
+                    stats = models.setdefault(model, [0, 0, 0, 0, 0])
+                    stats[0] += 1
+                    stats[1] += values[2]
+                    stats[2] += sum((values[0], values[2], values[3]))
+                    stats[3] += int(values[2] > 0)
+                    stats[4] += values[0]
+        except OSError:
+            continue
+    all_stats = [sum(s[i] for s in models.values()) for i in range(5)]
+    return models, all_stats, errors, duplicates
+
+
+def print_google_cache(report):
+    models, overall, errors, duplicates = report
+    rows = [(name, stats) for name, stats in models.items()] + [("ALL", overall)]
+    rows.sort(key=lambda row: row[1][0], reverse=True)
+    print(
+        f"{'model':<40} {'reqs':>8} {'token-hit%':>10} {'request-hit%':>12} {'cacheRead':>12} {'input':>12}"
+    )
+    for name, (reqs, cache, prompt, hits, inputs) in rows:
+        token_pct = 100 * cache / prompt if prompt else 0
+        request_pct = 100 * hits / reqs if reqs else 0
+        print(
+            f"{name:<40} {reqs:>8} {token_pct:>9.1f}% {request_pct:>11.1f}% {cache:>12} {inputs:>12}"
+        )
+    print(f"error rows excluded: {errors}; duplicates skipped: {duplicates}")
 
 
 def google_status(auth_path=None, sessions_dir=None, env=None, now=None):
@@ -178,6 +271,9 @@ def google_status(auth_path=None, sessions_dir=None, env=None, now=None):
         "reqs": usage["reqs"],
         "spent": usage["spent"],
         "recent_429": usage["recent_429"],
+        "cache_pct": 100 * usage.get("cache_read", 0) / usage.get("prompt_tokens", 0)
+        if usage.get("prompt_tokens", 0)
+        else None,
     }
 
 
@@ -217,8 +313,11 @@ def main():
     if "-h" in args or "--help" in args:
         print(__doc__.strip())
         return
-    if any(a not in ("--once",) for a in args):
+    if any(a not in ("--once", "--cache") for a in args) or len(set(args)) != len(args):
         sys.exit(f"unknown argument(s): {' '.join(args)}\n\n{__doc__.strip()}")
+    if "--cache" in args:
+        print_google_cache(scan_google_cache())
+        return
     once = "--once" in args
     prev_model = None
     prev_planner = None
@@ -233,7 +332,8 @@ def main():
             time.sleep(900)
             continue
         planner = planner_state(claude, prev_planner)
-        g_info = f"google={g['label']} google_reqs={g['reqs']} google_spent=${g['spent']:.2f}"
+        g_cache = f"{g['cache_pct']:.1f}%" if g.get("cache_pct") is not None else "n/a"
+        g_info = f"google={g['label']} google_reqs={g['reqs']} google_spent=${g['spent']:.2f} google_cache={g_cache}"
         if first:
             print(
                 f"{stamp()} baseline model={model} codex={cx}% gemini={gem}% claude={claude}% planner={planner} {g_info}",

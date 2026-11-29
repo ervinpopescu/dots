@@ -251,6 +251,76 @@ class QuotaWatchTests(unittest.TestCase):
             self.assertEqual(st_ok["pct"], 75)
             self.assertEqual(st_ok["label"], "75%")
 
+    def test_google_cache_stats_and_cache_mode(self):
+        now = datetime(2026, 11, 28, 17, tzinfo=timezone.utc)
+        rows = []
+        for model, read, inp, reason in [
+            ("m1", 90, 10, "stop"),
+            ("m2", 0, 20, "stop"),
+            ("m1", 100, 10, "error"),
+        ]:
+            rows.append(
+                json.dumps(
+                    {
+                        "type": "message",
+                        "timestamp": now.isoformat(),
+                        "message": {
+                            "role": "assistant",
+                            "provider": "google",
+                            "model": model,
+                            "stopReason": reason,
+                            "usage": {
+                                "input": inp,
+                                "cacheRead": read,
+                                "cacheWrite": 0,
+                                "output": 2,
+                            },
+                        },
+                    }
+                )
+            )
+        with tempfile.TemporaryDirectory() as td:
+            file = Path(td) / "session.jsonl"
+            file.write_text("\n".join(rows + [rows[0]]) + "\n")
+            stats, all_stats, errors, duplicates = qw.scan_google_cache(td)
+            self.assertEqual(stats["m1"][0], 1)
+            self.assertEqual(all_stats[0], 2)
+            self.assertEqual(errors, 1)
+            self.assertEqual(duplicates, 1)
+            status = qw.google_status(env={}, sessions_dir=td, now=now)
+            self.assertAlmostEqual(status["cache_pct"], 100 * 180 / 220)
+
+            # Rolling cache window includes prior-day usage within 24h, but not
+            # usage older than 24h. Daily request/spend counters remain separate.
+            within = now - timedelta(hours=23)
+            outside = now - timedelta(hours=24, seconds=1)
+            rolling_rows = []
+            for ts, read, inp in ((within, 40, 10), (outside, 900, 100)):
+                rolling_rows.append(json.dumps({
+                    "type": "message", "timestamp": ts.isoformat(),
+                    "message": {
+                        "role": "assistant", "provider": "google",
+                        "usage": {"cacheRead": read, "input": inp},
+                    },
+                }))
+            file.write_text("\n".join(rolling_rows) + "\n")
+            rolling_status = qw.google_status(env={}, sessions_dir=td, now=now)
+            self.assertAlmostEqual(rolling_status["cache_pct"], 100 * 40 / 50)
+            file.write_text("")
+            self.assertIsNone(
+                qw.google_status(env={}, sessions_dir=td, now=now)["cache_pct"]
+            )
+
+        with (
+            patch.object(qw, "snapshot", side_effect=AssertionError("snapshot called")),
+            patch.object(
+                qw, "scan_google_cache", return_value=({}, [0, 0, 0, 0, 0], 0, 0)
+            ),
+            patch.object(qw.sys, "argv", ["quota-watch", "--cache"]),
+            redirect_stdout(io.StringIO()),
+        ):
+            qw.main()
+
     def test_decide_recovers_from_google_to_codex(self):
         g_ok = {
             "key_ok": True,
@@ -364,7 +434,9 @@ class QuotaWatchTests(unittest.TestCase):
             patch.object(qw.subprocess, "run", return_value=fake_proc) as run_mock,
         ):
             snap = qw.snapshot()
-        self.assertEqual(run_mock.call_args.args[0], ["/usr/local/bin/quota-axi", "--json"])
+        self.assertEqual(
+            run_mock.call_args.args[0], ["/usr/local/bin/quota-axi", "--json"]
+        )
         self.assertEqual(qw._pct(snap.get(("codex", "all_models"))), 72)
 
         with (
@@ -372,7 +444,9 @@ class QuotaWatchTests(unittest.TestCase):
             patch.object(qw.subprocess, "run", return_value=fake_proc) as run_mock,
         ):
             snap = qw.snapshot()
-        self.assertEqual(run_mock.call_args.args[0], ["npx", "-y", "quota-axi", "--json"])
+        self.assertEqual(
+            run_mock.call_args.args[0], ["npx", "-y", "quota-axi", "--json"]
+        )
         self.assertEqual(qw._pct(snap.get(("codex", "all_models"))), 72)
 
     def test_default_google_daily_usd_cap_is_50(self):
