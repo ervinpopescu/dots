@@ -2,10 +2,46 @@ import type {
 	ExtensionAPI,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import process from "node:process";
 import { promisify } from "node:util";
+
+type TruncateFn = (text: string, width: number, ellipsis?: string) => string;
+let piTruncateToWidth: TruncateFn | undefined;
+
+function fallbackTruncateToWidth(
+	text: string,
+	width: number,
+	ellipsis = "...",
+): string {
+	if (width <= 0) return "";
+	const ellipsisLen = ellipsis.replace(/\x1b\[[0-9;]*m/g, "").length;
+	const limit = Math.max(0, width - ellipsisLen);
+	let visible = 0;
+	let outAtLimit = "";
+	let capturedLimit = false;
+	for (let i = 0; i < text.length; ) {
+		if (text[i] === "\x1b" && text[i + 1] === "[") {
+			const end = text.indexOf("m", i + 2);
+			if (end !== -1) {
+				if (!capturedLimit) outAtLimit += text.slice(i, end + 1);
+				i = end + 1;
+				continue;
+			}
+		}
+		if (visible === limit && !capturedLimit) {
+			capturedLimit = true;
+		}
+		if (!capturedLimit) {
+			outAtLimit += text[i];
+		}
+		visible += 1;
+		i += 1;
+	}
+	if (visible <= width) return text;
+	return `${outAtLimit}${ellipsis}\x1b[0m`;
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -163,7 +199,7 @@ function parseClaudeUsage(value: unknown): UsageLimit[] {
 	return limits;
 }
 
-function parseGeminiUsage(value: unknown, activeModel: string): UsageLimit[] {
+export function parseGeminiUsage(value: unknown, activeModel: string): UsageLimit[] {
 	if (!isRecord(value) || !Array.isArray(value.buckets)) return [];
 	const buckets = value.buckets.filter(
 		(bucket): bucket is Record<string, unknown> =>
@@ -174,6 +210,7 @@ function parseGeminiUsage(value: unknown, activeModel: string): UsageLimit[] {
 	const matching = buckets.filter((bucket) => {
 		const model =
 			typeof bucket.modelId === "string" ? bucket.modelId.toLowerCase() : "";
+		if (!model || !normalizedModel) return false;
 		return (
 			model === normalizedModel ||
 			model.includes(normalizedModel) ||
@@ -216,7 +253,110 @@ function extractAccountId(accessToken: string): string | undefined {
 	}
 }
 
+export interface UsageTotals {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	cost: number;
+	latestPromptTokens: number;
+}
+
+export interface SessionEntryLike {
+	type?: string;
+	usage?: {
+		input?: number;
+		output?: number;
+		cacheRead?: number;
+		cacheWrite?: number;
+		cost?: { total?: number };
+	};
+	message?: {
+		role?: string;
+		usage?: {
+			input?: number;
+			output?: number;
+			cacheRead?: number;
+			cacheWrite?: number;
+			cost?: { total?: number };
+		};
+	};
+}
+
+export function computeUsageTotals(entries: readonly SessionEntryLike[]): UsageTotals {
+	let input = 0,
+		output = 0,
+		cacheRead = 0,
+		cacheWrite = 0,
+		cost = 0;
+	let latestPromptTokens = 0;
+	for (const e of entries) {
+		if (e.type === "message" && e.message?.role === "assistant") {
+			const messageUsage = e.message.usage;
+			if (!messageUsage) continue;
+			input += messageUsage.input || 0;
+			output += messageUsage.output || 0;
+			cacheRead += messageUsage.cacheRead || 0;
+			cacheWrite += messageUsage.cacheWrite || 0;
+			cost += messageUsage.cost?.total || 0;
+			const promptTokens =
+				(messageUsage.input || 0) +
+				(messageUsage.cacheRead || 0) +
+				(messageUsage.cacheWrite || 0);
+			if (promptTokens > 0) {
+				latestPromptTokens = promptTokens;
+			}
+		} else if (
+			(e.type === "branch_summary" || e.type === "compaction") &&
+			e.usage
+		) {
+			input += e.usage.input || 0;
+			output += e.usage.output || 0;
+			cacheRead += e.usage.cacheRead || 0;
+			cacheWrite += e.usage.cacheWrite || 0;
+			cost += e.usage.cost?.total || 0;
+		} else if (
+			e.type === "message" &&
+			e.message?.role === "toolResult" &&
+			e.message.usage
+		) {
+			const messageUsage = e.message.usage;
+			input += messageUsage.input || 0;
+			output += messageUsage.output || 0;
+			cacheRead += messageUsage.cacheRead || 0;
+			cacheWrite += messageUsage.cacheWrite || 0;
+			cost += messageUsage.cost?.total || 0;
+		}
+	}
+	return { input, output, cacheRead, cacheWrite, cost, latestPromptTokens };
+}
+
+export function fishPath(fullPath: string, homeDir = env.HOME || ""): string {
+	const home = homeDir.replace(/\/+$/, "");
+	let p = fullPath;
+	if (home && (p === home || p.startsWith(`${home}/`))) {
+		p = "~" + p.slice(home.length);
+	}
+	const parts = p.split("/");
+	const result = [];
+	for (let i = 0; i < parts.length - 1; i++) {
+		if (parts[i] === "") result.push("");
+		else if (parts[i] === "~") result.push("~");
+		else result.push(parts[i].charAt(0));
+	}
+	result.push(parts[parts.length - 1]);
+	return result.join("/");
+}
+
 export default function (pi: ExtensionAPI) {
+	void import("@earendil-works/pi-tui")
+		.then((mod) => {
+			if (typeof mod?.truncateToWidth === "function") {
+				piTruncateToWidth = mod.truncateToWidth;
+			}
+		})
+		.catch(() => {});
+
 	let providerUsage: UsageLimit[] = [];
 	let gitDiff = "";
 	let refreshProviderUsage: ((ctx: ExtensionContext) => void) | undefined;
@@ -226,6 +366,14 @@ export default function (pi: ExtensionAPI) {
 	let usageRequestProvider: string | undefined;
 	let geminiProjectId: string | undefined;
 	let geminiTokenCache: { accessToken: string; expiresAt: number } | undefined;
+	let cachedTotals:
+		| {
+				sessionId: string | undefined;
+				leafId: string | undefined;
+				length: number;
+				totals: UsageTotals;
+		  }
+		| undefined;
 
 	function setProviderUsage(usage: UsageLimit[], tui: RenderRequester) {
 		if (JSON.stringify(providerUsage) !== JSON.stringify(usage)) {
@@ -279,16 +427,18 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 
-		try {
-			const { stdout } = await execFileAsync(
-				"security",
-				["find-generic-password", "-s", "Claude Code-credentials", "-w"],
-				{ encoding: "utf8", timeout: 3_000 },
-			);
-			const token = claudeAccessToken(JSON.parse(stdout));
-			if (token) tokens.push(token);
-		} catch {
-			// The security command is only available on macOS.
+		if (process.platform === "darwin") {
+			try {
+				const { stdout } = await execFileAsync(
+					"security",
+					["find-generic-password", "-s", "Claude Code-credentials", "-w"],
+					{ encoding: "utf8", timeout: 3_000 },
+				);
+				const token = claudeAccessToken(JSON.parse(stdout));
+				if (token) tokens.push(token);
+			} catch {
+				// Keychain entry may be absent or locked on macOS.
+			}
 		}
 
 		return [...new Set(tokens)];
@@ -507,23 +657,6 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	function fishPath(fullPath: string): string {
-		const home = env.HOME || "";
-		let p = fullPath;
-		if (home && p.startsWith(home)) {
-			p = "~" + p.slice(home.length);
-		}
-		const parts = p.split("/");
-		const result = [];
-		for (let i = 0; i < parts.length - 1; i++) {
-			if (parts[i] === "") result.push("");
-			else if (parts[i] === "~") result.push("~");
-			else result.push(parts[i].charAt(0));
-		}
-		result.push(parts[parts.length - 1]);
-		return result.join("/");
-	}
-
 	function getSessionTime(ctx: ExtensionContext): string {
 		// We can just rely on the ctx.sessionManager's first entry
 		try {
@@ -555,7 +688,13 @@ export default function (pi: ExtensionAPI) {
 		refreshProviderUsage?.(ctx);
 	});
 
+	pi.on("session_tree", () => {
+		cachedTotals = undefined;
+		footerTui?.requestRender();
+	});
+
 	pi.on("session_start", (_event, ctx) => {
+		cachedTotals = undefined;
 		activeModel = ctx.model;
 		let diffTimer: ReturnType<typeof setInterval> | undefined;
 		let resetTimer: ReturnType<typeof setInterval> | undefined;
@@ -596,47 +735,32 @@ export default function (pi: ExtensionAPI) {
 				},
 				invalidate() {},
 				render(width: number): string[] {
-					// Calculate usage stats
-					let input = 0,
-						output = 0,
-						cacheRead = 0,
-						cacheWrite = 0,
-						cost = 0;
-					let latestPromptTokens = 0;
-					for (const e of ctx.sessionManager.getEntries()) {
-						if (e.type === "message" && e.message.role === "assistant") {
-							const messageUsage = e.message.usage;
-							input += messageUsage.input || 0;
-							output += messageUsage.output || 0;
-							cacheRead += messageUsage.cacheRead || 0;
-							cacheWrite += messageUsage.cacheWrite || 0;
-							cost += messageUsage.cost?.total || 0;
-							latestPromptTokens =
-								(messageUsage.input || 0) +
-								(messageUsage.cacheRead || 0) +
-								(messageUsage.cacheWrite || 0);
-						} else if (
-							(e.type === "branch_summary" || e.type === "compaction") &&
-							e.usage
-						) {
-							input += e.usage.input || 0;
-							output += e.usage.output || 0;
-							cacheRead += e.usage.cacheRead || 0;
-							cacheWrite += e.usage.cacheWrite || 0;
-							cost += e.usage.cost?.total || 0;
-						} else if (
-							e.type === "message" &&
-							e.message.role === "toolResult" &&
-							e.message.usage
-						) {
-							const messageUsage = e.message.usage;
-							input += messageUsage.input || 0;
-							output += messageUsage.output || 0;
-							cacheRead += messageUsage.cacheRead || 0;
-							cacheWrite += messageUsage.cacheWrite || 0;
-							cost += messageUsage.cost?.total || 0;
-						}
+					const entries = ctx.sessionManager.getEntries() as SessionEntryLike[];
+					const sessionId = ctx.sessionManager.getHeader?.()?.id;
+					const leafId = (
+						ctx.sessionManager as { getLeafId?: () => string | undefined }
+					).getLeafId?.();
+					if (
+						!cachedTotals ||
+						cachedTotals.length !== entries.length ||
+						cachedTotals.sessionId !== sessionId ||
+						cachedTotals.leafId !== leafId
+					) {
+						cachedTotals = {
+							sessionId,
+							leafId,
+							length: entries.length,
+							totals: computeUsageTotals(entries),
+						};
 					}
+					const {
+						input,
+						output,
+						cacheRead,
+						cacheWrite,
+						cost,
+						latestPromptTokens,
+					} = cachedTotals.totals;
 
 					const fmt = (n: number) => {
 						if (n < 1000) return `${n}`;
@@ -734,7 +858,8 @@ export default function (pi: ExtensionAPI) {
 					const line = parts.join(sep);
 
 					// Truncate to terminal width with ansi support
-					return [truncateToWidth(line, width, dim + "..." + reset)];
+					const truncate = piTruncateToWidth ?? fallbackTruncateToWidth;
+					return [truncate(line, width, dim + "..." + reset)];
 				},
 			};
 		});

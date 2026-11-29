@@ -206,11 +206,18 @@ function publish(ctx: ExtensionContext): boolean {
 }
 
 export default function tmuxHerdrBeacon(pi: ExtensionAPI): void {
+  const safePublish = (ctx: ExtensionContext) => {
+    try {
+      return publish(ctx);
+    } catch {
+      return false;
+    }
+  };
   pi.on("session_start", (_event: unknown, ctx: ExtensionContext) =>
-    publish(ctx),
+    safePublish(ctx),
   );
   pi.on("session_tree", (_event: unknown, ctx: ExtensionContext) =>
-    publish(ctx),
+    safePublish(ctx),
   );
   pi.registerCommand("herdr-beacon", {
     description: "Republish the private tmux session beacon for Herdr",

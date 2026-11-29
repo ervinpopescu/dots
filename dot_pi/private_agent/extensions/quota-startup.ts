@@ -4,7 +4,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import process from "node:process";
-import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -16,8 +15,32 @@ const READ_CHUNK_BYTES = 64 * 1024;
 export interface QuotaStartupOptions {
   env?: Record<string, string | undefined>;
   sessionsDir?: string;
+  settingsPath?: string;
   now?: () => Date;
   spentFn?: () => number;
+  dirCacheTtlMs?: number;
+}
+
+interface FileSpendCache {
+  utcDayStartMs: number;
+  mtimeMs: number;
+  size: number;
+  offset: number;
+  committedSpent: number;
+  totalSpent: number;
+}
+
+const DIR_SCAN_TTL_MS = 5_000;
+const MAX_WORKFLOW_FILE_BYTES = 256 * 1024;
+const fileSpendCache = new Map<string, FileSpendCache>();
+const dirSpendCache = new Map<
+  string,
+  { checkedAtMs: number; utcDayStartMs: number; spent: number }
+>();
+
+export function resetSpendCacheForTesting(): void {
+  fileSpendCache.clear();
+  dirSpendCache.clear();
 }
 
 export function googleDailyCapUsd(
@@ -53,30 +76,65 @@ function parseGoogleCostLine(line: string, utcDayStartMs: number): number {
   return typeof total === "number" && Number.isFinite(total) ? total : 0;
 }
 
-function scanSessionFile(filePath: string, utcDayStartMs: number): number {
+function scanSessionFileIncremental(
+  filePath: string,
+  utcDayStartMs: number,
+  stat: fs.Stats,
+): number {
+  const cached = fileSpendCache.get(filePath);
+  if (
+    cached &&
+    cached.utcDayStartMs === utcDayStartMs &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.size === stat.size
+  ) {
+    return cached.totalSpent;
+  }
+
+  let offset = 0;
+  let committedSpent = 0;
+  if (
+    cached &&
+    cached.utcDayStartMs === utcDayStartMs &&
+    stat.size > cached.size &&
+    cached.offset <= stat.size
+  ) {
+    offset = cached.offset;
+    committedSpent = cached.committedSpent;
+  }
+
   let fd: number | undefined;
-  let total = 0;
+  let tailSpent = 0;
   try {
     fd = fs.openSync(filePath, "r");
     const buf = Buffer.allocUnsafe(READ_CHUNK_BYTES);
-    const decoder = new StringDecoder("utf8");
-    let leftover = "";
+    let pending: Buffer | undefined;
+    let pos = offset;
     let bytesRead: number;
-    while ((bytesRead = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
-      const chunk = leftover + decoder.write(buf.subarray(0, bytesRead));
+    while ((bytesRead = fs.readSync(fd, buf, 0, buf.length, pos)) > 0) {
+      const slice = buf.subarray(0, bytesRead);
       let start = 0;
       while (true) {
-        const nl = chunk.indexOf("\n", start);
+        const nl = slice.indexOf(0x0a, start);
         if (nl === -1) {
-          leftover = chunk.slice(start);
+          const rem = slice.subarray(start);
+          if (rem.length > 0) {
+            pending = pending ? Buffer.concat([pending, rem]) : Buffer.from(rem);
+          }
           break;
         }
-        total += parseGoogleCostLine(chunk.slice(start, nl), utcDayStartMs);
+        const segment = slice.subarray(start, nl);
+        const lineBuf = pending ? Buffer.concat([pending, segment]) : segment;
+        pending = undefined;
+        committedSpent += parseGoogleCostLine(lineBuf.toString("utf8"), utcDayStartMs);
+        offset = pos + nl + 1;
         start = nl + 1;
       }
+      pos += bytesRead;
     }
-    const tail = leftover + decoder.end();
-    if (tail) total += parseGoogleCostLine(tail, utcDayStartMs);
+    if (pending && pending.length > 0) {
+      tailSpent = parseGoogleCostLine(pending.toString("utf8"), utcDayStartMs);
+    }
   } catch {
     /* ignore unreadable session files */
   } finally {
@@ -88,7 +146,17 @@ function scanSessionFile(filePath: string, utcDayStartMs: number): number {
       }
     }
   }
-  return total;
+
+  const totalSpent = committedSpent + tailSpent;
+  fileSpendCache.set(filePath, {
+    utcDayStartMs,
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    offset,
+    committedSpent,
+    totalSpent,
+  });
+  return totalSpent;
 }
 
 export function scanGoogleSpentTodayUsd(sessionsDir?: string, now: Date = new Date()): number {
@@ -111,12 +179,14 @@ export function scanGoogleSpentTodayUsd(sessionsDir?: string, now: Date = new Da
       if (entry.isDirectory()) {
         stack.push(fullPath);
       } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+        let stat: fs.Stats;
         try {
-          if (fs.statSync(fullPath).mtimeMs < utcDayStartMs) continue;
+          stat = fs.statSync(fullPath);
+          if (stat.mtimeMs < utcDayStartMs) continue;
         } catch {
           continue;
         }
-        total += scanSessionFile(fullPath, utcDayStartMs);
+        total += scanSessionFileIncremental(fullPath, utcDayStartMs, stat);
       }
     }
   }
@@ -127,38 +197,192 @@ export function scanGoogleSpentTodayUsd(sessionsDir?: string, now: Date = new Da
 function checkGoogleCap(options: QuotaStartupOptions): string | undefined {
   const cap = googleDailyCapUsd(options.env ?? process.env);
   if (cap === undefined) return undefined;
-  const spent = options.spentFn
-    ? options.spentFn()
-    : scanGoogleSpentTodayUsd(options.sessionsDir, options.now?.());
+  let spent: number;
+  if (options.spentFn) {
+    spent = options.spentFn();
+  } else {
+    const now = options.now?.() ?? new Date();
+    const utcDayStartMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const home = process.env.HOME || os.homedir();
+    const root = options.sessionsDir || path.join(home, ".pi", "agent", "sessions");
+    const ttlMs = options.dirCacheTtlMs ?? (options.now ? 0 : DIR_SCAN_TTL_MS);
+    const cached = ttlMs > 0 ? dirSpendCache.get(root) : undefined;
+    if (
+      cached &&
+      cached.utcDayStartMs === utcDayStartMs &&
+      Date.now() - cached.checkedAtMs < ttlMs
+    ) {
+      spent = cached.spent;
+    } else {
+      spent = scanGoogleSpentTodayUsd(options.sessionsDir, now);
+      if (ttlMs > 0) {
+        dirSpendCache.set(root, { checkedAtMs: Date.now(), utcDayStartMs, spent });
+      }
+    }
+  }
   if (spent < cap) return undefined;
   return `Google daily spend cap reached ($${spent.toFixed(2)} >= $${cap.toFixed(2)}). Switch away from google/* or set GOOGLE_DAILY_USD=0 to override.`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isGoogleModelRef(value: unknown): boolean {
   return typeof value === "string" && value.trim().toLowerCase().startsWith("google/");
 }
 
-function hasGoogleTaskModel(tasks: unknown): boolean {
+function containsGoogleModelRef(text: string): boolean {
+  return /(?:^|[\s"'`:=(,])google\/[a-z0-9._-]+/i.test(text);
+}
+
+function workflowTargetsGoogle(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  if (containsGoogleModelRef(value)) return true;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.includes("\n") || trimmed.length > 4096) return false;
+  try {
+    const stat = fs.statSync(trimmed);
+    if (!stat.isFile()) return false;
+    const fd = fs.openSync(trimmed, "r");
+    try {
+      const buf = Buffer.allocUnsafe(Math.min(stat.size, MAX_WORKFLOW_FILE_BYTES));
+      const read = fs.readSync(fd, buf, 0, buf.length, 0);
+      return containsGoogleModelRef(buf.subarray(0, read).toString("utf8"));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+interface SubagentDefaults {
+  defaultIsGoogle: boolean;
+  agentOverrides: Record<string, string>;
+}
+
+function readSubagentDefaults(settingsPath?: string): SubagentDefaults {
+  const home = process.env.HOME || os.homedir();
+  const target = settingsPath || path.join(home, ".pi", "agent", "settings.json");
+  const agentOverrides: Record<string, string> = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(target, "utf8")) as unknown;
+    if (!isRecord(parsed)) return { defaultIsGoogle: false, agentOverrides };
+    const subagents = isRecord(parsed.subagents) ? parsed.subagents : undefined;
+    if (subagents && isRecord(subagents.agentOverrides)) {
+      for (const [name, cfg] of Object.entries(subagents.agentOverrides)) {
+        if (isRecord(cfg) && typeof cfg.model === "string") {
+          agentOverrides[name] = cfg.model;
+        }
+      }
+    }
+    const subModel = subagents?.defaultModel;
+    const subProvider = subagents?.defaultProvider;
+    const defaultIsGoogle =
+      isGoogleModelRef(subModel) ||
+      (typeof subProvider === "string" && subProvider.trim().toLowerCase() === "google") ||
+      (!subModel &&
+        !subProvider &&
+        ((typeof parsed.defaultProvider === "string" &&
+          parsed.defaultProvider.trim().toLowerCase() === "google") ||
+          isGoogleModelRef(parsed.defaultModel)));
+    return { defaultIsGoogle, agentOverrides };
+  } catch {
+    return { defaultIsGoogle: false, agentOverrides };
+  }
+}
+
+function itemTargetsGoogle(item: unknown, defaults: SubagentDefaults): boolean {
+  if (!isRecord(item)) return false;
+  if (typeof item.model === "string" && item.model.trim() !== "") {
+    return isGoogleModelRef(item.model);
+  }
+  if (typeof item.agent === "string" && item.agent in defaults.agentOverrides) {
+    return isGoogleModelRef(defaults.agentOverrides[item.agent]);
+  }
+  return defaults.defaultIsGoogle;
+}
+
+function hasGoogleItems(items: unknown, defaults: SubagentDefaults): boolean {
+  return Array.isArray(items) && items.some((item) => itemTargetsGoogle(item, defaults));
+}
+
+function hasExplicitGoogleTaskModel(tasks: unknown): boolean {
   return (
     Array.isArray(tasks) &&
-    tasks.some((t) => t && typeof t === "object" && isGoogleModelRef((t as Record<string, unknown>).model))
+    tasks.some((t) => isRecord(t) && isGoogleModelRef(t.model))
   );
 }
 
-function targetsGoogleToolCall(event: {
-  toolName?: string;
-  input?: Record<string, unknown>;
-}): boolean {
+function targetsGoogleToolCall(
+  event: {
+    toolName?: string;
+    input?: Record<string, unknown>;
+  },
+  options: QuotaStartupOptions = {},
+): boolean {
   const input = event.input;
-  if (!input || typeof input !== "object") return false;
+  if (!isRecord(input)) return false;
   if (event.toolName === "subagent") {
-    if (isGoogleModelRef(input.model)) return true;
-    const args = input.args as Record<string, unknown> | undefined;
-    if (hasGoogleTaskModel(args?.tasks) || hasGoogleTaskModel(input.tasks)) return true;
+    const args = isRecord(input.args) ? input.args : undefined;
+    if (isGoogleModelRef(input.model) || isGoogleModelRef(args?.model)) return true;
+
+    if (
+      workflowTargetsGoogle(input.workflow) ||
+      workflowTargetsGoogle(args?.workflow) ||
+      workflowTargetsGoogle(input.workflowScript) ||
+      workflowTargetsGoogle(args?.workflowScript) ||
+      workflowTargetsGoogle(input.workflowPath) ||
+      workflowTargetsGoogle(args?.workflowPath)
+    ) {
+      return true;
+    }
+
+    const taskText = typeof input.task === "string" ? input.task : typeof args?.task === "string" ? args.task : "";
+    if (
+      (input.workflow === true || args?.workflow === true || /```[^\n]*workflow/i.test(taskText)) &&
+      containsGoogleModelRef(taskText)
+    ) {
+      return true;
+    }
+
+    const defaults = readSubagentDefaults(options.settingsPath);
+    if (
+      hasGoogleItems(args?.tasks, defaults) ||
+      hasGoogleItems(input.tasks, defaults) ||
+      hasGoogleItems(args?.chain, defaults) ||
+      hasGoogleItems(input.chain, defaults)
+    ) {
+      return true;
+    }
+
+    const hasTasksOrChain =
+      Array.isArray(args?.tasks) ||
+      Array.isArray(input.tasks) ||
+      Array.isArray(args?.chain) ||
+      Array.isArray(input.chain);
+    if (!hasTasksOrChain) {
+      const explicitModel =
+        (typeof input.model === "string" && input.model.trim() !== "") ||
+        (typeof args?.model === "string" && args.model.trim() !== "");
+      if (!explicitModel) {
+        const agent =
+          typeof input.agent === "string"
+            ? input.agent
+            : typeof args?.agent === "string"
+              ? args.agent
+              : undefined;
+        if (agent && agent in defaults.agentOverrides) {
+          return isGoogleModelRef(defaults.agentOverrides[agent]);
+        }
+        return defaults.defaultIsGoogle;
+      }
+    }
   }
   if (event.toolName === "OrchestrationCreate") {
     if (isGoogleModelRef(input.model)) return true;
-    if (hasGoogleTaskModel(input.work)) return true;
+    if (hasExplicitGoogleTaskModel(input.work)) return true;
   }
   return false;
 }
@@ -167,8 +391,13 @@ function isGoogleProvider(ctx: ExtensionContext | undefined): boolean {
   return ctx?.model?.provider === "google";
 }
 
-function cacheFilePath(): string {
-  return path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), "quota-watch-cache.txt");
+export function cacheFilePath(): string {
+  const runtimeDir = process.env.XDG_RUNTIME_DIR;
+  if (runtimeDir) {
+    return path.join(runtimeDir, "quota-watch-cache.txt");
+  }
+  const home = process.env.HOME || os.homedir();
+  return path.join(home, ".cache", "quota-watch-cache.txt");
 }
 
 function readFreshCache(filePath: string): string | undefined {
@@ -185,6 +414,7 @@ function readFreshCache(filePath: string): string | undefined {
 function writeCacheAtomic(filePath: string, line: string): void {
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
     fs.writeFileSync(tmp, `${line}\n`, { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, filePath);
   } catch {
@@ -280,7 +510,7 @@ export default function quotaStartup(pi: ExtensionAPI, options: QuotaStartupOpti
   });
 
   pi.on("tool_call", (event, ctx) => {
-    if (!isGoogleProvider(ctx) && !targetsGoogleToolCall(event)) return;
+    if (!isGoogleProvider(ctx) && !targetsGoogleToolCall(event, options)) return;
     const msg = checkGoogleCap(options);
     if (!msg) return;
     return { block: true, reason: msg, terminate: true };

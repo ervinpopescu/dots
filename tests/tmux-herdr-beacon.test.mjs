@@ -277,3 +277,35 @@ test("directory walk rejects symlink components and enforces final directory mod
     fs.rmSync(f.root, { recursive: true, force: true });
   }
 });
+
+test("lifecycle hooks catch symlink-ancestor errors without throwing", () => {
+  const f = fixture();
+  const realRuntime = path.join(f.root, "real-runtime");
+  const symlinkRuntime = path.join(f.root, "link-runtime");
+  fs.mkdirSync(realRuntime);
+  fs.symlinkSync(realRuntime, symlinkRuntime);
+
+  try {
+    withEnvironment(
+      {
+        XDG_RUNTIME_DIR: symlinkRuntime,
+        HOME: f.root,
+        TMUX_PANE: "%10",
+      },
+      () => {
+        assert.doesNotThrow(() => {
+          f.registrations.events.get("session_start")(
+            {},
+            f.context("session-symlink"),
+          );
+          f.registrations.events.get("session_tree")(
+            {},
+            f.context("session-symlink"),
+          );
+        });
+      },
+    );
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
