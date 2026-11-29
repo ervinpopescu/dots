@@ -30,13 +30,13 @@ vim.api.nvim_create_autocmd("LspAttach", {
 })
 vim.api.nvim_create_autocmd("BufEnter", {
   pattern = { "*" },
-  -- command = "set wrap list listchars=space:· linebreak"
-  command = "set wrap nolist listchars=space:· linebreak",
+  -- command = "setlocal wrap list listchars=space:· linebreak"
+  command = "setlocal wrap nolist listchars=space:· linebreak",
   group = Idgroup,
 })
 vim.api.nvim_create_autocmd("BufEnter", {
   pattern = { "*.md" },
-  command = "set nowrap nolist nolinebreak",
+  command = "setlocal nowrap nolist nolinebreak",
   group = Idgroup,
 })
 vim.cmd([[
@@ -44,12 +44,12 @@ augroup filetypedetect
   au! BufRead,BufNewFile *.m set filetype=octave
 augroup END
 ]])
-vim.api.nvim_create_autocmd("Filetype", { pattern = "rust", command = "set colorcolumn=100", group = Idgroup })
+vim.api.nvim_create_autocmd("Filetype", { pattern = "rust", command = "setlocal colorcolumn=100", group = Idgroup })
 vim.api.nvim_create_autocmd("Filetype", {
   pattern = { "rust", "python" },
   callback = function(ev)
     -- actual mapping
-    vim.api.nvim_buf_set_keymap(0, "n", "u", "2u", { noremap = true, silent = true, desc = "hack for auto-save" })
+    vim.api.nvim_buf_set_keymap(ev.buf, "n", "u", "2u", { noremap = true, silent = true, desc = "hack for auto-save" })
   end,
   group = Idgroup,
 })

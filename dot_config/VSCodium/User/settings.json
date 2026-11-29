@@ -179,7 +179,6 @@
         "-interaction=nonstopmode",
         "-file-line-error",
         "-xelatex",
-        "--shell-escape",
         "-outdir=%OUTDIR%",
         "%DOC%"
       ],
@@ -283,7 +282,7 @@
   "rust-analyzer.check.command": "clippy",
   "rust-analyzer.checkOnSave": true,
   "scm.inputFontSize": 22,
-  "security.workspace.trust.untrustedFiles": "open",
+  "security.workspace.trust.untrustedFiles": "prompt",
   "terminal.external.linuxExec": "alacritty",
   "terminal.integrated.cursorStyle": "line",
   "terminal.integrated.defaultProfile.linux": "zsh",

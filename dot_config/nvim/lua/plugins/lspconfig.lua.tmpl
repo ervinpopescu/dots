@@ -79,60 +79,49 @@ return {
         },
         single_file_support = true,
       },
+      ty = {
+        settings = { ty = {} },
+      },
+      pyright = {
+        root_dir = function(fname)
+          return require("lspconfig.util").root_pattern(
+            "pyproject.toml",
+            "setup.py",
+            "setup.cfg",
+            "requirements.txt",
+            "Pipfile",
+            "pyrightconfig.json"
+          )(fname)
+        end,
+        settings = {
+          pyright = { disableOrganizeImports = false },
+          python = {
+            analysis = {
+              autoSearchPaths = true,
+              useLibraryCodeForTypes = true,
+              diagnosticMode = "workspace",
+              disableOrganizeImports = false,
+              pythonPlatform = "Linux",
+              extraPaths = { "./src" },
+              ignore = { "*" },
+              typeCheckingMode = "off",
+            },
+          },
+        },
+        filetypes = { "python" },
+      },
+      ruff = {
+        init_options = {
+          settings = { loglevel = "error" },
+        },
+        filetypes = { "python" },
+      },
     })
 
     -- Merge other options
     opts.inlay_hints = { enabled = true, exclude = { "vue" } }
     opts.codelens = { enabled = false }
     opts.folds = { enabled = true }
-
-    -- Merge setup functions
-    opts.setup = vim.tbl_deep_extend("force", opts.setup or {}, {
-      ty = function(_, _)
-        require("lspconfig").ty.setup({
-          settings = { ty = {} },
-        })
-      end,
-      pyright = function()
-        local utils = require("lspconfig/util")
-        local capabilities = require("cmp_nvim_lsp").default_capabilities()
-        require("lspconfig").pyright.setup({
-          capabilities = capabilities,
-          root_dir = utils.root_pattern({
-            "pyproject.toml",
-            "setup.py",
-            "setup.cfg",
-            "requirements.txt",
-            "Pipfile",
-            "pyrightconfig.json",
-          }) or vim.uv.cwd(),
-          settings = {
-            pyright = { disableOrganizeImports = false },
-            python = {
-              analysis = {
-                autoSearchPaths = true,
-                useLibraryCodeForTypes = true,
-                diagnosticMode = "workspace",
-                disableOrganizeImports = false,
-                pythonPlatform = "Linux",
-                extraPaths = { "./src" },
-                ignore = { "*" },
-                typeCheckingMode = "off",
-              },
-            },
-          },
-          filetypes = { "python" },
-        })
-      end,
-      ruff = function()
-        require("lspconfig").ruff.setup({
-          init_option = {
-            settings = { loglevel = "error" },
-          },
-          filetypes = { "python" },
-        })
-      end,
-    })
 
     return opts
   end,
