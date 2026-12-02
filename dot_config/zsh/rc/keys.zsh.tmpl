@@ -10,7 +10,7 @@ lfcd() {
 }
 
 _clear_screen_and_tmux() {
-  [[ -n $TMUX ]] && tmux clearhist
+  [[ -n "${TMUX:-}" ]] && (( $+commands[tmux] )) && tmux clearhist 2>/dev/null
   zle clear-screen
 }
 zle -N _clear_screen_and_tmux

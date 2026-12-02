@@ -43,7 +43,7 @@ function reset_broken_terminal() {
 
 add-zsh-hook -Uz precmd reset_broken_terminal
 {{ else -}}
-[[ -n "${TMUX:-}" && "$(tmux display-message -p '#S')" == "archnet" ]] && ssh archnet
+[[ -n "${TMUX:-}" ]] && (( $+commands[tmux] )) && [[ "$(tmux display-message -p '#S' 2>/dev/null)" == "archnet" ]] && ssh archnet
 
 function pcol() {
   paste "$@" | sed -e 's/\t/ \t/g' | column -t -s$'\t'
