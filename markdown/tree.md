@@ -1,16 +1,26 @@
 # Repository Structure
 
 ```text
-dots/                              # chezmoi source directory
-├── .chezmoi.toml.tmpl             # per-machine config (machine detection, secrets, age)
-├── .chezmoiignore                 # machine-conditional file exclusions
+dots/                              # Nix/Home Manager source directory
+├── flake.nix                      # pinned Nix/Home Manager entrypoint
+├── nix/                           # reusable Home Manager, Darwin, and System Manager modules
+│   ├── bootstrap.sh               # curl-able Nix installer + repo bootstrapper
+│   ├── completions/               # shell completions for hm-* and darwin-switch wrappers
+│   ├── home/profiles/             # shared and host-specific user profiles
+│   ├── lib/                       # profile flags, pure-Nix template renderer, age & HM safety tools
+│   ├── scripts/                   # executable Home Manager, bootstrap, and parity workflows
+│   ├── darwin/                    # Apple Silicon nix-darwin integration
+│   └── system/                    # Aslan System Manager module
+├── secrets/                       # sops-nix encrypted secrets and instructions
+├── .chezmoi.toml.tmpl             # transitional legacy config (to be removed)
+├── .chezmoiignore                 # transitional legacy exclusions
 ├── .markdownlint.yaml             # markdownlint configuration
 ├── .pre-commit-config.yaml        # code quality hooks (black, isort, ruff, stylua, shellcheck...)
 ├── AGENTS.md                      # repository agent instructions
 ├── LICENSE
 ├── README.md
 ├── SESSION.md                     # local session context and deferred notes
-├── pkgs                           # full list of installed packages
+├── pkgs                           # transitional legacy package inventory
 ├── ruff.toml                      # ruff linter configuration
 ├── run_after_system-deploy.sh.tmpl # post-apply system file deployment hook
 ├── run_onchange_install-deps.sh.tmpl # dependency installation hook
@@ -19,7 +29,7 @@ dots/                              # chezmoi source directory
 ├── bin/                           # -> $HOME/bin (user scripts)
 │   ├── *.py                       # Python utilities (wallpaper, theme, bt-bat, pop-report...)
 │   ├── *.sh                       # Shell utilities (run_wall, filesizes, git-status...)
-│   └── *.tmpl                     # Templated scripts (wallpaper.sh, wallpaper-wl.sh)
+│   └── *.tmpl                     # Templated scripts (volctl.sh)
 │
 ├── dot_agents/                    # -> $HOME/.agents
 │   ├── AGENTS.md.tmpl             # global agent guidance (includes cloudtop.md.age on cloudtop)
@@ -87,8 +97,8 @@ dots/                              # chezmoi source directory
 │   ├── config
 │   └── config.d/                  # host-specific SSH configs
 │
-├── system/                        # System-level configs, deployed via run_after_ script (preview: chezmoi-dry-apply or system-deploy.sh -n)
-│   ├── arch/                      # Arch-only system configuration
+├── system/                        # Transitional system sources and Aslan System Manager inputs (legacy preview: chezmoi-dry-apply or system-deploy.sh -n)
+│   ├── arch/                      # Remaining Arch-only legacy system configuration
 │   │   └── etc/                   # pacman.conf, reflector.conf, zsh/zprofile
 │   ├── etc/
 │   │   └── zsh/zshenv             # Sets ZDOTDIR system-wide
@@ -102,6 +112,8 @@ dots/                              # chezmoi source directory
 │   ├── archinstall.md             # Arch Linux installation guide
 │   ├── features.md
 │   ├── keybinds.md
+│   ├── nix-migration.md            # Migration architecture and boundaries
+│   ├── nix-operations.md           # Host activation and recovery runbook
 │   ├── profiles.md                # Machine profile matrix and detection
 │   ├── solux-migration.md         # Solux static hosting migration runbook
 │   ├── tmux-herdr.md              # tmux-herdr design and architecture

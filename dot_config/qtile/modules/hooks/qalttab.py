@@ -61,9 +61,12 @@ def _serialize_windows(windows: list[Window]) -> list[dict[str, object]]:
 
 
 def save_focus_history(qtile):
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    with open(SAVED_HISTORY_PATH, "w") as f:
-        json.dump(message, f)
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(SAVED_HISTORY_PATH, "w") as f:
+            json.dump(message, f)
+    except OSError:
+        logger.exception("Could not save focus history")
 
 
 def load_focus_history(qtile):
@@ -71,7 +74,10 @@ def load_focus_history(qtile):
     try:
         with open(SAVED_HISTORY_PATH, "r") as f:
             message = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
+        return
+    except (OSError, json.JSONDecodeError):
+        logger.warning("Could not load focus history", exc_info=True)
         return
     if os.path.exists(SOCKET_PATH):
         client = Client(socket_path=SOCKET_PATH, is_json=True)

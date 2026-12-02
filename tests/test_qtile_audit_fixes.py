@@ -227,6 +227,21 @@ def test_qchanger_preserves_quotes_handles_rofi_and_psutil():
         assert 'Net/ThemeName "catppuccin-mocha-mauve-standard+default-dark"' in gtk_text
         assert '@theme "catppuccin"' in rasi.read_text()
 
+        # Symlinked read-only config.rasi (Home Manager /nix/store) must be
+        # atomically replaced without PermissionError.
+        ro_store = home / "ro-store"
+        ro_store.mkdir()
+        ro_rasi = ro_store / "config.rasi"
+        ro_rasi.write_text('configuration { }\n@theme "catppuccin"\n')
+        ro_rasi.chmod(0o444)
+        rasi.unlink()
+        rasi.symlink_to(ro_rasi)
+        with patch.dict(os.environ, {"HOME": str(home)}):
+            mod.set_rofi("nord")
+        assert not rasi.is_symlink()
+        assert '@theme "nord"' in rasi.read_text()
+        assert '@theme "catppuccin"' in ro_rasi.read_text()
+
 
 def test_apps_hook_autostart_done_and_async_open():
     hook_mod = types.SimpleNamespace(subscribe=types.SimpleNamespace(startup_once=lambda fn: fn))
@@ -789,6 +804,139 @@ def test_settings_theme_sync_screens_widgets_and_templates():
     assert "children.extend([sm," not in widgets_src
     assert ", sm])" not in widgets_src
 
-    # executable_get_firefox_theme.py uses Path(__file__).with_name
+    # executable_get_firefox_theme.py resolves firefox_theme.json in the user's
+    # config dir (avoiding hardcoded /home/ervin and read-only /nix/store paths)
     ff_src = (QTILE_DIR / "firefox_themes" / "executable_get_firefox_theme.py").read_text()
-    assert 'Path(__file__).with_name("firefox_theme.json")' in ff_src
+    assert "/home/ervin" not in ff_src
+    assert 'os.environ.get("XDG_CONFIG_HOME")' in ff_src
+    assert '"firefox_theme.json"' in ff_src
+
+
+def test_config_reload_handles_symlinked_nix_store_submodules():
+    """_reload_config_submodules_safe reloads symlinked submodules pointing into /nix/store."""
+    confreader_mod = types.ModuleType("libqtile.confreader")
+    confreader_mod.Config = types.SimpleNamespace(
+        _reload_config_submodules=None,
+        __annotations__={"generate_screens": object},
+    )
+    libqtile = types.ModuleType("libqtile")
+    libqtile.confreader = confreader_mod
+    modules_pkg = types.ModuleType("modules")
+    for attr in (
+        "apps_hooks",
+        "extension_defaults",
+        "floating_layout",
+        "generate_screens",
+        "groups",
+        "idle_inhibitors",
+        "idle_timers",
+        "keys",
+        "layouts",
+        "misc_hooks",
+        "mouse",
+        "qalttab_hooks",
+        "widget_defaults",
+        "window_rules_hooks",
+    ):
+        setattr(modules_pkg, attr, None)
+    settings_mod = types.ModuleType("modules.settings")
+    settings_mod.IS_WAYLAND = False
+    settings_mod.config_path = str(QTILE_DIR)
+    settings_mod.load_runtime_config = lambda _path: {}
+
+    cfg_mod = _load_module(
+        "config.py",
+        "qtile_config_reload_audit",
+        {
+            "libqtile": libqtile,
+            "libqtile.confreader": confreader_mod,
+            "modules": modules_pkg,
+            "modules.settings": settings_mod,
+        },
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        store_dir = root / "nix-store-pkg"
+        store_dir.mkdir()
+        qdir = root / "qtile"
+        (qdir / "modules").mkdir(parents=True)
+
+        store_cfg = store_dir / "config.py"
+        store_cfg.write_text("# config\n")
+        store_sub = store_dir / "keys.py"
+        store_sub.write_text("X = 1\n")
+
+        cfg_link = qdir / "config.py"
+        cfg_link.symlink_to(store_cfg)
+        sub_link = qdir / "modules" / "keys.py"
+        sub_link.symlink_to(store_sub)
+
+        fake_sub = types.ModuleType("_fake_qtile_symlink_sub")
+        fake_sub.__file__ = str(sub_link)
+        fake_sub.__spec__ = object()
+
+        reloaded_mods: list[object] = []
+        with (
+            patch.dict(sys.modules, {"_fake_qtile_symlink_sub": fake_sub}),
+            patch.object(cfg_mod.importlib, "reload", side_effect=reloaded_mods.append),
+        ):
+            cfg_mod._reload_config_submodules_safe(None, cfg_link)
+
+        assert reloaded_mods == [fake_sub]
+
+
+def test_qalttab_missing_history_does_not_mark_reloaded_or_warn():
+    """First startup without focus_history.json leaves reloaded=False and logs no warning."""
+    libqtile = types.ModuleType("libqtile")
+    libqtile.hook = types.SimpleNamespace(
+        subscribe=types.SimpleNamespace(
+            user=lambda _name: (lambda fn: fn),
+            client_focus=lambda fn: fn,
+            group_window_remove=lambda fn: fn,
+            client_killed=lambda fn: fn,
+        )
+    )
+    libqtile.qtile = types.SimpleNamespace(groups=[], current_window=None)
+    win_mod = types.ModuleType("libqtile.backend.base.window")
+    win_mod.Window = object
+    ipc_mod = types.ModuleType("libqtile.ipc")
+    ipc_mod.Client = MagicMock()
+    warnings: list[object] = []
+    log_mod = types.ModuleType("libqtile.log_utils")
+    log_mod.logger = types.SimpleNamespace(
+        warning=lambda *a, **kw: warnings.append((a, kw)),
+        exception=lambda *a, **kw: None,
+        error=lambda *a, **kw: None,
+        debug=lambda *a, **kw: None,
+    )
+    utils_mod = types.ModuleType("libqtile.utils")
+    with tempfile.TemporaryDirectory() as tmp:
+        utils_mod.get_cache_dir = lambda: tmp
+        utils_mod.create_task = MagicMock()
+        settings_mod = types.ModuleType("modules.settings")
+        settings_mod.IS_WAYLAND = True
+
+        mod = _load_module(
+            "modules/hooks/qalttab.py",
+            "qalttab_missing_audit",
+            {
+                "libqtile": libqtile,
+                "libqtile.backend": types.ModuleType("libqtile.backend"),
+                "libqtile.backend.base": types.ModuleType("libqtile.backend.base"),
+                "libqtile.backend.base.window": win_mod,
+                "libqtile.ipc": ipc_mod,
+                "libqtile.log_utils": log_mod,
+                "libqtile.utils": utils_mod,
+                "modules.settings": settings_mod,
+            },
+        )
+        mod.load_focus_history(libqtile.qtile)
+        assert mod.reloaded is False
+        assert warnings == []
+
+        # Corrupt JSON logs a warning and still does not set reloaded=True.
+        Path(mod.SAVED_HISTORY_PATH).write_text("{not valid json")
+        mod.load_focus_history(libqtile.qtile)
+        assert mod.reloaded is False
+        assert len(warnings) == 1
