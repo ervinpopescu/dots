@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+current_file=$(mktemp "${TMPDIR:-/tmp}/herdr-endpoints.XXXXXX")
+cleanup() {
+  rm -f -- "$current_file"
+}
+trap cleanup EXIT
+
+cat >"$current_file"
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "modify_endpoints.json: jq not found; leaving Herdr endpoints unchanged" >&2
+  cat -- "$current_file"
+  exit 0
+fi
+
+seed_json='[
+  {
+    "id": "{{ sha256sum "herdr-machine:hetzner:pilot" | trunc 32 }}",
+    "label": "hetzner/pilot",
+    "target": "hetzner",
+    "session": "pilot",
+    "enabled": true
+  }
+]'
+
+if [[ ! -s $current_file ]]; then
+  jq '{version: 1, ssh: .}' <<<"$seed_json"
+  exit 0
+fi
+
+if ! jq -e 'type == "object" and .version == 1 and (.ssh | type == "array")' \
+  "$current_file" >/dev/null 2>&1; then
+  echo "modify_endpoints.json: skipping unsupported or invalid Herdr catalog" >&2
+  cat -- "$current_file"
+  exit 0
+fi
+
+merge_filter='
+  def matches($entry):
+    (type == "object") and (
+      ((.id // "") == $entry.id) or
+      ((.target // "") == $entry.target and (.session // null) == ($entry.session // null))
+    );
+
+  reduce $seed[] as $entry (
+    {changed: false, catalog: .};
+    if (.catalog.ssh | any(matches($entry))) then
+      .
+    else
+      .changed = true | .catalog.ssh += [$entry]
+    end
+  )
+'
+
+merged=$(jq --argjson seed "$seed_json" "$merge_filter" "$current_file")
+if [[ $(jq -r '.changed' <<<"$merged") != true ]]; then
+  cat -- "$current_file"
+  exit 0
+fi
+
+jq '.catalog' <<<"$merged"

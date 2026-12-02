@@ -40,6 +40,8 @@ bin/systemd-notify-failure.sh
 
 {{ if .is_hetzner }}
 .ssh/config.d/hetzner
+.local/state
+.local/state/**
 {{ end }}
 
 {{ if not .is_cloudtop }}
