@@ -522,6 +522,16 @@ def _is_intentionally_omitted_from_hm(rel: str, profile: str) -> bool:
 
 
 def _is_optional_nix_only(rel: str, profile: str) -> bool:
+    # Shell completions added by nix/home/profiles/completions.nix (nix,
+    # home-manager, and the hm-* wrappers); chezmoi never managed them.
+    if rel.startswith((".config/fish/completions/", ".local/share/bash-completion/completions/")):
+        return True
+    if rel in {
+        ".local/share/zsh/completions/_nix",
+        ".local/share/zsh/completions/_home-manager",
+        ".local/share/zsh/completions/_hm-tools",
+    }:
+        return True
     if rel in {
         # Home Manager bookkeeping and integration files it generates for
         # itself (XDG placeholders, systemd user environment and tray target,

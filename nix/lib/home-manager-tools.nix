@@ -848,6 +848,7 @@ in
     checkCollisions
     backupCollisionForActivation
     darwinSwitchCommand
+    homeManagerPackage
     preflight
     renameNoReplace
     restoreCollisions
