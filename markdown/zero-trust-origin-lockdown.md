@@ -1,5 +1,12 @@
 # Zero-Trust Direct-Origin Access Restriction: Hetzner (`server.example.com`)
 
+> Standalone proposal / reference: the host Nginx snippets and direct
+> `/etc/nginx` or reload commands below are standalone proposals, not the active
+> Aslan deployment flow. Active Aslan `/etc/nginx` changes must go repo-first
+> through the reviewed
+> [archnet-cfg repository](https://github.com/ervinpopescu/archnet-cfg)
+> deployment path rather than direct live edits or reloads in normal flow.
+
 ## 1. Executive Summary & Threat Model
 
 Reverse-proxy architectures backed by Cloudflare (WAF, DDoS mitigation, rate limiting, Cloudflare Access Zero Trust) remain vulnerable if the origin server accepts direct TCP connections to its public IP address.
@@ -177,6 +184,10 @@ Client ──► Cloudflare Edge ──► Nginx (Presents CF Client Cert) ─�
 
 ### 5.2 Nginx Configuration
 
+> On Aslan, apply these proposed `/etc/nginx` snippet and `nginx.conf` changes
+> through `archnet-cfg` rather than editing `/etc/nginx` or reloading directly
+> on the host.
+
 1. Download the official Cloudflare Authenticated Origin Pull CA certificate:
 
    ```bash
@@ -334,7 +345,7 @@ in Cloudflare & Nginx        CIDRs drop direct port 80/443       Close all publi
 
 1. **Phase 1 (Immediate - Lowest Risk, Zero Downtime)**:
    - Enable Cloudflare Authenticated Origin Pulls (**Option B**).
-   - Drop `ssl_client_certificate` and `ssl_verify_client on;` into Nginx.
+   - Add `ssl_client_certificate` and `ssl_verify_client on;` to Nginx (via `archnet-cfg` on Aslan).
    - Any scanner or bot attempting direct IP connection on port 443 fails at TLS handshake.
 2. **Phase 2 (Hardening)**:
    - Apply the `nftables` CIDR filter (**Option C**) to drop unauthenticated port 80/443 probes before they reach Nginx worker processes.

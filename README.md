@@ -86,9 +86,10 @@ Key dry-run safety features:
   are reported as `[dry-run] would remove ...` without deleting any files. Setting
   `DRY_RUN=1` in the environment also activates dry-run mode.
 
-The former `archnet-cfg` repository remains useful for destructive Hetzner
-installation, package bootstrap, and service-data migration. It must not also
-deploy files managed by this repository.
+The `archnet-cfg` repository is the active reviewed deployment owner for
+`/etc/nginx` and `/www/data`, and also remains useful for destructive Hetzner
+installation, package bootstrap, and service-data migration. It must not deploy
+files managed by this repository.
 
 ---
 
