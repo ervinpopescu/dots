@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -12,6 +13,9 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TARGET_REL = Path(".local/state/herdr/client/endpoints.json")
+MODIFY_TMPL_REL = Path(
+    "private_dot_local/private_state/herdr/client/modify_private_endpoints.json.tmpl"
+)
 SEED_ID = hashlib.sha256(b"herdr-machine:hetzner:pilot").hexdigest()[:32]
 SEED_ENTRY = {
     "id": SEED_ID,
@@ -20,6 +24,26 @@ SEED_ENTRY = {
     "session": "pilot",
     "enabled": True,
 }
+
+
+def _load_legacy_chezmoiignore() -> str:
+    parity_path = REPO_ROOT / "nix/scripts/check-chezmoi-parity.py"
+    spec = importlib.util.spec_from_file_location("_herdr_parity", parity_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return str(mod.LEGACY_CHEZMOIIGNORE)
+
+
+def _legacy_source(tmp_path: Path) -> Path:
+    """Build a minimal chezmoi source using the pre-handoff .chezmoiignore so
+    the transitional modify_private_endpoints.json.tmpl stays tested end to end."""
+    src = tmp_path / "legacy-source"
+    dst = src / MODIFY_TMPL_REL
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO_ROOT / MODIFY_TMPL_REL, dst)
+    (src / ".chezmoiignore").write_text(_load_legacy_chezmoiignore())
+    return src
 
 
 def _profile_data(profile: str) -> str:
@@ -46,6 +70,7 @@ def _chezmoi(
     cfg: Path,
     profile: str,
     *args: str,
+    source: Path = REPO_ROOT,
     env_override: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
@@ -63,7 +88,7 @@ def _chezmoi(
             "--config",
             str(cfg),
             "--source",
-            str(REPO_ROOT),
+            str(source),
             "--destination",
             str(dest),
             "--override-data",
@@ -107,22 +132,37 @@ def test_chezmoi_manages_herdr_endpoints_on_non_server_profiles(
 ) -> None:
     cfg = tmp_path / "chezmoi.toml"
     cfg.write_text("")
-    managed = _chezmoi(
+    legacy_managed = _chezmoi(
+        tmp_path / "home",
+        cfg,
+        profile,
+        "managed",
+        "--include=all",
+        source=_legacy_source(tmp_path),
+    ).stdout.splitlines()
+    assert str(TARGET_REL) in legacy_managed
+
+    # Active .chezmoiignore hands .local/** over to Home Manager (seedHerdrMachines).
+    active_managed = _chezmoi(
         tmp_path / "home", cfg, profile, "managed", "--include=all"
     ).stdout.splitlines()
-    assert str(TARGET_REL) in managed
+    assert str(TARGET_REL) not in active_managed
 
 
 def test_chezmoi_ignores_herdr_endpoints_on_hetzner(tmp_path: Path) -> None:
     cfg = tmp_path / "chezmoi.toml"
     cfg.write_text("")
-    managed = _chezmoi(
-        tmp_path / "home", cfg, "hetzner", "managed", "--include=all"
-    ).stdout.splitlines()
-    assert not any(path == ".local/state" or path.startswith(".local/state/") for path in managed)
+    for source in (REPO_ROOT, _legacy_source(tmp_path)):
+        managed = _chezmoi(
+            tmp_path / "home", cfg, "hetzner", "managed", "--include=all", source=source
+        ).stdout.splitlines()
+        assert not any(
+            path == ".local/state" or path.startswith(".local/state/") for path in managed
+        )
 
 
 def test_chezmoi_apply_seeds_merges_and_preserves_herdr_endpoints(tmp_path: Path) -> None:
+    src = _legacy_source(tmp_path)
     dest = tmp_path / "home"
     dest.mkdir()
     cfg = tmp_path / "chezmoi.toml"
@@ -131,13 +171,21 @@ def test_chezmoi_apply_seeds_merges_and_preserves_herdr_endpoints(tmp_path: Path
 
     # 1. Dry-run previews creation without writing the file.
     dry = _chezmoi(
-        dest, cfg, "cloudtop", "apply", "--dry-run", "--verbose", "--parent-dirs", str(target)
+        dest,
+        cfg,
+        "cloudtop",
+        "apply",
+        "--dry-run",
+        "--verbose",
+        "--parent-dirs",
+        str(target),
+        source=src,
     )
     assert "hetzner/pilot" in dry.stdout
     assert not target.exists()
 
     # 2. Fresh apply creates a mode-0600 file with the hetzner/pilot profile.
-    _chezmoi(dest, cfg, "cloudtop", "apply", "--force", "--parent-dirs", str(target))
+    _chezmoi(dest, cfg, "cloudtop", "apply", "--force", "--parent-dirs", str(target), source=src)
     assert target.is_file()
     assert (target.stat().st_mode & 0o777) == 0o600
     assert json.loads(target.read_text()) == {"version": 1, "ssh": [SEED_ENTRY]}
@@ -163,9 +211,9 @@ def test_chezmoi_apply_seeds_merges_and_preserves_herdr_endpoints(tmp_path: Path
 
     # 3. Re-applying produces zero diff and preserves file mtime.
     mtime_before = target.stat().st_mtime_ns
-    diff = _chezmoi(dest, cfg, "cloudtop", "diff", str(target))
+    diff = _chezmoi(dest, cfg, "cloudtop", "diff", str(target), source=src)
     assert diff.stdout == ""
-    _chezmoi(dest, cfg, "cloudtop", "apply", "--force", str(target))
+    _chezmoi(dest, cfg, "cloudtop", "apply", "--force", str(target), source=src)
     assert target.stat().st_mtime_ns == mtime_before
 
     # 4. Customized matching target+session entry (different ID, label, disabled) is preserved verbatim.
@@ -189,8 +237,8 @@ def test_chezmoi_apply_seeds_merges_and_preserves_herdr_endpoints(tmp_path: Path
     )
     target.write_text(customized_raw)
     os.chmod(target, 0o600)
-    assert _chezmoi(dest, cfg, "cloudtop", "diff", str(target)).stdout == ""
-    _chezmoi(dest, cfg, "cloudtop", "apply", "--force", str(target))
+    assert _chezmoi(dest, cfg, "cloudtop", "diff", str(target), source=src).stdout == ""
+    _chezmoi(dest, cfg, "cloudtop", "apply", "--force", str(target), source=src)
     assert target.read_text() == customized_raw
 
     # 5. Merges alongside existing entries (including hetzner default session).
@@ -213,7 +261,7 @@ def test_chezmoi_apply_seeds_merges_and_preserves_herdr_endpoints(tmp_path: Path
         ],
     }
     target.write_text(json.dumps(existing, indent=2) + "\n")
-    _chezmoi(dest, cfg, "cloudtop", "apply", "--force", str(target))
+    _chezmoi(dest, cfg, "cloudtop", "apply", "--force", str(target), source=src)
     assert (target.stat().st_mode & 0o777) == 0o600
     assert json.loads(target.read_text()) == {
         "version": 1,
@@ -223,10 +271,10 @@ def test_chezmoi_apply_seeds_merges_and_preserves_herdr_endpoints(tmp_path: Path
     # 6. Unsupported schema versions and invalid JSON are preserved verbatim without failing.
     for raw in ('{"version": 2, "ssh": []}\n', "not json"):
         target.write_text(raw)
-        diff_res = _chezmoi(dest, cfg, "cloudtop", "diff", str(target))
+        diff_res = _chezmoi(dest, cfg, "cloudtop", "diff", str(target), source=src)
         assert diff_res.stdout == ""
         assert "skipping" in diff_res.stderr
-        _chezmoi(dest, cfg, "cloudtop", "apply", "--force", str(target))
+        _chezmoi(dest, cfg, "cloudtop", "apply", "--force", str(target), source=src)
         assert target.read_text() == raw
 
     # 7. Missing jq leaves an existing file intact and does not create a missing one.
@@ -245,6 +293,7 @@ def test_chezmoi_apply_seeds_merges_and_preserves_herdr_endpoints(tmp_path: Path
         "cloudtop",
         "diff",
         str(target),
+        source=src,
         env_override={"PATH": str(no_jq_bin)},
     )
     assert no_jq_existing.stdout == ""
@@ -258,6 +307,7 @@ def test_chezmoi_apply_seeds_merges_and_preserves_herdr_endpoints(tmp_path: Path
         "apply",
         "--force",
         str(target),
+        source=src,
         env_override={"PATH": str(no_jq_bin)},
     )
     assert "jq not found" in no_jq_missing.stderr

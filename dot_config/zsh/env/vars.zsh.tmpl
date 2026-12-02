@@ -79,6 +79,7 @@ export PAGER='less'
 {{ if not .is_cloudtop -}}
 export BAT_PAGER='less -r'
 export DIFFPROG="nvim -d"
+export OPENWEATHER_API_KEY={{ .openweather_api_key | replace "'" "'\"'\"'" | squote }}
 {{ end -}}
 export BROWSER='{{ if .is_cloudtop }}firefox{{ else }}firefox-developer-edition{{ end }}'
 {{ if .has_wayland -}}
