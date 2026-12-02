@@ -42,6 +42,40 @@ must be switched only on Aslan.
 
 ## Bootstrap and repository preparation
 
+### One-command bootstrap
+
+`nix/bootstrap.sh` automates the manual steps below: it installs Nix with the
+official multi-user installer when missing (refusing on Cloudtop unless
+`--allow-cloudtop-install` is passed after administrator approval), enables
+`nix-command flakes` in `~/.config/nix/nix.conf`, clones this repository to
+`~/src/dots` (or reuses the checkout it runs from), then hands off to
+`nix run .#bootstrap`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash
+# Before this branch merges, pass --branch migration/nix-home-manager.
+```
+
+From an existing checkout, run the host-aware step directly:
+
+```bash
+nix run .#bootstrap                    # detect profile, build, preflight only
+nix run .#bootstrap -- --switch        # then activate Home Manager / nix-darwin
+nix run .#bootstrap -- --system        # Aslan only: activate System Manager
+nix run .#bootstrap -- --profile hp    # override detection
+```
+
+The profile comes from `--profile`, the existing chezmoi `machine` setting, or
+the host (`lenovo`, `hp`, `aslan`, `cloudtop`, or Apple Silicon for the MacBook;
+pass `--profile` when the hostname does not match).
+Without `--switch`/`--system` nothing is activated. Each activation asks for
+confirmation unless `--yes` is given. The first MacBook switch uses the
+`darwin-rebuild` pinned in `flake.lock`; later switches use `darwin-switch`.
+The steps below still apply: take backups first, and follow the Aslan System
+Manager checklist before `--system`.
+
+### Manual steps
+
 1. Install Nix with flakes enabled using the official multi-user installer for
    the host. Do not run a system-wide installer on Cloudtop without the system
    administrator's approval.
