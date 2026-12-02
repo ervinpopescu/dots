@@ -36,20 +36,27 @@ chezmoi apply                # apply dotfiles and deploy system files
 ```
 
 System files under `system/` (e.g. `/etc/zsh/zshenv`) are deployed automatically
-via a post-apply script with `sudo`. The `system/arch/` subtree is applied only on
-Arch Linux systems, and the `system/hetzner/` subtree is applied only when the
-machine profile is `aslan`/`hetzner`; it contains monitoring, security, and
-service overrides, including the fail2ban Nginx jail. This repository owns the
-tracked user and host policy; make changes in a dedicated worktree, review them,
-and preview them with `chezmoi-dry-apply` or `system-deploy.sh --dry-run` before
-an approved deployment. Do not edit rendered files directly.
+via a post-apply script with `sudo` for non-`aslan` profiles (`lenovo`, `hp`,
+`cloudtop`, and `macbook`, with `system/arch/` applied on Arch Linux and
+`system/macos/` on macOS). On `aslan` (`hetzner` profile), `dots` is
+user-only (managing user dotfiles and user systemd units under
+`~/.config/systemd/user/*`), and `run_after_system-deploy.sh.tmpl` skips all
+system deployment.
 
-Web-serving Nginx configs and the static pages in `/www/data` live in the
-[archnet-cfg repository](https://github.com/ervinpopescu/archnet-cfg), not here;
-that repository is the reviewed deployment owner for the installed `/etc/nginx`
-and `/www/data` paths. See
+All `aslan` system-level `/etc` files, system systemd units, `/etc/nginx`, and
+`/www/data` live in the
+[archnet-cfg repository](https://github.com/ervinpopescu/archnet-cfg), which is
+the single reviewed deployment owner for `aslan` system configuration. See
 [`markdown/host-config-ownership.md`](./markdown/host-config-ownership.md) for
-the boundary, the Laura generated-CIDR exception, and historical runbook rules.
+the ownership boundary, the Laura generated-CIDR exception, merge-hold order,
+and the unmerged `migration/nix-home-manager` `nix/system/aslan.nix` conflict.
+
+> **Merge hold:** Do not merge or apply the `aslan` user-only change until
+> `archnet-cfg` has consolidated `aslan` system files and completed
+> `sudo ./deploy.sh --bootstrap` on `aslan`. Make changes in a dedicated
+> worktree, review them, and preview them with `chezmoi-dry-apply` or
+> `system-deploy.sh --dry-run` before an approved deployment. Do not edit
+> rendered files directly.
 
 To preview pending changes safely without mutating `/etc`, modifying files, or
 reloading services, run:
@@ -86,10 +93,11 @@ Key dry-run safety features:
   are reported as `[dry-run] would remove ...` without deleting any files. Setting
   `DRY_RUN=1` in the environment also activates dry-run mode.
 
-The `archnet-cfg` repository is the active reviewed deployment owner for
-`/etc/nginx` and `/www/data`, and also remains useful for destructive Hetzner
-installation, package bootstrap, and service-data migration. It must not deploy
-files managed by this repository.
+The `archnet-cfg` repository is the active reviewed deployment owner for all
+`aslan` system-level `/etc` files, system systemd units, `/etc/nginx`, and
+`/www/data`, as well as Hetzner installation, package bootstrap, and
+service-data migration. On `aslan`, this repository manages only user dotfiles
+and user systemd units (`~/.config/systemd/user/*`).
 
 ---
 

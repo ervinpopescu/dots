@@ -118,6 +118,47 @@ fi
 TEST_DIR="$(mktemp -d)"
 trap 'chmod -R 777 "$TEST_DIR" 2>/dev/null || true; rm -rf "$TEST_DIR"' EXIT
 
+# Isolated non-hetzner Arch profile for exercising Linux system deployment even when run on aslan.
+NON_HETZNER_HOME="$TEST_DIR/non_hetzner_home"
+mkdir -p "$NON_HETZNER_HOME/.config/chezmoi"
+cat << 'EOF' > "$NON_HETZNER_HOME/.config/chezmoi/chezmoi.toml"
+[data]
+  machine = "lenovo"
+  hostname = "lenovo"
+  is_lenovo = true
+  is_cloudtop = false
+  is_macbook = false
+  is_hp = false
+  is_hetzner = false
+  is_server = false
+  is_linux = true
+  is_arch = true
+  has_wayland = true
+  has_battery = true
+EOF
+
+HETZNER_HOME="$TEST_DIR/hetzner_home"
+mkdir -p "$HETZNER_HOME/.config/chezmoi"
+cat << 'EOF' > "$HETZNER_HOME/.config/chezmoi/chezmoi.toml"
+[data]
+  machine = "hetzner"
+  hostname = "aslan"
+  is_lenovo = false
+  is_cloudtop = false
+  is_macbook = false
+  is_hp = false
+  is_hetzner = true
+  is_server = true
+  is_linux = true
+  is_arch = true
+  has_wayland = false
+  has_battery = false
+EOF
+
+run_linux_deploy() {
+  HOME="$NON_HETZNER_HOME" XDG_CONFIG_HOME="$NON_HETZNER_HOME/.config" "$@"
+}
+
 SOURCE_DIR="$TEST_DIR/source"
 TARGET_DIR="$TEST_DIR/target"
 
@@ -130,7 +171,7 @@ echo "Test 3: Identical files report no changes"
 echo "test-clean" > "$SOURCE_DIR/system/etc/test-config/clean.conf"
 echo "test-clean" > "$TARGET_DIR/etc/test-config/clean.conf"
 
-out="$(SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" --dry-run)"
+out="$(run_linux_deploy env SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" --dry-run)"
 assert_contains "clean reports no changes" "No system file changes detected." "$out"
 
 # Test 4: Modified file reports unified diff and zero mutations
@@ -138,7 +179,7 @@ echo "Test 4: Modified file unified diff and zero mutations"
 echo -e "first line\nsecond line\nthird line" > "$TARGET_DIR/etc/test-config/mod.conf"
 echo -e "first line\nmodified line\nthird line" > "$SOURCE_DIR/system/etc/test-config/mod.conf"
 
-out="$(SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" --dry-run)"
+out="$(run_linux_deploy env SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" --dry-run)"
 assert_contains "shows diff header" "diff --git a/etc/test-config/mod.conf b/etc/test-config/mod.conf" "$out"
 assert_contains "shows removed line" "-second line" "$out"
 assert_contains "shows added line" "+modified line" "$out"
@@ -152,7 +193,7 @@ assert_contains "target file preserved unchanged" "second line" "$target_content
 echo "Test 5: New file shows diff from /dev/null and is not created"
 echo -e "new content line 1\nnew content line 2" > "$SOURCE_DIR/system/etc/test-config/new.conf"
 
-out="$(SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" -n)"
+out="$(run_linux_deploy env SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" -n)"
 assert_contains "shows new file header" "diff --git a/etc/test-config/new.conf b/etc/test-config/new.conf" "$out"
 assert_contains "shows new file mode" "new file mode 100644 (root:root)" "$out"
 assert_contains "shows dev null diff" "--- /dev/null" "$out"
@@ -176,7 +217,7 @@ echo "perm-test" > "$SOURCE_DIR/system/etc/test-config/perm.conf"
 echo "perm-test" > "$TARGET_DIR/etc/test-config/perm.conf"
 chmod 600 "$TARGET_DIR/etc/test-config/perm.conf"
 
-out="$(SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" --dry-run)"
+out="$(run_linux_deploy env SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" --dry-run)"
 assert_contains "reports mode change" "mode: 600 -> 644" "$out"
 assert_contains "notes content unchanged" "(contents unchanged)" "$out"
 
@@ -185,17 +226,17 @@ assert_eq "target mode remains 600" "600" "$target_mode"
 
 # Test 7: DRY_RUN=1 environment variable activates dry-run
 echo "Test 7: DRY_RUN=1 environment variable triggers dry run"
-out="$(DRY_RUN=1 SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN")"
+out="$(run_linux_deploy env DRY_RUN=1 SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN")"
 assert_contains "env var activates dry run" "No system changes applied." "$out"
 
 # Test 8: SYSTEM_DEPLOY_DRY_RUN=1 environment variable activates dry-run
 echo "Test 8: SYSTEM_DEPLOY_DRY_RUN=1 triggers dry run"
-out="$(SYSTEM_DEPLOY_DRY_RUN=1 SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN")"
+out="$(run_linux_deploy env SYSTEM_DEPLOY_DRY_RUN=1 SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN")"
 assert_contains "env var activates dry run" "No system changes applied." "$out"
 
 # Test 9: Live deploy applies changes when not in dry run
 echo "Test 9: Live deploy writes changes to target"
-out="$(SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN")"
+out="$(run_linux_deploy env SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN")"
 assert_contains "reports system file changed" "System file changed: /etc/test-config/mod.conf" "$out"
 
 target_content_after="$(cat "$TARGET_DIR/etc/test-config/mod.conf")"
@@ -235,87 +276,68 @@ custom_out="$(SYSTEM_SOURCE_DIR="$CUSTOM_SOURCE" "$DEPLOY_BIN")"
 assert_contains "custom SYSTEM_SOURCE_DIR honored" "CUSTOM_SOURCE_DEPLOY_RUN" "$custom_out"
 
 # Test 12: Avoid redundant chmod/chown on unchanged files when metadata is already correct
-echo "Test 12: Avoid redundant chmod/chown when metadata is already correct"
+echo "Test 12: Avoid redundant chmod/chown when metadata already matches"
 chmod 644 "$TARGET_DIR/etc/test-config/clean.conf"
 ctime_before="$(stat -c "%Z" "$TARGET_DIR/etc/test-config/clean.conf")"
 sleep 1
-SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" >/dev/null
+run_linux_deploy env SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" >/dev/null
 ctime_after="$(stat -c "%Z" "$TARGET_DIR/etc/test-config/clean.conf")"
 assert_eq "file ctime preserved when metadata already matches" "$ctime_before" "$ctime_after"
 
 # When metadata differs, live deploy updates permissions
 chmod 600 "$TARGET_DIR/etc/test-config/clean.conf"
-SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" >/dev/null
+run_linux_deploy env SYSTEM_SOURCE_DIR="$SOURCE_DIR" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DEPLOY_BIN" >/dev/null
 mode_after="$(stat -c "%a" "$TARGET_DIR/etc/test-config/clean.conf")"
 assert_eq "file mode updated when metadata differed" "644" "$mode_after"
 
-# Test 13: Genuine decommissioned target is reported in dry run and removed in live mode
-if grep -q "report_stale" <<< "$check_rendered"; then
-  echo "Test 13: Genuine decommissioned target reported in dry-run and removed in live mode"
-  DECOM_SRC="$TEST_DIR/decom_src"
-  DECOM_TGT="$TEST_DIR/decom_tgt"
-  mkdir -p "$DECOM_SRC/system/hetzner" # No transmission configs in source
-  mkdir -p "$DECOM_TGT/etc/systemd/system/transmission-daemon.service.d"
-  echo "stale daemon dropin" > "$DECOM_TGT/etc/systemd/system/transmission-daemon.service.d/override.conf"
+# Test 13: is_hetzner (aslan) skips all system deployment without mutating DEST_ROOT or calling sudo
+echo "Test 13: is_hetzner skips all system deployment (zero DEST_ROOT mutations, no sudo)"
+HETZNER_SRC="$TEST_DIR/hetzner_src"
+HETZNER_TGT="$TEST_DIR/hetzner_tgt"
+mkdir -p "$HETZNER_SRC/system/etc/zsh" "$HETZNER_SRC/system/arch/etc"
+mkdir -p "$HETZNER_TGT/etc/systemd/system/transmission.service.d" "$HETZNER_TGT/etc/systemd/system/transmission-daemon.service.d"
+echo "zshenv-content" > "$HETZNER_SRC/system/etc/zsh/zshenv"
+echo "pacman-content" > "$HETZNER_SRC/system/arch/etc/pacman.conf"
+cp "$REPO_ROOT/run_after_system-deploy.sh.tmpl" "$HETZNER_SRC/run_after_system-deploy.sh.tmpl"
+echo "existing override" > "$HETZNER_TGT/etc/systemd/system/transmission.service.d/override.conf"
+echo "existing daemon override" > "$HETZNER_TGT/etc/systemd/system/transmission-daemon.service.d/override.conf"
 
-  # Dry-run
-  out_decom_dry="$(SYSTEM_SOURCE_DIR="$DECOM_SRC" SYSTEM_TARGET_DIR="$DECOM_TGT" "$DEPLOY_BIN" --dry-run)"
-  assert_contains "previews transmission daemon dropin removal" "[dry-run] would remove decommissioned server config: /etc/systemd/system/transmission-daemon.service.d" "$out_decom_dry"
-
-  # Target files must NOT be deleted in dry-run
-  if [ -f "$DECOM_TGT/etc/systemd/system/transmission-daemon.service.d/override.conf" ]; then
-    echo "  PASS: transmission configs preserved during dry run"
-    passes=$((passes + 1))
-  else
-    echo "  FAIL: transmission configs were deleted during dry run"
-    failures=$((failures + 1))
-  fi
-
-  # Live mode: files are deleted
-  out_decom_live="$(SYSTEM_SOURCE_DIR="$DECOM_SRC" SYSTEM_TARGET_DIR="$DECOM_TGT" "$DEPLOY_BIN")"
-  assert_contains "reports live removal of daemon dropin" "Removing decommissioned server config: /etc/systemd/system/transmission-daemon.service.d" "$out_decom_live"
-  if [ ! -e "$DECOM_TGT/etc/systemd/system/transmission-daemon.service.d" ]; then
-    echo "  PASS: transmission configs removed during live deploy"
-    passes=$((passes + 1))
-  else
-    echo "  FAIL: transmission configs were not removed during live deploy"
-    failures=$((failures + 1))
-  fi
-fi
-
-# Test 14: Non-writable DEST_ROOT cannot escape to host /etc or call sudo
-if grep -q "report_stale" <<< "$check_rendered"; then
-  echo "Test 14: Non-writable DEST_ROOT cannot escape to host /etc or call sudo"
-  RO_TGT="$TEST_DIR/ro_tgt"
-  mkdir -p "$RO_TGT/etc/systemd/system/transmission-daemon.service.d"
-  echo "stale daemon dropin" > "$RO_TGT/etc/systemd/system/transmission-daemon.service.d/override.conf"
-  # Make directory non-writable so rm -rf fails inside target
-  chmod 555 "$RO_TGT/etc/systemd/system"
-
-  SUDO_LOG="$TEST_DIR/sudo_invocations.log"
-  MOCK_BIN_RO="$TEST_DIR/mock_bin_ro"
-  mkdir -p "$MOCK_BIN_RO"
-  cat << EOF > "$MOCK_BIN_RO/sudo"
+SUDO_LOG="$TEST_DIR/sudo_invocations.log"
+MOCK_BIN_SUDO="$TEST_DIR/mock_bin_sudo"
+mkdir -p "$MOCK_BIN_SUDO"
+cat << EOF > "$MOCK_BIN_SUDO/sudo"
 #!/bin/bash
 echo "SUDO_CALLED: \$*" >> "$SUDO_LOG"
 exit 1
 EOF
-  chmod +x "$MOCK_BIN_RO/sudo"
+chmod +x "$MOCK_BIN_SUDO/sudo"
 
-  set +e
-  ro_out="$(PATH="$MOCK_BIN_RO:$PATH" SYSTEM_SOURCE_DIR="$DECOM_SRC" SYSTEM_TARGET_DIR="$RO_TGT" "$DEPLOY_BIN" 2>&1)"
-  set -euo pipefail
+hetzner_skip_dry="$(HOME="$HETZNER_HOME" XDG_CONFIG_HOME="$HETZNER_HOME/.config" PATH="$MOCK_BIN_SUDO:$PATH" SYSTEM_SOURCE_DIR="$HETZNER_SRC" SYSTEM_TARGET_DIR="$HETZNER_TGT" "$DEPLOY_BIN" --dry-run)"
+assert_contains "hetzner dry-run mentions archnet-cfg ownership" "owned by archnet-cfg" "$hetzner_skip_dry"
 
-  chmod 755 "$RO_TGT/etc/systemd/system"
+hetzner_skip_live="$(HOME="$HETZNER_HOME" XDG_CONFIG_HOME="$HETZNER_HOME/.config" PATH="$MOCK_BIN_SUDO:$PATH" SYSTEM_SOURCE_DIR="$HETZNER_SRC" SYSTEM_TARGET_DIR="$HETZNER_TGT" "$DEPLOY_BIN")"
+assert_contains "hetzner live mentions archnet-cfg ownership" "owned by archnet-cfg" "$hetzner_skip_live"
 
-  if [ -f "$SUDO_LOG" ]; then
-    echo "  FAIL: sudo was called during execution with non-writable DEST_ROOT: $(cat "$SUDO_LOG")"
-    failures=$((failures + 1))
-  else
-    echo "  PASS: sudo was never called when DEST_ROOT was non-writable"
-    passes=$((passes + 1))
-  fi
-  assert_not_contains "host /etc never referenced in destructive command" "rm -rf /etc" "$ro_out"
+if [ ! -e "$HETZNER_TGT/etc/zsh/zshenv" ] && [ ! -e "$HETZNER_TGT/etc/pacman.conf" ]; then
+  echo "  PASS: hetzner skipped deploying system/ and system/arch/"
+  passes=$((passes + 1))
+else
+  echo "  FAIL: hetzner unexpectedly wrote system files into DEST_ROOT"
+  failures=$((failures + 1))
+fi
+if [ -f "$HETZNER_TGT/etc/systemd/system/transmission.service.d/override.conf" ] && [ -f "$HETZNER_TGT/etc/systemd/system/transmission-daemon.service.d/override.conf" ]; then
+  echo "  PASS: hetzner preserved existing transmission drop-ins"
+  passes=$((passes + 1))
+else
+  echo "  FAIL: hetzner removed transmission drop-ins"
+  failures=$((failures + 1))
+fi
+if [ -f "$SUDO_LOG" ]; then
+  echo "  FAIL: sudo was called on hetzner: $(cat "$SUDO_LOG")"
+  failures=$((failures + 1))
+else
+  echo "  PASS: sudo was never called on hetzner"
+  passes=$((passes + 1))
 fi
 
 # Setup mock environment for worktree and protocol tests
@@ -358,7 +380,7 @@ echo "feature-wt-content" > "$FEATURE_WT/system/etc/test-config/feat-wt.conf"
 echo "Test 16: Installed wrapper inside worktree resolves worktree source instead of chezmoi source-path"
 wt_out="$(
   cd "$FEATURE_WT"
-  PATH="$MOCK_BIN:$PATH" SYSTEM_TARGET_DIR="$TARGET_DIR" "$INSTALLED_BIN/system-deploy.sh" --dry-run
+  run_linux_deploy env PATH="$MOCK_BIN:$PATH" SYSTEM_TARGET_DIR="$TARGET_DIR" "$INSTALLED_BIN/system-deploy.sh" --dry-run
 )"
 assert_contains "worktree source diff shown" "feat-wt.conf" "$wt_out"
 assert_contains "dry-run summary shown" "No system changes applied." "$wt_out"
@@ -371,7 +393,7 @@ mkdir -p "$OUTSIDE_DIR"
 set +e
 legacy_out="$(
   cd "$OUTSIDE_DIR"
-  PATH="$MOCK_BIN:$PATH" SYSTEM_TARGET_DIR="$TARGET_DIR" "$INSTALLED_BIN/system-deploy.sh" --dry-run 2>&1
+  run_linux_deploy env PATH="$MOCK_BIN:$PATH" SYSTEM_TARGET_DIR="$TARGET_DIR" "$INSTALLED_BIN/system-deploy.sh" --dry-run 2>&1
 )"
 legacy_status=$?
 set -euo pipefail
@@ -407,7 +429,7 @@ chmod +x "$MOCK_BIN/chezmoi"
 DRY_APPLY_BIN="$REPO_ROOT/bin/executable_chezmoi-dry-apply"
 dry_apply_out="$(
   cd "$FEATURE_WT"
-  PATH="$MOCK_BIN:$PATH" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DRY_APPLY_BIN"
+  run_linux_deploy env PATH="$MOCK_BIN:$PATH" SYSTEM_TARGET_DIR="$TARGET_DIR" "$DRY_APPLY_BIN"
 )"
 chezmoi_log_content="$(cat "$CHEZMOI_LOG")"
 assert_contains "chezmoi apply received worktree source" "-S $FEATURE_WT apply --dry-run" "$chezmoi_log_content"
@@ -421,18 +443,21 @@ assert_contains "macbook template creates parent dirs with mkdir -p" "mkdir -p" 
 
 hetzner_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":false,"is_linux":true,"is_arch":true,"is_hetzner":true}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
 HETZNER_TARGET="$TEST_DIR/hetzner_target"
-mkdir -p "$HETZNER_TARGET"
+mkdir -p "$HETZNER_TARGET/etc/systemd/system/transmission.service.d"
+echo "preserve" > "$HETZNER_TARGET/etc/systemd/system/transmission.service.d/override.conf"
 hetzner_dry="$(SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$HETZNER_TARGET" bash -s -- --dry-run <<< "$hetzner_rendered")"
-hetzner_pacman_diff_count="$(grep -c "diff --git a/etc/pacman.conf b/etc/pacman.conf" <<< "$hetzner_dry" || true)"
-assert_eq "hetzner dry-run diffs /etc/pacman.conf exactly once" "1" "$hetzner_pacman_diff_count"
+assert_contains "hetzner dry-run skips with archnet-cfg message" "owned by archnet-cfg" "$hetzner_dry"
+assert_not_contains "hetzner dry-run does not diff /etc/pacman.conf" "diff --git a/etc/pacman.conf b/etc/pacman.conf" "$hetzner_dry"
 
 hetzner_live="$(SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$HETZNER_TARGET" bash -s <<< "$hetzner_rendered")"
-hetzner_pacman_install_count="$(grep -c "System file changed: /etc/pacman.conf" <<< "$hetzner_live" || true)"
-assert_eq "hetzner live installs /etc/pacman.conf exactly once" "1" "$hetzner_pacman_install_count"
-hetzner_pacman_content="$(cat "$HETZNER_TARGET/etc/pacman.conf")"
-assert_contains "hetzner pacman.conf disables core-testing" "#[core-testing]" "$hetzner_pacman_content"
-assert_contains "hetzner pacman.conf disables multilib-testing" "#[multilib-testing]" "$hetzner_pacman_content"
-assert_not_contains "hetzner pacman.conf has no enabled core-testing" $'\n[core-testing]' "$hetzner_pacman_content"
+assert_contains "hetzner live skips with archnet-cfg message" "owned by archnet-cfg" "$hetzner_live"
+if [ ! -e "$HETZNER_TARGET/etc/pacman.conf" ] && [ ! -e "$HETZNER_TARGET/etc/zsh/zshenv" ] && [ -f "$HETZNER_TARGET/etc/systemd/system/transmission.service.d/override.conf" ]; then
+  echo "  PASS: hetzner live made zero system changes under DEST_ROOT"
+  passes=$((passes + 1))
+else
+  echo "  FAIL: hetzner live modified DEST_ROOT"
+  failures=$((failures + 1))
+fi
 
 lenovo_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":false,"is_linux":true,"is_arch":true,"is_hetzner":false}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
 LENOVO_TARGET="$TEST_DIR/lenovo_target"
@@ -441,6 +466,13 @@ SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$LENOVO_TARGET" bash -s <<< "$
 lenovo_pacman_content="$(cat "$LENOVO_TARGET/etc/pacman.conf")"
 assert_contains "lenovo pacman.conf enables core-testing" $'\n[core-testing]' "$lenovo_pacman_content"
 assert_contains "lenovo pacman.conf enables multilib-testing" $'\n[multilib-testing]' "$lenovo_pacman_content"
+if [ -f "$LENOVO_TARGET/etc/zsh/zshenv" ]; then
+  echo "  PASS: lenovo deploys common /etc/zsh/zshenv"
+  passes=$((passes + 1))
+else
+  echo "  FAIL: lenovo missed /etc/zsh/zshenv"
+  failures=$((failures + 1))
+fi
 
 # Unreadable target returns unverified in dry-run without counting as confirmed diff
 UNREAD_SRC="$TEST_DIR/unread_src"
@@ -455,7 +487,7 @@ chmod +x "$MOCK_STAT_BIN/stat"
 echo "secret" > "$UNREAD_SRC/system/etc/secret.conf"
 echo "secret" > "$UNREAD_TGT/etc/secret.conf"
 chmod 000 "$UNREAD_TGT/etc/secret.conf"
-unread_dry="$(PATH="$MOCK_STAT_BIN:$PATH" SYSTEM_SOURCE_DIR="$UNREAD_SRC" SYSTEM_TARGET_DIR="$UNREAD_TGT" "$DEPLOY_BIN" --dry-run)"
+unread_dry="$(run_linux_deploy env PATH="$MOCK_STAT_BIN:$PATH" SYSTEM_SOURCE_DIR="$UNREAD_SRC" SYSTEM_TARGET_DIR="$UNREAD_TGT" "$DEPLOY_BIN" --dry-run)"
 chmod 644 "$UNREAD_TGT/etc/secret.conf"
 assert_contains "unreadable target reports unverified (needs sudo)" "unverified (needs sudo)" "$unread_dry"
 assert_contains "unreadable target is not counted as confirmed diff" "No system file changes detected." "$unread_dry"

@@ -5,8 +5,7 @@ set -euo pipefail
 
 CHEZMOI_SOURCE="${SYSTEM_SOURCE_DIR:-{{ .chezmoi.sourceDir }}}"
 SYSTEM_DIR="$CHEZMOI_SOURCE/system"
-{{ if .is_linux -}}
-SERVER_DIR="$SYSTEM_DIR/hetzner"
+{{ if and .is_linux (not .is_hetzner) -}}
 ARCH_DIR="$SYSTEM_DIR/arch"
 MAC_SYSTEM_DIR="$SYSTEM_DIR/macos"
 {{ end -}}
@@ -37,16 +36,14 @@ while [ $# -gt 0 ]; do
       fi
       CHEZMOI_SOURCE="$2"
       SYSTEM_DIR="$CHEZMOI_SOURCE/system"
-{{ if .is_linux }}      SERVER_DIR="$SYSTEM_DIR/hetzner"
-      ARCH_DIR="$SYSTEM_DIR/arch"
+{{ if and .is_linux (not .is_hetzner) }}      ARCH_DIR="$SYSTEM_DIR/arch"
       MAC_SYSTEM_DIR="$SYSTEM_DIR/macos"
 {{ end }}      shift 2
       ;;
     --source=*)
       CHEZMOI_SOURCE="${1#*=}"
       SYSTEM_DIR="$CHEZMOI_SOURCE/system"
-{{ if .is_linux }}      SERVER_DIR="$SYSTEM_DIR/hetzner"
-      ARCH_DIR="$SYSTEM_DIR/arch"
+{{ if and .is_linux (not .is_hetzner) }}      ARCH_DIR="$SYSTEM_DIR/arch"
       MAC_SYSTEM_DIR="$SYSTEM_DIR/macos"
 {{ end }}      shift
       ;;
@@ -69,6 +66,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+{{ if .is_hetzner -}}
+# aslan system-level /etc and system units are owned by archnet-cfg; dots is user-only there.
+echo "Skipping system deployment on aslan: system-level /etc and system units are owned by archnet-cfg."
+exit 0
+{{ else -}}
 [ ! -d "$SYSTEM_DIR" ] && exit 0
 
 target_exists() {
@@ -139,15 +141,6 @@ install_file() {
 {{ end }}
   local dest="$DEST_ROOT$rel_dest"
   local display_path="$rel_dest"
-
-  case "$display_path" in
-    /etc/grafana.ini)
-      mode=640
-      if getent group grafana >/dev/null 2>&1; then
-        group=grafana
-      fi
-      ;;
-  esac
 
   local is_new=0
   if ! target_exists "$dest"; then
@@ -288,9 +281,6 @@ deploy_tree() {
   done
   while IFS= read -r -d '' src; do
     local rel="${src#"$source_root"}"
-    if [ -n "${OVERRIDE_DIR:-}" ] && [ -f "$OVERRIDE_DIR$rel" ]; then
-      continue
-    fi
     install_file "$src" "$rel" || return 1
   done < <(find "${find_args[@]}" -print0)
 }
@@ -300,93 +290,13 @@ deploy_tree() {
 MAC_SYSTEM_DIR="$SYSTEM_DIR/macos"
 install_file "$MAC_SYSTEM_DIR/etc/zshenv" /etc/zshenv
 {{ else -}}
-# Common system files are always deployed. Subtrees for specific hosts/distros
-# (hetzner, arch) and macos are excluded from this pass.
-deploy_tree "$SYSTEM_DIR" "$SERVER_DIR" "$ARCH_DIR" "$MAC_SYSTEM_DIR"
+# Common system files are always deployed. Subtrees for arch and macos are
+# excluded from this pass.
+deploy_tree "$SYSTEM_DIR" "$ARCH_DIR" "$MAC_SYSTEM_DIR"
 
 {{ if .is_arch -}}
 if [ -d "$ARCH_DIR" ]; then
-{{ if .is_hetzner -}}
-  OVERRIDE_DIR="$SERVER_DIR"
   deploy_tree "$ARCH_DIR"
-  OVERRIDE_DIR=""
-{{ else -}}
-  deploy_tree "$ARCH_DIR"
-{{ end -}}
-fi
-{{ end -}}
-
-{{ if .is_hetzner -}}
-if [ -d "$SERVER_DIR" ]; then
-  deploy_tree "$SERVER_DIR"
-
-  # Clean up decommissioned server configurations only when absent from source
-  decommissioned_configs=(
-    /etc/systemd/system/transmission.service.d
-    /etc/systemd/system/transmission-daemon.service.d
-  )
-
-  for stale in "${decommissioned_configs[@]}"; do
-    if [ -e "$SERVER_DIR$stale" ]; then
-      continue
-    fi
-    target_stale="$DEST_ROOT$stale"
-    if target_exists "$target_stale"; then
-      if [ "$dry_run" -eq 1 ]; then
-        echo "[dry-run] would remove decommissioned server config: $stale"
-        changed_files=$((changed_files + 1))
-      else
-        echo "Removing decommissioned server config: $stale"
-        if [ -n "$DEST_ROOT" ]; then
-          if ! rm -rf "$target_stale"; then
-            echo "ERROR: failed to remove $target_stale" >&2
-            exit 1
-          fi
-        else
-          if ! sudo rm -rf "$target_stale"; then
-            echo "ERROR: failed to remove $target_stale" >&2
-            exit 1
-          fi
-        fi
-      fi
-    fi
-  done
-
-  # Report files from managed server directories that are no longer in this
-  # source tree. They are intentionally not removed automatically because some
-  # may have been installed by the distribution or another service.
-  report_stale() {
-    local source_dir="$1" target_dir="$2"
-    local full_target="$DEST_ROOT$target_dir"
-    [ -d "$full_target" ] || return 0
-    while IFS= read -r -d '' dest; do
-      local rel="${dest#"$full_target/"}"
-      # This is an Arch-provided baseline, not a repository-managed file.
-      if [ "$target_dir" = "/etc/ssh/sshd_config.d" ] && [ "$rel" = "99-archlinux.conf" ]; then
-        continue
-      fi
-      local clean_dest="${dest#"$DEST_ROOT"}"
-      for dec in "${decommissioned_configs[@]}"; do
-        if [ "$clean_dest" = "$dec" ] || [[ "$clean_dest" == "$dec/"* ]]; then
-          continue 2
-        fi
-      done
-      if [ ! -f "$source_dir/$rel" ]; then
-        echo "WARN: stale unmanaged server file remains: $clean_dest"
-      fi
-    done < <(
-      if [ -n "$DEST_ROOT" ]; then
-        find "$full_target" -type f -print0 2>/dev/null
-      elif [ "$dry_run" -eq 1 ]; then
-        sudo -n find "$full_target" -type f -print0 2>/dev/null || find "$full_target" -type f -print0 2>/dev/null || true
-      else
-        sudo find "$full_target" -type f -print0 2>/dev/null
-      fi
-    )
-  }
-
-  report_stale "$SERVER_DIR/etc/fail2ban/jail.d" /etc/fail2ban/jail.d
-  report_stale "$SERVER_DIR/etc/ssh/sshd_config.d" /etc/ssh/sshd_config.d
 fi
 {{ end -}}
 {{ end -}}
@@ -399,4 +309,5 @@ if [ "$dry_run" -eq 1 ]; then
     echo "[dry-run] $changed_files system file(s) would be changed. No system changes applied."
   fi
 fi
+{{ end -}}
 {{ end -}}
