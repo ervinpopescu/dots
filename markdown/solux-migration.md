@@ -47,7 +47,7 @@ just deploy
 
 ### Step 3: Deploy Nginx Configurations and Reload
 
-Use the private archnet-cfg repository's `deploy.sh` to deploy the Nginx
+Use the archnet-cfg repository's `deploy.sh` to deploy the Nginx
 configuration and reload Nginx safely.
 
 ### Step 4: Verify Deployment
