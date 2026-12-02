@@ -22,19 +22,30 @@ private host metadata to this public repository.
 
 ### Dots-owned policy
 
-The tracked user configuration and `system/` policy remain owned here. This
-includes the Aslan-specific Grafana, SSH, Prometheus, Fail2ban, Calibre, and
-systemd policy already present in the source. Duplicate or transitional data
-in another source is not a reason to migrate, delete, or change either copy;
-that requires a separate reviewed ownership decision.
+- **`lenovo`, `hp`, `cloudtop`, and `macbook`**: this repository owns both user
+  dotfiles and its tracked `system/` policy (`system/`, `system/arch/`, and
+  `system/macos/`).
+- **`aslan` (`hetzner` profile)**: this repository owns only user dotfiles
+  (`~/.config`, shell dotfiles, `~/bin`) and user systemd units under
+  `~/.config/systemd/user/*`. `run_after_system-deploy.sh.tmpl` skips all
+  system deployment when `.is_hetzner` is true.
 
-### Installed host web serving
+### Aslan system configuration and web serving (`archnet-cfg`)
 
-`archnet-cfg` owns the installed host Nginx configuration under `/etc/nginx`
-and the static pages under `/www/data`. It is the reviewed deployment owner
-for those paths. This repository must not add host Nginx vhosts/fragments or
-`/www/data` pages, and application repositories must not install those files
-as part of their normal Aslan deployment.
+`archnet-cfg` is the single reviewed deployment owner for all `aslan`
+system-level configuration under `/etc`, system systemd units under
+`/etc/systemd/system/*`, host Nginx under `/etc/nginx`, and static pages under
+`/www/data`. This repository must not deploy `/etc` files or system units on
+`aslan`, and application repositories must not install host Nginx or `/etc`
+policy as part of their normal Aslan deployment.
+
+> **Merge hold & branch conflict:** This `dots` user-only-on-`aslan` change
+> must NOT be merged or applied until `archnet-cfg` has consolidated `aslan`
+> system files and completed `sudo ./deploy.sh --bootstrap` on `aslan`. In
+> addition, the unmerged `migration/nix-home-manager` branch still carries
+> `nix/system/aslan.nix` (and `system/hetzner/`) and conflicts with this
+> `archnet-cfg` system-ownership split; reconcile that branch before merging or
+> applying it on `aslan`.
 
 Application repositories may own application code, static artifact promotion,
 or service definitions when their own deployment contract and tests establish

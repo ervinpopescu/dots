@@ -87,13 +87,11 @@ dots/                              # chezmoi source directory
 │   ├── config
 │   └── config.d/                  # host-specific SSH configs
 │
-├── system/                        # System-level configs, deployed via run_after_ script (preview: chezmoi-dry-apply or system-deploy.sh -n)
-│   ├── arch/                      # Arch-only system configuration
+├── system/                        # System-level configs for non-aslan hosts, deployed via run_after_ script (preview: chezmoi-dry-apply or system-deploy.sh -n)
+│   ├── arch/                      # Arch-only system configuration (skipped on aslan)
 │   │   └── etc/                   # pacman.conf, reflector.conf, zsh/zprofile
 │   ├── etc/
 │   │   └── zsh/zshenv             # Sets ZDOTDIR system-wide
-│   ├── hetzner/                   # Aslan-only server configuration
-│   │   └── etc/                   # Fail2ban, Grafana, Prometheus, SSH, sysctl, systemd overrides
 │   ├── macos/
 │   │   └── etc/zshenv             # macOS global zsh startup file
 │   └── usr/lib/python3.11/        # Custom Python logging library

@@ -76,6 +76,10 @@ ISOLATED_SYS_TARGET="$TEST_DIR/sys_target"
 
 mkdir -p "$ISOLATED_SOURCE" "$ISOLATED_DEST" "$ISOLATED_SYS_TARGET"
 
+run_profile_dry_apply() {
+  "$@"
+}
+
 profile_is_macbook="$(chezmoi -S "$REPO_ROOT" execute-template '{{ .is_macbook }}')"
 if [ "$profile_is_macbook" = "true" ]; then
   echo "Test: macOS XDG environment renders tool configuration"
@@ -87,6 +91,47 @@ if [ "$profile_is_macbook" = "true" ]; then
   system_target_file="$ISOLATED_SYS_TARGET/etc/zshenv"
   system_diff_header="diff --git a/etc/zshenv b/etc/zshenv"
 else
+  # Isolated non-hetzner Arch profile so user+system preview tests pass on aslan too.
+  NON_HETZNER_HOME="$TEST_DIR/non_hetzner_home"
+  mkdir -p "$NON_HETZNER_HOME/.config/chezmoi"
+  cat << 'EOF' > "$NON_HETZNER_HOME/.config/chezmoi/chezmoi.toml"
+[data]
+  machine = "lenovo"
+  hostname = "lenovo"
+  is_lenovo = true
+  is_cloudtop = false
+  is_macbook = false
+  is_hp = false
+  is_hetzner = false
+  is_server = false
+  is_linux = true
+  is_arch = true
+  has_wayland = true
+  has_battery = true
+EOF
+
+  HETZNER_HOME="$TEST_DIR/hetzner_home"
+  mkdir -p "$HETZNER_HOME/.config/chezmoi"
+  cat << 'EOF' > "$HETZNER_HOME/.config/chezmoi/chezmoi.toml"
+[data]
+  machine = "hetzner"
+  hostname = "aslan"
+  is_lenovo = false
+  is_cloudtop = false
+  is_macbook = false
+  is_hp = false
+  is_hetzner = true
+  is_server = true
+  is_linux = true
+  is_arch = true
+  has_wayland = false
+  has_battery = false
+EOF
+
+  run_profile_dry_apply() {
+    HOME="$NON_HETZNER_HOME" XDG_CONFIG_HOME="$NON_HETZNER_HOME/.config" "$@"
+  }
+
   system_source_file="$ISOLATED_SOURCE/system/etc/test-config/test.conf"
   system_target_file="$ISOLATED_SYS_TARGET/etc/test-config/test.conf"
   system_diff_header="diff --git a/etc/test-config/test.conf b/etc/test-config/test.conf"
@@ -117,7 +162,7 @@ chmod +x "$ISOLATED_SOURCE/bin/executable_system-deploy.sh"
 
 # Test 3: chezmoi-dry-apply previews BOTH user dotfiles and system deploy
 echo "Test 3: Previews both user dotfiles and system changes without mutating either"
-out="$(SYSTEM_TARGET_DIR="$ISOLATED_SYS_TARGET" "$DRY_APPLY_BIN" -S "$ISOLATED_SOURCE" -D "$ISOLATED_DEST")"
+out="$(run_profile_dry_apply env SYSTEM_TARGET_DIR="$ISOLATED_SYS_TARGET" "$DRY_APPLY_BIN" -S "$ISOLATED_SOURCE" -D "$ISOLATED_DEST")"
 
 assert_contains "shows dotfile diff header" "diff --git a/.config/testapp/config.txt b/.config/testapp/config.txt" "$out"
 assert_contains "shows dotfile diff addition" "+modified-dotfile" "$out"
@@ -138,7 +183,7 @@ echo "Test 4: Clean state reports no changes"
 echo "modified-dotfile" > "$ISOLATED_DEST/.config/testapp/config.txt"
 echo "modified-sys" > "$system_target_file"
 
-clean_out="$(SYSTEM_TARGET_DIR="$ISOLATED_SYS_TARGET" "$DRY_APPLY_BIN" -S "$ISOLATED_SOURCE" -D "$ISOLATED_DEST")"
+clean_out="$(run_profile_dry_apply env SYSTEM_TARGET_DIR="$ISOLATED_SYS_TARGET" "$DRY_APPLY_BIN" -S "$ISOLATED_SOURCE" -D "$ISOLATED_DEST")"
 assert_contains "reports no system file changes" "No system file changes detected." "$clean_out"
 
 # Test 5: Target argument forwarding
@@ -148,7 +193,7 @@ mkdir -p "$ISOLATED_SOURCE/dot_config/otherapp" "$ISOLATED_DEST/.config/otherapp
 echo "other-original" > "$ISOLATED_DEST/.config/otherapp/other.txt"
 echo "other-modified" > "$ISOLATED_SOURCE/dot_config/otherapp/other.txt"
 
-target_out="$(SYSTEM_TARGET_DIR="$ISOLATED_SYS_TARGET" "$DRY_APPLY_BIN" -S "$ISOLATED_SOURCE" -D "$ISOLATED_DEST" "$ISOLATED_DEST/.config/otherapp/other.txt")"
+target_out="$(run_profile_dry_apply env SYSTEM_TARGET_DIR="$ISOLATED_SYS_TARGET" "$DRY_APPLY_BIN" -S "$ISOLATED_SOURCE" -D "$ISOLATED_DEST" "$ISOLATED_DEST/.config/otherapp/other.txt")"
 assert_contains "shows specified target diff" ".config/otherapp/other.txt" "$target_out"
 
 # Test 6: SYSTEM_DEPLOY_BIN override honored
@@ -171,6 +216,20 @@ if "$DRY_APPLY_BIN" --invalid-argument-xyz >/dev/null 2>&1; then
 else
   echo "  PASS: invalid chezmoi argument returns non-zero"
   passes=$((passes + 1))
+fi
+
+if [ "$profile_is_macbook" != "true" ]; then
+  # Test 8: is_hetzner previews user dotfiles while skipping system deployment
+  echo "Test 8: is_hetzner previews user dotfiles and skips system deployment"
+  echo "original-dotfile" > "$ISOLATED_DEST/.config/testapp/config.txt"
+  echo "modified-dotfile" > "$ISOLATED_SOURCE/dot_config/testapp/config.txt"
+  echo "original-sys" > "$system_target_file"
+  hetzner_out="$(HOME="$HETZNER_HOME" XDG_CONFIG_HOME="$HETZNER_HOME/.config" SYSTEM_TARGET_DIR="$ISOLATED_SYS_TARGET" "$DRY_APPLY_BIN" -S "$ISOLATED_SOURCE" -D "$ISOLATED_DEST")"
+  assert_contains "hetzner previews dotfile diff" "+modified-dotfile" "$hetzner_out"
+  assert_contains "hetzner skips system deployment with archnet-cfg note" "owned by archnet-cfg" "$hetzner_out"
+  assert_not_contains "hetzner does not diff system files" "+modified-sys" "$hetzner_out"
+  assert_eq "hetzner user target untouched" "original-dotfile" "$(cat "$ISOLATED_DEST/.config/testapp/config.txt")"
+  assert_eq "hetzner system target untouched" "original-sys" "$(cat "$system_target_file")"
 fi
 
 echo ""

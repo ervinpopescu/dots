@@ -14,11 +14,19 @@ stored in `.machine`; it is separate from the hostname in some cases.
 | `hetzner`  | `aslan`    | Arch Linux | yes   | yes    | no      | no      | Headless server configuration            |
 
 `is_arch` is derived from the host operating system, not hardcoded to a
-profile. The `hetzner` profile enables the Aslan-only `system/hetzner/` tree,
-including Fail2ban (with the Nginx jail), monitoring, security, and systemd
-configuration.
-The `system/arch/` tree (`pacman.conf`, `reflector.conf`) is applied only when
-`is_arch` is true.
+profile. On `aslan` (`hetzner` profile), `dots` is user-only (user dotfiles
+and user systemd units under `~/.config/systemd/user/*`), and
+`run_after_system-deploy.sh.tmpl` skips all system deployment because
+`archnet-cfg` owns all `aslan` system-level `/etc` files and system units.
+The `system/` and `system/arch/` (`pacman.conf`, `reflector.conf`,
+`zsh/zprofile`) trees continue to be applied on `lenovo`, `hp`, and `cloudtop`
+(with `system/arch/` gated by `is_arch`), and `system/macos/` is applied on
+`macbook`.
+
+> **Merge hold & branch conflict:** Do not merge or apply the `aslan` user-only
+> split until `archnet-cfg` consolidates `aslan` system files and runs
+> `sudo ./deploy.sh --bootstrap`. The unmerged `migration/nix-home-manager`
+> branch still contains `nix/system/aslan.nix` and conflicts with this boundary.
 
 ## Detection
 
@@ -61,4 +69,6 @@ do not infer server behavior from `is_linux`.
 - `.chrome-remote-desktop-session` is included only for `cloudtop`.
 - GUI-heavy desktop configuration is excluded for `macbook` and `hetzner`.
 - Cloudtop receives the HiDPI/X11 settings and Apigee-related Neovim LSP setup.
-- Aslan receives the `system/hetzner/` runtime configuration.
+- Aslan (`hetzner`) receives user dotfiles and user systemd units
+  (`~/.config/systemd/user/*`) only; `archnet-cfg` owns its `/etc` and system
+  units.

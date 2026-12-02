@@ -16,21 +16,28 @@ chezmoi apply
 
 ## Host configuration ownership
 
-This repository is the source of truth for its user dotfiles and host policy
-under `system/`, including the tracked Aslan service units and package policy
-overrides. Make changes in a dedicated worktree/branch, review the diff, and
-preview with `chezmoi-dry-apply` or `system-deploy.sh --dry-run` before an
-approved deployment. Do not edit the rendered files in `$HOME`, `/etc`, or
-`/usr` directly, and do not apply an unreviewed worktree.
+On `lenovo`, `hp`, `cloudtop`, and `macbook`, this repository owns both user
+dotfiles and its tracked `system/` policy (`system/`, `system/arch/`, and
+`system/macos/`). On `aslan` (`hetzner` profile), this repository is user-only:
+it owns user dotfiles (`~/.config`, shell dotfiles, `~/bin`) and user systemd
+units (`~/.config/systemd/user/*`), while `archnet-cfg` owns all `aslan`
+system-level `/etc` files and system units (`/etc/systemd/system/*`).
+`run_after_system-deploy.sh.tmpl` skips all system deployment when
+`.is_hetzner` is true. Make changes in a dedicated worktree/branch, review the
+diff, and preview with `chezmoi-dry-apply` or `system-deploy.sh --dry-run`
+before an approved deployment. Do not edit rendered files in `$HOME`, `/etc`,
+or `/usr` directly, and do not apply an unreviewed worktree.
 
-The installed host Nginx configuration and `/www/data` belong to
-`archnet-cfg`, not this repository. Do not add Nginx vhosts, fragments, or
-static pages here, and do not treat duplicated Grafana, SSH, Calibre,
-Fail2ban, Prometheus, or systemd policy as permission to migrate or delete
-one source without a separate reviewed ownership decision. Application
-repositories own their application, static artifact, or service definitions
-only where their own deployment contract says they do; they do not install
-Aslan's host Nginx.
+> **Merge hold:** Do not merge or apply this user-only `aslan` change until
+> `archnet-cfg` has consolidated all `aslan` system files and completed
+> `sudo ./deploy.sh --bootstrap` on `aslan`. Note also that the unmerged
+> `migration/nix-home-manager` branch still contains `nix/system/aslan.nix`
+> (and `system/hetzner/`) and conflicts with this `archnet-cfg` system-ownership
+> split until reconciled.
+
+Application repositories own their application, static artifact, or service
+definitions only where their own deployment contract says they do; they do not
+install `aslan`'s host Nginx or `/etc` policy.
 
 The Laura development Cloudflare CIDR include refresh remains the explicit
 generated exception until a reviewed handoff. Its existing validation,
@@ -47,8 +54,9 @@ Secrets are age-encrypted. Place the age key at
 - `dot_config/` - XDG config home (`$HOME/.config`) in chezmoi source layout
 - `bin/` - user scripts for `$HOME/bin` (files prefixed `executable_`)
 - `system/` - system configs for `/etc` and `/usr`, deployed by
-  `run_after_system-deploy.sh.tmpl`; `arch/` and `hetzner/` subtrees are
-  conditionally applied
+  `run_after_system-deploy.sh.tmpl` for `lenovo`, `hp`, `cloudtop`, and
+  `macbook` (`arch/` and `macos/` subtrees are conditionally applied;
+  `.is_hetzner` / `aslan` skips system deployment)
 - `dot_agents/` - shared global agent guidance
 - `dot_pi/` - Pi configuration and private agent files
 - `pkgs` - complete package list
