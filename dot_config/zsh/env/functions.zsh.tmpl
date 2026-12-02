@@ -20,8 +20,8 @@ function mkcd() {
 
 function clear_terminal() {
   {{ if eq .chezmoi.os "darwin" -}}/usr/bin/clear{{- else -}}/bin/clear{{- end }}
-  if [[ -n "${TMUX:-}" ]]; then
-    tmux clearhist
+  if [[ -n "${TMUX:-}" ]] && (( $+commands[tmux] )); then
+    tmux clearhist 2>/dev/null || true
   fi
 }
 

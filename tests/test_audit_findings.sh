@@ -452,4 +452,74 @@ for idx, line in enumerate(lines, 1):
 assert lines[0].split()[1] == "ssh-rsa", f"line 1 must declare ssh-rsa key type: {lines[0]}"
 PY
 
+# Zsh tmux guards tolerate a stale $TMUX (dead server or missing tmux binary).
+chezmoi -S "$REPO_ROOT" execute-template \
+  --override-data '{"is_cloudtop":false,"is_macbook":false,"is_server":false}' \
+  --file "$REPO_ROOT/dot_config/zsh/rc/misc.zsh.tmpl" >"$TMP_DIR/zsh-misc.zsh"
+chezmoi -S "$REPO_ROOT" execute-template \
+  --override-data '{"is_cloudtop":false,"is_macbook":false,"is_server":false}' \
+  --file "$REPO_ROOT/dot_config/zsh/rc/keys.zsh.tmpl" >"$TMP_DIR/zsh-keys.zsh"
+chezmoi -S "$REPO_ROOT" execute-template \
+  --override-data '{"is_cloudtop":false,"is_macbook":false,"is_server":false}' \
+  --file "$REPO_ROOT/dot_config/zsh/env/functions.zsh.tmpl" >"$TMP_DIR/zsh-functions.zsh"
+
+mkdir -p "$TMP_DIR/tmux-dead-bin" "$TMP_DIR/tmux-live-bin" "$TMP_DIR/no-tmux-bin"
+cat >"$TMP_DIR/tmux-dead-bin/tmux" <<'EOF'
+#!/bin/sh
+echo "no server running on /tmp/tmux-test/default" >&2
+exit 1
+EOF
+cat >"$TMP_DIR/tmux-dead-bin/ssh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >"$SSH_LOG"
+EOF
+cat >"$TMP_DIR/tmux-live-bin/tmux" <<'EOF'
+#!/bin/sh
+case "$1" in
+  display-message) printf 'archnet\n' ;;
+  clearhist) printf 'clearhist\n' >>"$TMUX_LOG" ;;
+esac
+EOF
+cp "$TMP_DIR/tmux-dead-bin/ssh" "$TMP_DIR/tmux-live-bin/ssh"
+chmod +x "$TMP_DIR/tmux-dead-bin/tmux" "$TMP_DIR/tmux-dead-bin/ssh" \
+  "$TMP_DIR/tmux-live-bin/tmux" "$TMP_DIR/tmux-live-bin/ssh"
+
+ZSH_BIN="$(command -v zsh)"
+for tmux_path in "$TMP_DIR/tmux-dead-bin" "$TMP_DIR/no-tmux-bin"; do
+  rm -f "$TMP_DIR/ssh-dead.log" "$TMP_DIR/zle-dead.log" "$TMP_DIR/zsh-tmux.err"
+  TERM=xterm PATH="$tmux_path" TMUX="/tmp/tmux-test/default,99999,0" \
+    SSH_LOG="$TMP_DIR/ssh-dead.log" ZLE_LOG="$TMP_DIR/zle-dead.log" \
+    "$ZSH_BIN" -f -c '
+      source "$1"
+      source "$2"
+      clear_terminal >/dev/null || exit 1
+      bindkey() { :; }
+      zle() { [[ "$1" == "clear-screen" ]] && printf "cleared\n" >>"$ZLE_LOG"; }
+      source "$3"
+      _clear_screen_and_tmux || exit 1
+    ' _ "$TMP_DIR/zsh-misc.zsh" "$TMP_DIR/zsh-functions.zsh" "$TMP_DIR/zsh-keys.zsh" \
+    2>"$TMP_DIR/zsh-tmux.err"
+  [ ! -s "$TMP_DIR/zsh-tmux.err" ]
+  [ ! -e "$TMP_DIR/ssh-dead.log" ]
+  grep -Fxq 'cleared' "$TMP_DIR/zle-dead.log"
+done
+
+rm -f "$TMP_DIR/ssh-live.log" "$TMP_DIR/tmux-live.log" "$TMP_DIR/zle-live.log" "$TMP_DIR/zsh-tmux-live.err"
+TERM=xterm PATH="$TMP_DIR/tmux-live-bin" TMUX="/tmp/tmux-test/default,12345,0" \
+  SSH_LOG="$TMP_DIR/ssh-live.log" TMUX_LOG="$TMP_DIR/tmux-live.log" ZLE_LOG="$TMP_DIR/zle-live.log" \
+  "$ZSH_BIN" -f -c '
+    source "$1"
+    source "$2"
+    clear_terminal >/dev/null || exit 1
+    bindkey() { :; }
+    zle() { [[ "$1" == "clear-screen" ]] && printf "cleared\n" >>"$ZLE_LOG"; }
+    source "$3"
+    _clear_screen_and_tmux || exit 1
+  ' _ "$TMP_DIR/zsh-misc.zsh" "$TMP_DIR/zsh-functions.zsh" "$TMP_DIR/zsh-keys.zsh" \
+  2>"$TMP_DIR/zsh-tmux-live.err"
+[ ! -s "$TMP_DIR/zsh-tmux-live.err" ]
+grep -Fxq 'archnet' "$TMP_DIR/ssh-live.log"
+[ "$(wc -l <"$TMP_DIR/tmux-live.log")" -eq 2 ]
+grep -Fxq 'cleared' "$TMP_DIR/zle-live.log"
+
 echo "PASS: audit finding regression checks"
