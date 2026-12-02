@@ -1,8 +1,10 @@
 # Solux Hosting Migration Runbook: Node Preview Daemon to Static Nginx
 
 > Historical runbook: web-serving Nginx configuration and `/www/data` static pages
-> are maintained in the private [archnet-cfg repository](https://github.com/ervinpopescu/archnet-cfg)
+> are maintained in the [archnet-cfg repository](https://github.com/ervinpopescu/archnet-cfg)
 > and deployed there with its own `deploy.sh`; they are not managed by this repository.
+> The manual Nginx commands below preserve migration context and standalone
+> examples; they are not the active deployment method on Aslan.
 
 ## Context
 

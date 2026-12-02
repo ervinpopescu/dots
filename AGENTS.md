@@ -14,6 +14,31 @@ chezmoi init --source /path/to/this/repo   # prompts for machine profile + secre
 chezmoi apply
 ```
 
+## Host configuration ownership
+
+This repository is the source of truth for its user dotfiles and host policy
+under `system/`, including the tracked Aslan service units and package policy
+overrides. Make changes in a dedicated worktree/branch, review the diff, and
+preview with `chezmoi-dry-apply` or `system-deploy.sh --dry-run` before an
+approved deployment. Do not edit the rendered files in `$HOME`, `/etc`, or
+`/usr` directly, and do not apply an unreviewed worktree.
+
+The installed host Nginx configuration and `/www/data` belong to
+`archnet-cfg`, not this repository. Do not add Nginx vhosts, fragments, or
+static pages here, and do not treat duplicated Grafana, SSH, Calibre,
+Fail2ban, Prometheus, or systemd policy as permission to migrate or delete
+one source without a separate reviewed ownership decision. Application
+repositories own their application, static artifact, or service definitions
+only where their own deployment contract says they do; they do not install
+Aslan's host Nginx.
+
+The Laura development Cloudflare CIDR include refresh remains the explicit
+generated exception until a reviewed handoff. Its existing validation,
+atomic-write, `nginx -t`, and rollback guards must remain intact; this
+exception does not transfer installed Nginx ownership. Historical/manual Nginx
+instructions in feature runbooks remain context and are not the active Aslan
+deployment method.
+
 Secrets are age-encrypted. Place the age key at
 `~/.config/chezmoi/key.txt` before initialization.
 

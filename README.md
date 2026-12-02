@@ -39,10 +39,17 @@ System files under `system/` (e.g. `/etc/zsh/zshenv`) are deployed automatically
 via a post-apply script with `sudo`. The `system/arch/` subtree is applied only on
 Arch Linux systems, and the `system/hetzner/` subtree is applied only when the
 machine profile is `aslan`/`hetzner`; it contains monitoring, security, and
-service overrides, including the fail2ban Nginx jail. Web-serving Nginx
-configs and the static pages in `/www/data` live in the private
+service overrides, including the fail2ban Nginx jail. This repository owns the
+tracked user and host policy; make changes in a dedicated worktree, review them,
+and preview them with `chezmoi-dry-apply` or `system-deploy.sh --dry-run` before
+an approved deployment. Do not edit rendered files directly.
+
+Web-serving Nginx configs and the static pages in `/www/data` live in the
 [archnet-cfg repository](https://github.com/ervinpopescu/archnet-cfg), not here;
-that repository deploys them with its own `deploy.sh`.
+that repository is the reviewed deployment owner for the installed `/etc/nginx`
+and `/www/data` paths. See
+[`markdown/host-config-ownership.md`](./markdown/host-config-ownership.md) for
+the boundary, the Laura generated-CIDR exception, and historical runbook rules.
 
 To preview pending changes safely without mutating `/etc`, modifying files, or
 reloading services, run:
