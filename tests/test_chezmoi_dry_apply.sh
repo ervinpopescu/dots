@@ -232,6 +232,58 @@ if [ "$profile_is_macbook" != "true" ]; then
   assert_eq "hetzner system target untouched" "original-sys" "$(cat "$system_target_file")"
 fi
 
+# Test 9: .chezmoiignore excludes user systemd units on all non-Aslan profiles and includes them on hetzner
+echo "Test 9: User systemd units ignored on lenovo/hp/cloudtop/macbook and included on hetzner"
+write_profile_chezmoi_config() {
+  local profile="$1" cfg_dir="$2"
+  local hostname="$profile"
+  [ "$profile" = "hetzner" ] && hostname="aslan"
+  local is_lenovo=false is_cloudtop=false is_macbook=false is_hp=false is_hetzner=false is_server=false is_linux=true is_arch=false has_wayland=false has_battery=false
+  case "$profile" in
+    lenovo) is_lenovo=true; is_arch=true; has_wayland=true; has_battery=true ;;
+    hp) is_hp=true; is_arch=true; has_battery=true ;;
+    cloudtop) is_cloudtop=true ;;
+    macbook) is_macbook=true; is_linux=false; has_battery=true ;;
+    hetzner) is_hetzner=true; is_server=true; is_arch=true ;;
+  esac
+  mkdir -p "$cfg_dir"
+  cat << EOF > "$cfg_dir/chezmoi.toml"
+[data]
+  machine = "$profile"
+  hostname = "$hostname"
+  is_lenovo = $is_lenovo
+  is_cloudtop = $is_cloudtop
+  is_macbook = $is_macbook
+  is_hp = $is_hp
+  is_hetzner = $is_hetzner
+  is_server = $is_server
+  is_linux = $is_linux
+  is_arch = $is_arch
+  has_wayland = $has_wayland
+  has_battery = $has_battery
+EOF
+}
+
+for profile in lenovo hp cloudtop macbook hetzner; do
+  p_home="$TEST_DIR/profile_${profile}_home"
+  write_profile_chezmoi_config "$profile" "$p_home/.config/chezmoi"
+  ignore_rendered="$(HOME="$p_home" XDG_CONFIG_HOME="$p_home/.config" chezmoi -S "$REPO_ROOT" execute-template --file "$REPO_ROOT/.chezmoiignore")"
+  ignored_out="$(HOME="$p_home" XDG_CONFIG_HOME="$p_home/.config" chezmoi -S "$REPO_ROOT" ignored)"
+  managed_out="$(HOME="$p_home" XDG_CONFIG_HOME="$p_home/.config" chezmoi -S "$REPO_ROOT" managed)"
+
+  if [ "$profile" = "hetzner" ]; then
+    assert_not_contains "hetzner .chezmoiignore keeps .config/systemd/**" ".config/systemd/**" "$ignore_rendered"
+    assert_not_contains "hetzner chezmoi ignored omits .config/systemd" ".config/systemd" "$ignored_out"
+    for unit in minikube.service port-fwd-prometheus.service infotb.service job-applier.service notify-failure@.service; do
+      assert_contains "hetzner manages $unit" ".config/systemd/user/$unit" "$managed_out"
+    done
+  else
+    assert_contains "$profile .chezmoiignore excludes .config/systemd/**" ".config/systemd/**" "$ignore_rendered"
+    assert_contains "$profile chezmoi ignored includes .config/systemd" ".config/systemd" "$ignored_out"
+    assert_not_contains "$profile chezmoi managed omits .config/systemd/user/" ".config/systemd/user/" "$managed_out"
+  fi
+done
+
 echo ""
 echo "Test results: $passes passed, $failures failed"
 if [ "$failures" -gt 0 ]; then
