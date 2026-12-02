@@ -1321,11 +1321,31 @@ def test_cloudtop_reads_username_from_env() -> None:
 
 
 def test_darwin_wires_macos_system_zshenv() -> None:
-    """Ensure nix-darwin injects system/macos/etc/zshenv."""
+    """Ensure nix-darwin injects system/macos/etc/zshenv and declares safe macOS defaults."""
     darwin_nix = (REPO_ROOT / "nix/darwin/macbook.nix").read_text()
-    assert (
-        "programs.zsh.shellInit = builtins.readFile ../../system/macos/etc/zshenv;" in darwin_nix
-    )
+    assert "nix.settings.experimental-features = [" in darwin_nix
+    assert '"nix-command"' in darwin_nix
+    assert '"flakes"' in darwin_nix
+    assert "enableGlobalCompInit = false;" in darwin_nix
+    assert 'histFile = "$XDG_STATE_HOME/zsh/history";' in darwin_nix
+    assert "shellInit = builtins.readFile ../../system/macos/etc/zshenv;" in darwin_nix
+    assert "security.pam.services.sudo_local.touchIdAuth = true;" in darwin_nix
+    assert "ApplePressAndHoldEnabled = false;" in darwin_nix
+    assert "AppleShowAllExtensions = true;" in darwin_nix
+    assert "InitialKeyRepeat = 15;" in darwin_nix
+    assert "KeyRepeat = 2;" in darwin_nix
+    assert "autohide = true;" in darwin_nix
+    assert "show-recents = false;" in darwin_nix
+    assert "tilesize = 46;" in darwin_nix
+    assert "AppleShowAllFiles = true;" in darwin_nix
+    assert 'FXPreferredViewStyle = "icnv";' in darwin_nix
+    assert "ShowPathbar = true;" in darwin_nix
+    assert "ShowStatusBar = false;" in darwin_nix
+    assert "_FXShowPosixPathInTitle = true;" in darwin_nix
+    assert 'onActivation.cleanup = "none";' in darwin_nix
+    assert '"karabiner-elements"' in darwin_nix
+    assert "enableKeyMapping" not in darwin_nix
+    assert "keyboard =" not in darwin_nix
     zshenv_text = (REPO_ROOT / "system/macos/etc/zshenv").read_text()
     assert 'export ZDOTDIR="$HOME/.config/zsh"' in zshenv_text
     assert "XDG_RUNTIME_DIR" in zshenv_text
