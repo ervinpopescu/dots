@@ -48,6 +48,28 @@ assert_not_contains() {
   fi
 }
 
+assert_file_matches() {
+  local label="$1" expected_src="$2" actual_dest="$3"
+  if [ -f "$actual_dest" ] && cmp -s "$expected_src" "$actual_dest"; then
+    echo "  PASS: $label"
+    passes=$((passes + 1))
+  else
+    echo "  FAIL: $label ($actual_dest missing or differs from $expected_src)"
+    failures=$((failures + 1))
+  fi
+}
+
+assert_path_absent() {
+  local label="$1" target_path="$2"
+  if [ ! -e "$target_path" ]; then
+    echo "  PASS: $label"
+    passes=$((passes + 1))
+  else
+    echo "  FAIL: $label (unexpectedly exists: $target_path)"
+    failures=$((failures + 1))
+  fi
+}
+
 echo "Running system-deploy tests..."
 
 # Test 1: --help option
@@ -435,13 +457,25 @@ chezmoi_log_content="$(cat "$CHEZMOI_LOG")"
 assert_contains "chezmoi apply received worktree source" "-S $FEATURE_WT apply --dry-run" "$chezmoi_log_content"
 assert_contains "system deploy previewed worktree file" "feat-wt.conf" "$dry_apply_out"
 
-# Test 19: Cross-profile template rendering and pacman.conf precedence
-echo "Test 19: Cross-profile rendering (macbook, hetzner, lenovo) and unreadable target"
-mac_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":true,"is_linux":false,"is_arch":false,"is_hetzner":false}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
+# Test 19: Cross-profile template rendering, execution, and pacman.conf precedence
+echo "Test 19: Cross-profile execution (macbook, hetzner, lenovo, hp, cloudtop) and unreadable target"
+mac_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":true,"is_linux":false,"is_arch":false,"is_hetzner":false,"is_hp":false,"is_lenovo":false,"is_cloudtop":false,"is_server":false}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
 assert_not_contains "macbook template avoids GNU install -D" "install -D" "$mac_rendered"
 assert_contains "macbook template creates parent dirs with mkdir -p" "mkdir -p" "$mac_rendered"
 
-hetzner_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":false,"is_linux":true,"is_arch":true,"is_hetzner":true}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
+MAC_TARGET="$TEST_DIR/mac_target"
+mkdir -p "$MAC_TARGET"
+mac_dry="$(SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$MAC_TARGET" bash -s -- --dry-run <<< "$mac_rendered")"
+assert_contains "macbook dry-run previews /etc/zshenv" "diff --git a/etc/zshenv b/etc/zshenv" "$mac_dry"
+assert_path_absent "macbook dry-run leaves /etc/zshenv absent" "$MAC_TARGET/etc/zshenv"
+
+mac_live="$(SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$MAC_TARGET" bash -s <<< "$mac_rendered")"
+assert_contains "macbook live reports /etc/zshenv changed" "System file changed: /etc/zshenv" "$mac_live"
+assert_file_matches "macbook live deploys system/macos/etc/zshenv" "$REPO_ROOT/system/macos/etc/zshenv" "$MAC_TARGET/etc/zshenv"
+assert_path_absent "macbook does not deploy Linux /etc/zsh/zshenv" "$MAC_TARGET/etc/zsh/zshenv"
+assert_path_absent "macbook does not deploy Arch /etc/pacman.conf" "$MAC_TARGET/etc/pacman.conf"
+
+hetzner_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":false,"is_linux":true,"is_arch":true,"is_hetzner":true,"is_hp":false,"is_lenovo":false,"is_cloudtop":false,"is_server":true}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
 HETZNER_TARGET="$TEST_DIR/hetzner_target"
 mkdir -p "$HETZNER_TARGET/etc/systemd/system/transmission.service.d"
 echo "preserve" > "$HETZNER_TARGET/etc/systemd/system/transmission.service.d/override.conf"
@@ -459,20 +493,50 @@ else
   failures=$((failures + 1))
 fi
 
-lenovo_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":false,"is_linux":true,"is_arch":true,"is_hetzner":false}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
-LENOVO_TARGET="$TEST_DIR/lenovo_target"
-mkdir -p "$LENOVO_TARGET"
-SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$LENOVO_TARGET" bash -s <<< "$lenovo_rendered" >/dev/null
-lenovo_pacman_content="$(cat "$LENOVO_TARGET/etc/pacman.conf")"
+verify_arch_profile() {
+  local name="$1" override_json="$2"
+  local rendered target dry_out
+  rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data "$override_json" '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
+  target="$TEST_DIR/${name}_target"
+  mkdir -p "$target"
+
+  dry_out="$(SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$target" bash -s -- --dry-run <<< "$rendered")"
+  assert_contains "$name dry-run previews /etc/zsh/zshenv" "diff --git a/etc/zsh/zshenv b/etc/zsh/zshenv" "$dry_out"
+  assert_contains "$name dry-run previews /etc/pacman.conf" "diff --git a/etc/pacman.conf b/etc/pacman.conf" "$dry_out"
+  assert_path_absent "$name dry-run leaves /etc/zsh/zshenv absent" "$target/etc/zsh/zshenv"
+
+  SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$target" bash -s <<< "$rendered" >/dev/null
+  assert_file_matches "$name deploys system/etc/zsh/zshenv" "$REPO_ROOT/system/etc/zsh/zshenv" "$target/etc/zsh/zshenv"
+  assert_file_matches "$name deploys system/arch/etc/pacman.conf" "$REPO_ROOT/system/arch/etc/pacman.conf" "$target/etc/pacman.conf"
+  assert_file_matches "$name deploys system/arch/etc/xdg/reflector.conf" "$REPO_ROOT/system/arch/etc/xdg/reflector.conf" "$target/etc/xdg/reflector.conf"
+  assert_file_matches "$name deploys system/arch/etc/zsh/zprofile" "$REPO_ROOT/system/arch/etc/zsh/zprofile" "$target/etc/zsh/zprofile"
+  assert_path_absent "$name does not deploy macOS /etc/zshenv" "$target/etc/zshenv"
+}
+
+verify_arch_profile lenovo '{"is_macbook":false,"is_linux":true,"is_arch":true,"is_hetzner":false,"is_hp":false,"is_lenovo":true,"is_cloudtop":false,"is_server":false}'
+lenovo_pacman_content="$(cat "$TEST_DIR/lenovo_target/etc/pacman.conf")"
 assert_contains "lenovo pacman.conf enables core-testing" $'\n[core-testing]' "$lenovo_pacman_content"
 assert_contains "lenovo pacman.conf enables multilib-testing" $'\n[multilib-testing]' "$lenovo_pacman_content"
-if [ -f "$LENOVO_TARGET/etc/zsh/zshenv" ]; then
-  echo "  PASS: lenovo deploys common /etc/zsh/zshenv"
-  passes=$((passes + 1))
-else
-  echo "  FAIL: lenovo missed /etc/zsh/zshenv"
-  failures=$((failures + 1))
-fi
+
+verify_arch_profile hp '{"is_macbook":false,"is_linux":true,"is_arch":true,"is_hetzner":false,"is_hp":true,"is_lenovo":false,"is_cloudtop":false,"is_server":false}'
+
+cloudtop_rendered="$(chezmoi -S "$REPO_ROOT" execute-template --override-data '{"is_macbook":false,"is_linux":true,"is_arch":false,"is_hetzner":false,"is_hp":false,"is_lenovo":false,"is_cloudtop":true,"is_server":false}' '{{ includeTemplate "run_after_system-deploy.sh.tmpl" . }}')"
+CLOUDTOP_TARGET="$TEST_DIR/cloudtop_target"
+mkdir -p "$CLOUDTOP_TARGET"
+cloudtop_dry="$(SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$CLOUDTOP_TARGET" bash -s -- --dry-run <<< "$cloudtop_rendered")"
+assert_contains "cloudtop dry-run previews /etc/zsh/zshenv" "diff --git a/etc/zsh/zshenv b/etc/zsh/zshenv" "$cloudtop_dry"
+assert_not_contains "cloudtop dry-run does not preview /etc/pacman.conf" "diff --git a/etc/pacman.conf b/etc/pacman.conf" "$cloudtop_dry"
+assert_path_absent "cloudtop dry-run leaves /etc/zsh/zshenv absent" "$CLOUDTOP_TARGET/etc/zsh/zshenv"
+
+SYSTEM_SOURCE_DIR="$REPO_ROOT" SYSTEM_TARGET_DIR="$CLOUDTOP_TARGET" bash -s <<< "$cloudtop_rendered" >/dev/null
+assert_file_matches "cloudtop deploys system/etc/zsh/zshenv" "$REPO_ROOT/system/etc/zsh/zshenv" "$CLOUDTOP_TARGET/etc/zsh/zshenv"
+assert_path_absent "cloudtop does not deploy Arch /etc/pacman.conf" "$CLOUDTOP_TARGET/etc/pacman.conf"
+assert_path_absent "cloudtop does not deploy Arch /etc/xdg/reflector.conf" "$CLOUDTOP_TARGET/etc/xdg/reflector.conf"
+assert_path_absent "cloudtop does not deploy Arch /etc/zsh/zprofile" "$CLOUDTOP_TARGET/etc/zsh/zprofile"
+assert_path_absent "cloudtop does not deploy macOS /etc/zshenv" "$CLOUDTOP_TARGET/etc/zshenv"
+cloudtop_file_count="$(find "$CLOUDTOP_TARGET" -type f | wc -l | tr -d '[:space:]')"
+expected_common_count="$(find "$REPO_ROOT/system/etc" -type f | wc -l | tr -d '[:space:]')"
+assert_eq "cloudtop deploys only system/etc/* files (no arch/macos/hetzner)" "$expected_common_count" "$cloudtop_file_count"
 
 # Unreadable target returns unverified in dry-run without counting as confirmed diff
 UNREAD_SRC="$TEST_DIR/unread_src"
