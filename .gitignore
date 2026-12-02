@@ -13,5 +13,6 @@ dot_config/qtile-wl/json/settings.json
 .pi/
 .worktrees/
 tmp/
+.venv/
 dot_config/nvim/lua/plugins/colorscheme.lua
 dot_config/VSCodium/User/settings.json

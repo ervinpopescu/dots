@@ -441,6 +441,14 @@ warnings about the custom `systemConfigs` flake output and unavailable foreign
 build systems must be recorded, not silently ignored; no activation should rely
 on a warning being harmless.
 
+GitHub Actions (`.github/workflows/ci.yml`) runs the same gates on every pull
+request and push to `main`: pytest, Bash, and Node suites; non-Nix pre-commit
+hooks on changed files; `nixfmt --check`; and a full `nix flake check
+--impure` build on both supported systems, `x86_64-linux` and `aarch64-darwin`,
+which includes the `chezmoi-parity`, `rendered-shells`, and
+`home-manager-backup-restore` checks. The Nix jobs restore the previous run's
+`/nix/store` from the GitHub Actions cache. CI never activates a configuration.
+
 ## Troubleshooting
 
 | Symptom                                        | Safe response                                                                                                          |
