@@ -1019,7 +1019,14 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
     legacy_lines = {
         line.strip() for line in parity.LEGACY_CHEZMOIIGNORE.splitlines() if line.strip()
     }
-    nix_only_ignores = {"flake.nix", "flake.lock", ".sops.yaml", "nix/**", "secrets/**"}
+    nix_only_ignores = {
+        "flake.nix",
+        "flake.lock",
+        "justfile",
+        ".sops.yaml",
+        "nix/**",
+        "secrets/**",
+    }
     assert nix_only_ignores <= legacy_lines
     has_commit = subprocess.run(
         [
