@@ -411,6 +411,137 @@ class QuotaWatchTests(unittest.TestCase):
         self.assertIn("CHANGE model=", out_rec[1])
         self.assertIn("planner=ok", out_rec[1])
 
+    def test_snapshot_and_claude_status_for_rate_limited_payload(self):
+        payload = json.dumps(
+            {
+                "providers": [
+                    {
+                        "provider": "claude",
+                        "windows": [
+                            {"id": "five_hour", "percentRemaining": 81},
+                            {"id": "seven_day", "percentRemaining": 42},
+                        ],
+                        "state": {
+                            "status": "stale",
+                            "stale": True,
+                            "error": "Claude quota endpoint rate limited",
+                            "retryAfter": "2026-12-03T10:02:39.866Z",
+                        },
+                        "quotaSemantics": {
+                            "effectiveAvailability": [
+                                {"scope": "all_models", "status": "unknown"}
+                            ]
+                        },
+                    }
+                ]
+            }
+        )
+        fake_proc = type("Proc", (), {"stdout": payload})()
+        with (
+            patch.object(qw.shutil, "which", return_value="/usr/bin/quota-axi"),
+            patch.object(qw.subprocess, "run", return_value=fake_proc),
+        ):
+            snap = qw.snapshot()
+        self.assertEqual(qw.claude_status(snap), (42, True))
+
+    def test_claude_status_stale_without_windows_and_legacy_non_stale(self):
+        self.assertEqual(
+            qw.claude_status(
+                {
+                    ("claude", "all_models"): ({"effectivePercentRemaining": None}, {}),
+                    ("claude", "_state"): {"stale": True},
+                }
+            ),
+            (None, True),
+        )
+        self.assertEqual(
+            qw.claude_status(
+                {("claude", "all_models"): ({"effectivePercentRemaining": 42}, {})}
+            ),
+            (42, False),
+        )
+
+    def test_stale_claude_without_data_does_not_flip_planner_state(self):
+        self.assertEqual(qw.planner_state(None, None), "ok")
+        self.assertEqual(qw.planner_state(None, "low"), "low")
+        self.assertEqual(qw.planner_state(None, "ok"), "ok")
+
+    def test_main_keeps_planner_state_during_stale_missing_claude_data(self):
+        g_ok = {
+            "key_ok": False,
+            "pct": None,
+            "label": "off",
+            "reqs": 0,
+            "spent": 0.0,
+            "recent_429": False,
+            "cache_pct": None,
+        }
+
+        def make_snap(claude_pct=None, stale=False):
+            snap = {
+                ("codex", "all_models"): ({"effectivePercentRemaining": 50}, {}),
+                ("agy", "gemini"): ({"effectivePercentRemaining": 50}, {}),
+            }
+            if claude_pct is not None or stale:
+                snap[("claude", "all_models")] = (
+                    {"effectivePercentRemaining": claude_pct},
+                    {},
+                )
+            if stale:
+                snap[("claude", "_state")] = {"stale": True}
+            return snap
+
+        buf = io.StringIO()
+        with (
+            patch.object(
+                qw, "snapshot", side_effect=[make_snap(30), make_snap(stale=True), make_snap(5)]
+            ) as snapshot_mock,
+            patch.object(qw, "google_status", return_value=g_ok),
+            patch.object(qw.time, "sleep"),
+            patch.object(qw.sys, "argv", ["quota-watch"]),
+            redirect_stdout(buf),
+        ):
+            qw.main()
+        lines = buf.getvalue().splitlines()
+        self.assertEqual(snapshot_mock.call_count, 3)
+        self.assertEqual(len(lines), 2)
+        self.assertIn("baseline model=", lines[0])
+        self.assertIn("claude=30%", lines[0])
+        self.assertNotIn("(stale)", lines[0])
+        self.assertIn("CHANGE model=", lines[1])
+        self.assertIn("claude=5%", lines[1])
+        self.assertIn("planner=low", lines[1])
+
+    def test_main_once_displays_stale_claude_window_value(self):
+        snap = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 50}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 50}, {}),
+            ("claude", "all_models"): (
+                {"effectivePercentRemaining": None},
+                {"seven_day": {"percentRemaining": 42}},
+            ),
+            ("claude", "_state"): {"stale": True},
+        }
+        g_ok = {
+            "key_ok": False,
+            "pct": None,
+            "label": "off",
+            "reqs": 0,
+            "spent": 0.0,
+            "recent_429": False,
+            "cache_pct": None,
+        }
+        buf = io.StringIO()
+        with (
+            patch.object(qw, "snapshot", return_value=snap) as snapshot_mock,
+            patch.object(qw, "google_status", return_value=g_ok),
+            patch.object(qw.sys, "argv", ["quota-watch", "--once"]),
+            redirect_stdout(buf),
+        ):
+            qw.main()
+        self.assertEqual(snapshot_mock.call_count, 1)
+        self.assertIn("claude=42%(stale) planner=ok", buf.getvalue())
+
     def test_snapshot_prefers_quota_axi_on_path_and_falls_back_to_npx(self):
         payload = json.dumps(
             {
