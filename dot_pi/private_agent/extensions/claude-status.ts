@@ -783,12 +783,13 @@ export default function (pi: ExtensionAPI) {
 					// Model & Effort
 					const model = activeModel ?? ctx.model;
 					const modelId = model?.id || "no-model";
+					const modelName = model?.provider ? `${model.provider}/${modelId}` : modelId;
 					const effort = ctx.thinkingLevel || env.PI_REASONING_LEVEL || "default";
 
 					if (effort && effort !== "off") {
-						parts.push(`${bold}${cyan}${modelId}${reset}${dim}[${effort}]${reset}`);
+						parts.push(`${bold}${cyan}${modelName}${reset}${dim}[${effort}]${reset}`);
 					} else {
-						parts.push(`${bold}${cyan}${modelId}${reset}`);
+						parts.push(`${bold}${cyan}${modelName}${reset}`);
 					}
 
 					// Tokens
