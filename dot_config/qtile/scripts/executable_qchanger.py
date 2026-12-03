@@ -6,6 +6,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import tempfile
 
 import psutil
 import pycritty
@@ -22,7 +23,11 @@ def _get_client() -> InteractiveCommandClient:
 def _get_qtile_path(client: InteractiveCommandClient | None = None) -> pathlib.Path:
     if client is not None:
         return pathlib.Path(client.qtile_info()["config_path"]).parent.resolve()
-    return pathlib.Path(__file__).resolve().parent.parent
+    candidate = pathlib.Path(__file__).absolute().parent.parent
+    if (candidate / "firefox_themes").is_dir():
+        return candidate
+    xdg_config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return pathlib.Path(xdg_config) / "qtile"
 
 
 def load_properties(filepath, sep="=", comment_char="#"):
@@ -138,8 +143,18 @@ def set_rofi(theme):
             settings[-1] += "\n"
         settings.append(f'@theme "{theme}"\n')
 
-    with open(settings_file, "w") as f:
-        f.writelines(settings)
+    # Write via sibling temp file + os.replace so replacing a read-only
+    # /nix/store symlink succeeds atomically instead of raising PermissionError.
+    settings_dir = os.path.dirname(settings_file)
+    fd, tmp_path = tempfile.mkstemp(prefix=".config.rasi.", dir=settings_dir)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.writelines(settings)
+        os.replace(tmp_path, settings_file)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
 
 
 def set_neovim(theme):

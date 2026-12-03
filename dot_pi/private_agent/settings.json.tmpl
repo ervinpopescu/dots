@@ -1,5 +1,5 @@
 {{- $destPath := joinPath .chezmoi.homeDir ".pi/agent/settings.json" -}}
-{{- $currentVersion := "0.87.1" -}}
+{{- $currentVersion := "1.7.0" -}}
 {{- if stat $destPath -}}
   {{- $raw := include $destPath -}}
   {{- $match := regexFind `"lastChangelogVersion"\s*:\s*"[^"\\]+"` $raw -}}
@@ -14,21 +14,20 @@
   "enabledModels": [
     "google/gemini-3.8-flash:high"
   ],
-{{- else }}
-  "enabledModels": [
-    "openai-codex/gpt-5.6-sol:high",
-    "antigravity/gemini-4-hydrogen:high",
-    "antigravity/claude-opus-4-6-thinking:high"
-  ],
-{{- end }}
-{{- if .is_cloudtop }}
   "defaultModel": "gemini-3.8-flash",
   "defaultProvider": "google",
-{{- else }}
-  "defaultModel": "gpt-5.6-sol",
-  "defaultProvider": "openai-codex",
-{{- end }}
   "defaultThinkingLevel": "high",
+{{- else }}
+  "enabledModels": [
+    "claude-bridge/claude-opus-5-5:medium",
+    "antigravity/gemini-4-neon:high",
+    "openai-codex/gpt-6.2-sol:high",
+    "google/gemini-4-neon:high"
+  ],
+  "defaultModel": "claude-opus-5-5",
+  "defaultProvider": "claude-bridge",
+  "defaultThinkingLevel": "medium",
+{{- end }}
   "hideThinkingBlock": true,
   "lastChangelogVersion": {{ $currentVersion | quote }},
   "packages": [
@@ -54,31 +53,73 @@
     "defaultProvider": "google",
     "defaultThinking": "high"
 {{- else }}
-    "defaultModel": "openai-codex/gpt-5.6-luna:high",
-    "defaultProvider": "openai-codex",
+    "defaultModel": "antigravity/gemini-4-hydrogen:high",
+    "defaultProvider": "antigravity",
     "defaultThinking": "high",
     "agentOverrides": {
       "worker": {
-        "model": "openai-codex/gpt-6-luna:high"
+        "model": "antigravity/gemini-4-hydrogen:high"
       },
       "delegate": {
-        "model": "openai-codex/gpt-5.6-luna:high"
+        "model": "antigravity/gemini-4-hydrogen:high"
       },
       "reviewer": {
-        "model": "openai-codex/gpt-5.6-luna:high"
+        "model": "openai-codex/gpt-6.2-sol:high"
       },
       "oracle": {
-        "model": "openai-codex/gpt-5.6-sol:high"
+        "model": "claude-bridge/claude-opus-5-5:medium"
       },
       "scout": {
-        "model": "openai-codex/gpt-5.6-luna:high"
+        "model": "claude-bridge/claude-haiku-5-5:high"
       }
     },
     "agentOverridesByProvider": {
+      "openai-codex": {
+        "worker": {
+          "model": "openai-codex/gpt-6-luna:high"
+        },
+        "delegate": {
+          "model": "openai-codex/gpt-6-luna:high"
+        },
+        "scout": {
+          "model": "openai-codex/gpt-6-luna:high"
+        },
+        "oracle": {
+          "model": "openai-codex/gpt-6.2-sol:high"
+        }
+      },
+      "antigravity": {
+        "worker": {
+          "model": "antigravity/gemini-4-hydrogen:high"
+        },
+        "delegate": {
+          "model": "antigravity/gemini-4-hydrogen:high"
+        },
+        "scout": {
+          "model": "antigravity/gemini-4-hydrogen:high"
+        },
+        "reviewer": {
+          "model": "antigravity/gemini-4-neon:high"
+        },
+        "oracle": {
+          "model": "antigravity/gemini-4-neon:high"
+        }
+      },
       "google": {
         "worker": {
-          "model": "antigravity/gemini-4-hydrogen",
-          "thinking": "high"
+          "model": "google/gemini-4-hydrogen:high"
+        },
+        "delegate": {
+          "model": "google/gemini-4-hydrogen:high"
+        },
+        "scout": {
+          "model": "google/gemini-4-hydrogen:high"
+        },
+        "reviewer": {
+          "model": "google/gemini-4-neon:high"
+        },
+        "oracle": {
+          "model": "google/gemini-4-neon:high"
         }
       }
     }
@@ -89,12 +130,16 @@
   "extensions": [
     "-builtin:mcp"
   ],
-  "pi-effort": {
-    "modelEffort": {
-      "claude-bridge/claude-opus-5-5": "medium",
-      "google/gemini-4-neon": "medium",
-      "google/gemini-4-hydrogen": "medium"
-    }
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
+    "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.90.0",
+    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.3",
+    "{\"source\":\"npm:pi-interactive-shell\",\"scope\":\"user\"}": "0.18.0",
+    "{\"source\":\"npm:@trevonistrevon/pi-loop\",\"scope\":\"user\"}": "0.8.2",
+    "{\"source\":\"npm:pi-effort\",\"scope\":\"user\"}": "0.1.1",
+    "{\"source\":\"npm:@estebanforge/pi-antigravity-bridge\",\"scope\":\"user\"}": "1.17.2",
+    "{\"source\":\"npm:@narumitw/pi-plan-mode\",\"scope\":\"user\"}": "0.63.4"
   }
 {{- end }}
 }
