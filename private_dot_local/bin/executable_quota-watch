@@ -5,6 +5,7 @@ quota-watch --once   print the current recommendation and exit
 quota-watch --cache  print all-time Google prompt-cache statistics and exit
 quota-watch          poll every 15 min; print one line and exit on a change
                      (or when Claude, the planner, is at or below 5%)
+Stale/rate-limited Claude data keeps the last known value and planner state.
 """
 
 import json
@@ -54,6 +55,8 @@ def snapshot():
         for e in (p.get("quotaSemantics") or {}).get("effectiveAvailability") or []:
             if isinstance(e, dict) and e.get("scope"):
                 out[(prov, e["scope"])] = (e, windows)
+        if isinstance(p.get("state"), dict):
+            out[(prov, "_state")] = p["state"]
     return out
 
 
@@ -62,6 +65,23 @@ def _pct(entry):
         return 0
     val = entry[0].get("effectivePercentRemaining")
     return 0 if val is None else val
+
+
+def claude_status(snap):
+    entry = snap.get(("claude", "all_models"))
+    state = snap.get(("claude", "_state")) or {}
+    stale = state.get("stale") is True or "rate limit" in str(state.get("error", "")).lower()
+    if not stale:
+        return _pct(entry), False
+    if entry and entry[0].get("effectivePercentRemaining") is not None:
+        return entry[0]["effectivePercentRemaining"], True
+    values = [
+        window.get("percentRemaining")
+        for window in (entry[1].values() if entry else ())
+        if isinstance(window.get("percentRemaining"), (int, float))
+        and not isinstance(window.get("percentRemaining"), bool)
+    ]
+    return (min(values), True) if values else (None, True)
 
 
 def at_risk(entry):
@@ -286,7 +306,7 @@ def decide(snap, google=None, env=None):
     codex = snap.get(("codex", "all_models"))
     cx = _pct(codex)
     gem = _pct(snap.get(("agy", "gemini")))
-    claude = _pct(snap.get(("claude", "all_models")))
+    claude, _ = claude_status(snap)
     agy = snap.get(("agy", "gemini"))
     if cx > 15:
         model = CODEX
@@ -300,6 +320,8 @@ def decide(snap, google=None, env=None):
 
 
 def planner_state(claude, prev=None):
+    if claude is None:
+        return prev if prev else "ok"
     if claude <= 5:
         return "low"
     if prev == "low" and claude < 20:
@@ -327,7 +349,9 @@ def main():
     first = True
     while True:
         try:
-            model, cx, gem, claude, g = decide(snapshot())
+            snap = snapshot()
+            model, cx, gem, claude, g = decide(snap)
+            _, claude_stale = claude_status(snap)
         except Exception as exc:  # transient quota-axi failure: retry next cycle
             if once:
                 sys.exit(f"quota check failed: {exc}")
@@ -335,11 +359,14 @@ def main():
             time.sleep(900)
             continue
         planner = planner_state(claude, prev_planner)
+        claude_label = (
+            f"{claude}%{'(stale)' if claude_stale else ''}" if claude is not None else "?"
+        )
         g_cache = f"{g['cache_pct']:.1f}%" if g.get("cache_pct") is not None else "n/a"
         g_info = f"google={g['label']} google_reqs={g['reqs']} google_spent=${g['spent']:.2f} google_cache={g_cache}"
         if first:
             print(
-                f"{stamp()} baseline model={model} codex={cx}% gemini={gem}% claude={claude}% planner={planner} {g_info}",
+                f"{stamp()} baseline model={model} codex={cx}% gemini={gem}% claude={claude_label} planner={planner} {g_info}",
                 flush=True,
             )
             first = False
@@ -347,7 +374,7 @@ def main():
                 return
         elif model != prev_model or planner != prev_planner:
             print(
-                f"{stamp()} CHANGE model={model} (was {prev_model}) codex={cx}% gemini={gem}% claude={claude}% planner={planner} {g_info}",
+                f"{stamp()} CHANGE model={model} (was {prev_model}) codex={cx}% gemini={gem}% claude={claude_label} planner={planner} {g_info}",
                 flush=True,
             )
             return
