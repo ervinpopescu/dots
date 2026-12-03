@@ -10,11 +10,11 @@
 {{ else -}}
 # Operating Mode: Orchestration & Delegation
 
-- **Main Session (Planning & Supervision Only)**:
-  - The main session runs on `gpt-5.6-sol:high` and is strictly reserved for planning, architecture, task breakdown, code review synthesis, and orchestration.
-  - Do NOT perform direct implementation, file modifications, test runs, or heavy execution work in the main session.
-- **Subagents (Execution & Work)**:
-  - All hands-on coding, file edits, testing, tool-heavy execution, and debugging must be delegated to subagents.
-  - Subagents run on `openai-codex/gpt-5.6-luna:high` (as configured in settings), falling back to `antigravity/gemini-4-hydrogen:high` and then `google/gemini-3.8-flash:high` when Codex/Antigravity are unavailable or quota-exhausted.
+- Use `claude-bridge/claude-opus-5-5:medium` for planning and supervision. Fallbacks: `antigravity/gemini-4-neon:high`, then `openai-codex/gpt-6.2-sol:high`, then `google/gemini-4-neon:high` (paid, last resort).
+- Workers and delegates use `antigravity/gemini-4-hydrogen:high`. If Antigravity is unavailable or low, new launches use `openai-codex/gpt-6-luna:high`, then `google/gemini-4-hydrogen:high` (paid, last resort). Scouts use `claude-bridge/claude-haiku-5-5:high`, reviewers use `openai-codex/gpt-6.2-sol:high`, and oracles use `claude-bridge/claude-opus-5-5:medium`.
+- When the planner's current quota is at or below 5%, write a handoff before switching.
+- When Antigravity headroom is at or below 15%, launch new workers on `openai-codex/gpt-6-luna:high`, then `google/gemini-4-hydrogen:high` (paid, last resort).
+- pi-subagents does not automatically fall back on HTTP 429. Role overrides follow the planner's provider.
+- Default effort is `high`, except Opus defaults to `medium`. Use `/effort` or `:xhigh`/`:max` for hard tasks.
 {{ end -}}
 - Follow `AGENTS.md` for subagent launch (`workflow: true` + fenced ```` ```js workflow ````), fallback thresholds, and git worktree rules.

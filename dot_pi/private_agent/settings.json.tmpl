@@ -1,11 +1,13 @@
 {{- $destPath := joinPath .chezmoi.homeDir ".pi/agent/settings.json" -}}
 {{- $currentVersion := "0.87.1" -}}
+{{- $extensionChangelogVersions := "" -}}
 {{- if stat $destPath -}}
   {{- $raw := include $destPath -}}
   {{- $match := regexFind `"lastChangelogVersion"\s*:\s*"[^"\\]+"` $raw -}}
   {{- if $match -}}
     {{- $currentVersion = regexReplaceAll `^"lastChangelogVersion"\s*:\s*"([^"\\]+)"$` $match `$1` -}}
   {{- end -}}
+  {{- $extensionChangelogVersions = regexFind `"extensionChangelogVersions"\s*:\s*\{[\s\S]*\n  \}` $raw -}}
 {{- end -}}
 {
   "autocompleteMaxVisible": 15,
@@ -16,19 +18,24 @@
   ],
 {{- else }}
   "enabledModels": [
-    "openai-codex/gpt-5.6-sol:high",
-    "antigravity/gemini-4-hydrogen:high",
-    "antigravity/claude-opus-4-6-thinking:high"
+    "claude-bridge/claude-opus-5-5:medium",
+    "antigravity/gemini-4-neon:high",
+    "openai-codex/gpt-6.2-sol:high",
+    "google/gemini-4-neon:high"
   ],
 {{- end }}
 {{- if .is_cloudtop }}
   "defaultModel": "gemini-3.8-flash",
   "defaultProvider": "google",
 {{- else }}
-  "defaultModel": "gpt-5.6-sol",
-  "defaultProvider": "openai-codex",
+  "defaultModel": "claude-opus-5-5",
+  "defaultProvider": "claude-bridge",
 {{- end }}
+{{- if .is_cloudtop }}
   "defaultThinkingLevel": "high",
+{{- else }}
+  "defaultThinkingLevel": "medium",
+{{- end }}
   "hideThinkingBlock": true,
   "lastChangelogVersion": {{ $currentVersion | quote }},
   "packages": [
@@ -54,31 +61,73 @@
     "defaultProvider": "google",
     "defaultThinking": "high"
 {{- else }}
-    "defaultModel": "openai-codex/gpt-5.6-luna:high",
-    "defaultProvider": "openai-codex",
+    "defaultModel": "antigravity/gemini-4-hydrogen:high",
+    "defaultProvider": "antigravity",
     "defaultThinking": "high",
     "agentOverrides": {
       "worker": {
-        "model": "openai-codex/gpt-6-luna:high"
+        "model": "antigravity/gemini-4-hydrogen:high"
       },
       "delegate": {
-        "model": "openai-codex/gpt-5.6-luna:high"
+        "model": "antigravity/gemini-4-hydrogen:high"
       },
       "reviewer": {
-        "model": "openai-codex/gpt-5.6-luna:high"
+        "model": "openai-codex/gpt-6.2-sol:high"
       },
       "oracle": {
-        "model": "openai-codex/gpt-5.6-sol:high"
+        "model": "claude-bridge/claude-opus-5-5:medium"
       },
       "scout": {
-        "model": "openai-codex/gpt-5.6-luna:high"
+        "model": "claude-bridge/claude-haiku-5-5:high"
       }
     },
     "agentOverridesByProvider": {
+      "openai-codex": {
+        "worker": {
+          "model": "openai-codex/gpt-6-luna:high"
+        },
+        "delegate": {
+          "model": "openai-codex/gpt-6-luna:high"
+        },
+        "scout": {
+          "model": "openai-codex/gpt-6-luna:high"
+        },
+        "oracle": {
+          "model": "openai-codex/gpt-6.2-sol:high"
+        }
+      },
+      "antigravity": {
+        "worker": {
+          "model": "antigravity/gemini-4-hydrogen:high"
+        },
+        "delegate": {
+          "model": "antigravity/gemini-4-hydrogen:high"
+        },
+        "scout": {
+          "model": "antigravity/gemini-4-hydrogen:high"
+        },
+        "reviewer": {
+          "model": "antigravity/gemini-4-neon:high"
+        },
+        "oracle": {
+          "model": "antigravity/gemini-4-neon:high"
+        }
+      },
       "google": {
         "worker": {
-          "model": "antigravity/gemini-4-hydrogen",
-          "thinking": "high"
+          "model": "google/gemini-4-hydrogen:high"
+        },
+        "delegate": {
+          "model": "google/gemini-4-hydrogen:high"
+        },
+        "scout": {
+          "model": "google/gemini-4-hydrogen:high"
+        },
+        "reviewer": {
+          "model": "google/gemini-4-neon:high"
+        },
+        "oracle": {
+          "model": "google/gemini-4-neon:high"
         }
       }
     }
@@ -88,13 +137,9 @@
 {{- if not .is_cloudtop }},
   "extensions": [
     "-builtin:mcp"
-  ],
-  "pi-effort": {
-    "modelEffort": {
-      "claude-bridge/claude-opus-5-5": "medium",
-      "google/gemini-4-neon": "medium",
-      "google/gemini-4-hydrogen": "medium"
-    }
-  }
+  ]
+{{- end }}
+{{- if $extensionChangelogVersions }},
+  {{ $extensionChangelogVersions }}
 {{- end }}
 }
