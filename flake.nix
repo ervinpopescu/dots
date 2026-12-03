@@ -58,6 +58,26 @@
           homeManagerPackage = home-manager.packages.${system}.default;
         };
 
+      # Host-aware `nix run .#bootstrap`: detect the profile, preflight, and
+      # optionally switch. `nix`, `sudo`, and `darwin-switch` come from the
+      # caller's PATH so the host's own daemon and sudo policy are used.
+      bootstrapFor =
+        system:
+        let
+          pkgs = pkgsFor system;
+          hmTools = hmToolsFor system;
+        in
+        pkgs.writeShellApplication {
+          name = "dots-bootstrap";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.gnused
+            hmTools.preflight
+            hmTools.switchCommand
+          ];
+          text = builtins.readFile ./nix/scripts/dots-bootstrap.sh;
+        };
+
       renderedShellCheckFor =
         system:
         let
@@ -279,6 +299,7 @@
           hmTools = hmToolsFor system;
         in
         {
+          bootstrap = bootstrapFor system;
           hm-preflight = hmTools.preflight;
           hm-restore-backups = hmTools.restoreCollisions;
           hm-switch = hmTools.switchCommand;
@@ -291,6 +312,13 @@
           hmTools = hmToolsFor system;
         in
         {
+          bootstrap = {
+            type = "app";
+            program = lib.getExe (bootstrapFor system);
+            meta = {
+              description = "Detect host profile, run preflight checks, and optionally switch";
+            };
+          };
           hm-preflight = {
             type = "app";
             program = lib.getExe hmTools.preflight;
@@ -318,6 +346,7 @@
       checks = forAllSystems (
         system:
         {
+          bootstrap = bootstrapFor system;
           home-manager-backup-restore = (hmToolsFor system).test;
           rendered-shells = renderedShellCheckFor system;
         }

@@ -20,7 +20,16 @@ Managed with Nix, Home Manager, nix-darwin, and System Manager in a single flake
 
 ## Install
 
-Install Nix with flakes enabled, then check the committed flake:
+Bootstrap a machine in one command (installs Nix if missing, enables flakes,
+clones to `~/src/dots`, then builds and previews this host's profile without
+activating anything):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash
+nix run ~/src/dots#bootstrap -- --switch   # activate after reviewing the preview
+```
+
+Or install Nix with flakes enabled yourself, then check the committed flake:
 
 ```bash
 nix flake check --impure --all-systems --no-build
