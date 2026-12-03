@@ -29,6 +29,11 @@ curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstra
 nix run ~/src/dots#bootstrap -- --switch   # activate after reviewing the preview
 ```
 
+The switch also installs zsh, bash, and fish completions for `nix`,
+`home-manager`, and the `hm-switch`/`hm-preflight`/`hm-restore-backups`
+(and macOS `darwin-switch`) wrappers into the per-user directories each shell
+loads automatically. Bash needs the system `bash-completion` package.
+
 Or install Nix with flakes enabled yourself, then check the committed flake:
 
 ```bash

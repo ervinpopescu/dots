@@ -1320,6 +1320,111 @@ def test_cloudtop_reads_username_from_env() -> None:
     assert 'builtins.getEnv "HOME"' in cloudtop_section
 
 
+COMPLETIONS_DIR = REPO_ROOT / "nix/completions"
+OWN_COMPLETION_COMMANDS = ("hm-switch", "hm-preflight", "hm-restore-backups", "darwin-switch")
+
+
+def test_completions_module_covers_nix_and_home_manager_for_every_shell() -> None:
+    module = (REPO_ROOT / "nix/home/profiles/completions.nix").read_text()
+    for needle in (
+        "inherit (pkgs) nix;",
+        "home-manager = hmTools.homeManagerPackage;",
+        '".local/share/zsh/completions/_${command}"',
+        '"${package}/share/zsh/site-functions/_${command}"',
+        '".local/share/bash-completion/completions/${command}"',
+        '"${package}/share/bash-completion/completions/${command}"',
+        '".config/fish/completions/${command}.fish"',
+        '"${package}/share/fish/vendor_completions.d/${command}.fish"',
+    ):
+        assert needle in module, needle
+    flake = (REPO_ROOT / "flake.nix").read_text()
+    assert flake.count("./nix/home/profiles/completions.nix") == 2
+    # zsh loads ~/.local/share/zsh/completions unconditionally on both macOS and Linux.
+    completions_zsh = (REPO_ROOT / "dot_config/zsh/rc/completions.zsh.tmpl").read_text()
+    assert completions_zsh.count("fpath=(~/.local/share/zsh/completions $fpath)") == 2
+
+
+def test_own_completion_profiles_match_flake_outputs() -> None:
+    flake = (REPO_ROOT / "flake.nix").read_text()
+    outputs = set(re.findall(r'"(ervin@[A-Za-z0-9-]+)" = mkHome', flake))
+    assert outputs
+    sources = [COMPLETIONS_DIR / "_hm-tools", COMPLETIONS_DIR / "hm-tools.bash"] + [
+        COMPLETIONS_DIR / "fish" / f"{c}.fish" for c in ("hm-switch", "hm-preflight")
+    ]
+    for source in sources:
+        found = set(re.findall(r"ervin@[A-Za-z0-9-]+", source.read_text()))
+        assert found == outputs, f"{source.name}: {sorted(found)} != {sorted(outputs)}"
+    for command in OWN_COMPLETION_COMMANDS:
+        assert (COMPLETIONS_DIR / "fish" / f"{command}.fish").is_file()
+
+
+def test_own_bash_completion_suggests_profiles_and_flags() -> None:
+    script = COMPLETIONS_DIR / "hm-tools.bash"
+    probe = f"""
+set -euo pipefail
+source {shlex_quote(str(script))}
+complete -p hm-switch hm-preflight hm-restore-backups darwin-switch >/dev/null
+COMP_WORDS=(hm-switch ervin@l); COMP_CWORD=1; _dots_hm_switch; echo "1:${{COMPREPLY[*]}}"
+COMP_WORDS=(hm-preflight ervin@lenovo --c); COMP_CWORD=2; _dots_hm_preflight; echo "2:${{COMPREPLY[*]}}"
+COMP_WORDS=(darwin-switch --flake ''); COMP_CWORD=2; _dots_darwin_switch; echo "3:${{COMPREPLY[*]}}"
+"""
+    out = subprocess.run(["bash", "-c", probe], check=True, capture_output=True, text=True).stdout
+    assert "1:ervin@lenovo" in out
+    assert "2:--content" in out
+    assert "3:.#macbook-apple-silicon" in out
+
+
+def test_own_zsh_and_fish_completions_parse() -> None:
+    zsh_comp = COMPLETIONS_DIR / "_hm-tools"
+    zsh_text = zsh_comp.read_text()
+    assert zsh_text.startswith("#compdef " + " ".join(OWN_COMPLETION_COMMANDS))
+    # Quote .#flake targets so zsh EXTENDED_GLOB does not treat `#` as a glob operator.
+    assert '(".#macbook-apple-silicon")' in zsh_text
+    zsh = shutil.which("zsh")
+    if zsh:
+        subprocess.run([zsh, "-n", str(zsh_comp)], check=True)
+        # Exercise darwin-switch under EXTENDED_GLOB (active in _main_complete) and
+        # evaluate the --flake action list the same way zsh _arguments does.
+        probe = f"""
+setopt EXTENDED_GLOB
+service=darwin-switch
+_arguments() {{
+  local spec action
+  for spec in "$@"; do
+    if [[ $spec == --flake* ]]; then
+      action=${{spec##*:}}
+      eval "local -a vals; vals=$action; print -rl -- \\$vals"
+    fi
+  done
+}}
+source {shlex_quote(str(zsh_comp))}
+"""
+        out = subprocess.run([zsh, "-f", "-c", probe], check=True, capture_output=True, text=True)
+        assert ".#macbook-apple-silicon" in out.stdout.splitlines()
+    fish = shutil.which("fish")
+    if not fish:
+        return
+    for command in OWN_COMPLETION_COMMANDS:
+        subprocess.run(
+            [fish, "-n", str(COMPLETIONS_DIR / "fish" / f"{command}.fish")], check=True
+        )
+    out = subprocess.run(
+        [
+            fish,
+            "--no-config",
+            "-c",
+            (
+                f"source {shlex_quote(str(COMPLETIONS_DIR / 'fish' / 'hm-switch.fish'))}; "
+                "complete -C 'hm-switch '"
+            ),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "ervin@cloudtop" in out
+
+
 def test_darwin_wires_macos_system_zshenv() -> None:
     """Ensure nix-darwin injects system/macos/etc/zshenv and declares safe macOS defaults."""
     darwin_nix = (REPO_ROOT / "nix/darwin/macbook.nix").read_text()

@@ -195,6 +195,7 @@
             ./nix/home/profiles/zsh.nix
             ./nix/home/profiles/legacy-static.nix
             ./nix/home/profiles/agents.nix
+            ./nix/home/profiles/completions.nix
             ./nix/home/profiles/${profile}.nix
             {
               home.username = username;
@@ -276,6 +277,7 @@
                       ./nix/home/profiles/zsh.nix
                       ./nix/home/profiles/legacy-static.nix
                       ./nix/home/profiles/agents.nix
+                      ./nix/home/profiles/completions.nix
                       ./nix/home/profiles/macbook.nix
                     ];
                   };
