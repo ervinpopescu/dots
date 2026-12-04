@@ -1,4 +1,5 @@
 alias sudo='sudo '
+alias wt='cd "$(command wt)"'
 {{ if .is_macbook -}}
 alias svn="svn --config-dir $XDG_CONFIG_HOME/subversion"
 alias tailscale="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
