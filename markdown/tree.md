@@ -63,7 +63,6 @@ dots/                              # chezmoi source directory
 │   └── zsh/                       # Zsh config (ZDOTDIR=$XDG_CONFIG_HOME/zsh)
 │       ├── env/                   # Variables, aliases, functions, path
 │       ├── rc/                    # Keys, opts, completions, prompt, hooks
-│       ├── plugins/               # Zsh plugins
 │       └── files/                 # Misc zsh files
 │
 ├── dot_gemini/                    # -> $HOME/.gemini
