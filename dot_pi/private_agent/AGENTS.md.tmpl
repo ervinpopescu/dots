@@ -5,9 +5,9 @@
 - **Main Session (Planning Only)**:
   - Role: Architect, Planner, and Supervisor.
 {{ if .is_cloudtop -}}
-  - The main session runs on `gemini-3.8-flash:high` and does not perform direct implementation or write code/tests. It designs the plan, frames the requirements, evaluates trade-offs, and delegates work.
+  - The main session runs on `gemini-4-neon:high` and does not perform direct implementation or write code/tests. It designs the plan, frames the requirements, evaluates trade-offs, and delegates work.
 - **Subagents (Implementation & Work)**:
-  - All file changes, coding, test execution, debugging, and mechanical tasks are carried out by worker subagents using `google/gemini-3.8-flash:high`.
+  - All file changes, coding, test execution, debugging, and mechanical tasks are carried out by worker subagents using `google/gemini-4-hydrogen:high`.
 {{ else -}}
 - Use `claude-bridge/claude-opus-5-5:medium` for planning and supervision. Fallbacks: `antigravity/gemini-4-neon:high`, then `openai-codex/gpt-6.2-sol:high`, then `google/gemini-4-neon:high` (paid, last resort).
 - Workers and delegates use `antigravity/gemini-4-hydrogen:high`. If Antigravity is unavailable or low, new launches use `openai-codex/gpt-6-luna:high`, then `google/gemini-4-hydrogen:high` (paid, last resort). Scouts use `claude-bridge/claude-haiku-5-5:high`, reviewers use `openai-codex/gpt-6.2-sol:high`, and oracles use `claude-bridge/claude-opus-5-5:medium`.

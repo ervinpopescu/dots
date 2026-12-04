@@ -14,7 +14,8 @@
   "collapseChangelog": true,
 {{- if .is_cloudtop }}
   "enabledModels": [
-    "google/gemini-3.8-flash:high"
+    "google/gemini-4-neon:high",
+    "google/gemini-4-hydrogen:high"
   ],
 {{- else }}
   "enabledModels": [
@@ -25,7 +26,7 @@
   ],
 {{- end }}
 {{- if .is_cloudtop }}
-  "defaultModel": "gemini-3.8-flash",
+  "defaultModel": "gemini-4-neon",
   "defaultProvider": "google",
 {{- else }}
   "defaultModel": "claude-opus-5-5",
@@ -57,7 +58,7 @@
   "quietStartup": true,
   "subagents": {
 {{- if .is_cloudtop }}
-    "defaultModel": "google/gemini-3.8-flash:high",
+    "defaultModel": "google/gemini-4-hydrogen:high",
     "defaultProvider": "google",
     "defaultThinking": "high"
 {{- else }}
