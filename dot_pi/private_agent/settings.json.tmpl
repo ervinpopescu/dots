@@ -40,18 +40,18 @@
   "hideThinkingBlock": true,
   "lastChangelogVersion": {{ $currentVersion | quote }},
   "packages": [
-    "npm:pi-subagents",
-    "npm:pi-web-access",
-    "npm:@narumitw/pi-plan-mode",
-    "npm:pi-add-dir",
-    "npm:pi-interactive-shell",
-    "npm:@trevonistrevon/pi-loop",
-    "npm:pi-input-history"
-{{- if not .is_cloudtop }},
-    "npm:pi-claude-bridge",
-    "npm:pi-effort",
     "git:github.com/DietrichGebert/ponytail",
-    "npm:@estebanforge/pi-antigravity-bridge"
+    "npm:@narumitw/pi-plan-mode",
+    "npm:@trevonistrevon/pi-loop",
+    "npm:pi-add-dir",
+    "npm:pi-effort",
+    "npm:pi-input-history",
+    "npm:pi-interactive-shell",
+    "npm:pi-subagents",
+    "npm:pi-web-access"
+{{- if not .is_cloudtop }},
+    "npm:@estebanforge/pi-antigravity-bridge",
+    "npm:pi-claude-bridge"
 {{- end }}
   ],
   "quietStartup": true,
