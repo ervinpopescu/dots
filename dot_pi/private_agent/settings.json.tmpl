@@ -40,7 +40,6 @@
   "hideThinkingBlock": true,
   "lastChangelogVersion": {{ $currentVersion | quote }},
   "packages": [
-    "npm:pi-mcp-adapter",
     "npm:pi-subagents",
     "npm:pi-web-access",
     "npm:@narumitw/pi-plan-mode",
@@ -135,11 +134,6 @@
 {{- end }}
   },
   "theme": "dark"
-{{- if not .is_cloudtop }},
-  "extensions": [
-    "-builtin:mcp"
-  ]
-{{- end }}
 {{- if $extensionChangelogVersions }},
   {{ $extensionChangelogVersions }}
 {{- end }}
