@@ -55,16 +55,28 @@
 {{ include "dot_agents/cloudtop.md.age" | decrypt | trim }}
 {{- end }}
 
+## Decisions & Questions
+
+- Whenever a decision, choice between options, proposed next action,
+  clarification, approval, or multi-item confirmation is needed from the user,
+  **always surface it through the runtime's interactive question tool**
+  (`ask_question` in Jetski, `ask_user_question` in Claude Code,
+  `question` / `questionnaire` in Pi (use `questionnaire` for several related
+  questions), `plan_mode_question` in Pi plan mode, or the harness equivalent). Do not
+  bury the choice in plain-text prose or bullet lists.
+- Give 2-4 mutually exclusive options with short descriptions, and put the
+  recommended option first.
+- Use plain text only for status updates with no pending choice, or when the
+  runtime has no question tool available.
+- Do not proceed on an unanswered decision; if it goes unanswered, re-ask with
+  full context restated.
+
 ## Responses & Docs
 
 - Always respond concisely in English; ask before acting on unfamiliar terms
-  or suspected STT typos; whenever presenting decisions, proposed next actions,
-  or multi-item confirmations to the user, **always surface them via the native
-  interactive question UI tool** (`ask_question` in Jetski, or
-  `ask_user_question` / harness equivalent) instead of plain-text-only bullet
-  lists (reserve plain text strictly for status updates with no pending choice,
-  or fall back only when the runtime has no question tool). Restate full
-  context if an earlier decision went unanswered.
+  or suspected STT typos (via the interactive question tool, see
+  "Decisions & Questions"). Restate full context if an earlier decision went
+  unanswered.
 - Surface availability/auth failure modes explicitly before removing fallback or
   break-glass paths; provide full clickable URLs; escape `<details>` tags.
 - Use Graphviz `.dot` -> `.svg`/`.png` instead of Mermaid; never generate
