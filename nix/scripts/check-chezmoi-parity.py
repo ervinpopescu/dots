@@ -27,6 +27,7 @@ SESSION.md
 LICENSE
 flake.nix
 flake.lock
+justfile
 .sops.yaml
 nix/**
 secrets/**

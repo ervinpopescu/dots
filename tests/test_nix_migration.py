@@ -1054,6 +1054,7 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
     nix_only_ignores = {
         "flake.nix",
         "flake.lock",
+        "justfile",
         ".sops.yaml",
         "nix/**",
         "secrets/**",
