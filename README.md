@@ -185,3 +185,12 @@ Pre-commit hooks run on every commit:
 pre-commit install        # install hooks
 pre-commit run --all-files  # run manually
 ```
+
+Run the test suites from a Python virtual environment (CI does the same):
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r tests/requirements.txt
+PATH="$PWD/.venv/bin:$PATH" pytest
+for suite in tests/*.sh; do bash "$suite"; done
+node --test tests/*.test.mjs
+```
