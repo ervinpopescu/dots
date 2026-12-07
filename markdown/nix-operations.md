@@ -51,7 +51,7 @@ official multi-user installer when missing (refusing on Cloudtop unless
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash
-# Before this branch merges, pass --branch migration/nix-home-manager.
+# Targets main by default (pass --branch main explicitly if needed).
 ```
 
 From an existing checkout, run the host-aware step directly:
@@ -118,7 +118,7 @@ as described in the steps below.
    ```bash
    git clone git@github.com:ervinpopescu/dots.git ~/src/dots
    cd ~/src/dots
-   git switch migration/nix-home-manager
+   git switch main
    git pull --ff-only
    ```
 

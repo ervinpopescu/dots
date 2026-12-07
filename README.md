@@ -59,13 +59,11 @@ the ownership boundary, the Laura generated-CIDR exception, and the `aslan`
 apply hold.
 
 > **Aslan apply hold:** `archnet-cfg` has consolidated `aslan`'s system-level
-> `/etc` files and system units, and `dots` (including
-> `migration/nix-home-manager`, with `nix/system/aslan.nix` and
-> `system/hetzner/` removed) is user-only on `aslan`. However, `aslan` has
-> not yet run `sudo ./deploy.sh --bootstrap` in `archnet-cfg`. Verify that
-> `sudo ./deploy.sh --bootstrap` has completed on `aslan` before applying
-> `dots` (`hm-switch` or `chezmoi apply`) on `aslan`. Make changes in a
-> dedicated worktree, review them, and preview them with `hm-preflight`,
+> `/etc` files and system units, and `dots` is user-only on `aslan`. However,
+> `aslan` has not yet run `sudo ./deploy.sh --bootstrap` in `archnet-cfg`.
+> Verify that `sudo ./deploy.sh --bootstrap` has completed on `aslan` before
+> applying `dots` (`hm-switch` or `chezmoi apply`) on `aslan`. Make changes in
+> a dedicated worktree, review them, and preview them with `hm-preflight`,
 > `chezmoi-dry-apply`, or `system-deploy.sh --dry-run` before an approved
 > deployment. Do not edit rendered files directly.
 

@@ -32,12 +32,10 @@ files in `$HOME`, `/etc`, or `/usr` directly, and do not apply an unreviewed
 worktree.
 
 > **Aslan apply hold:** `archnet-cfg` has consolidated `aslan`'s system-level
-> `/etc` files and system units, and `dots` (including
-> `migration/nix-home-manager`, with `nix/system/aslan.nix` and
-> `system/hetzner/` removed) is user-only on `aslan`. However, `aslan` has
-> not yet run `sudo ./deploy.sh --bootstrap` in `archnet-cfg`: verify that
-> `sudo ./deploy.sh --bootstrap` has completed on `aslan`, and do not apply
-> `dots` (`hm-switch` or `chezmoi apply`) on `aslan` until it has.
+> `/etc` files and system units, and `dots` is user-only on `aslan`. However,
+> `aslan` has not yet run `sudo ./deploy.sh --bootstrap` in `archnet-cfg`:
+> verify that `sudo ./deploy.sh --bootstrap` has completed on `aslan`, and do
+> not apply `dots` (`hm-switch` or `chezmoi apply`) on `aslan` until it has.
 
 Application repositories own their application, static artifact, or service
 definitions only where their own deployment contract says they do; they do not
