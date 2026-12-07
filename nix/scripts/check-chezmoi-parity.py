@@ -162,6 +162,14 @@ bin/transmission-open
 bin/update-qtile.py
 bin/volleyball.py
 {{ end }}
+
+{{ if not .is_macbook }}
+.config/flashspace/**
+.config/karabiner/**
+Library/**
+bin/llm
+models/**
+{{ end }}
 """
 
 PROFILES: dict[str, dict[str, object]] = {

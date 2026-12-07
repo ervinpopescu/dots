@@ -19,6 +19,10 @@ secrets/**
 .config/**
 .ssh
 .ssh/**
+Library
+Library/**
+models
+models/**
 ruff.toml
 tmp
 configs

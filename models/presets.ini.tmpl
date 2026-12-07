@@ -1,0 +1,64 @@
+version = 1
+
+[*]
+flash-attn = on
+parallel = 1
+
+[qwen4-35b-a3b]
+model = {{ .chezmoi.homeDir }}/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf
+mmproj = {{ .chezmoi.homeDir }}/models/qwen4-35b-a3b/mmproj-F16.gguf
+mmproj-device = none
+image-max-tokens = 1024
+load-mode = mmap
+lazy-mode = on
+override-tensor = per_layer_token_embd=CPU
+ctx-size = 131072
+cache-type-k = q4_0
+cache-type-v = q4_0
+cache-ram = 0
+ubatch-size = 256
+fit = off
+n-gpu-layers = all
+spec-type = draft-mtp
+spec-draft-n-max = 1
+temp = 0.6
+top-p = 0.95
+top-k = 20
+min-p = 0.01
+presence-penalty = 1.5
+
+[qwen4-35b-a3b-uncensored]
+model = {{ .chezmoi.homeDir }}/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf
+mmproj = {{ .chezmoi.homeDir }}/models/qwen4-35b-a3b/mmproj-F16.gguf
+mmproj-device = none
+image-max-tokens = 1024
+lora-scaled = {{ .chezmoi.homeDir }}/models/lora/Qwen4-35B-A3B-Uncensored-LoRA.gguf:1.8
+load-mode = mmap
+lazy-mode = on
+override-tensor = per_layer_token_embd=CPU
+ctx-size = 131072
+cache-type-k = q4_0
+cache-type-v = q4_0
+cache-ram = 0
+ubatch-size = 256
+fit = off
+n-gpu-layers = all
+spec-type = draft-mtp
+spec-draft-n-max = 1
+temp = 0.6
+top-p = 0.95
+top-k = 20
+min-p = 0.01
+presence-penalty = 1.5
+
+[gemma4-26b-heretic]
+model = {{ .chezmoi.homeDir }}/models/gemma4-26b-heretic/gemma-4-26B-A4B-it-ultra-uncensored-heretic.i1-IQ4_XS.gguf
+mmproj = {{ .chezmoi.homeDir }}/models/gemma4-26b-heretic/gemma-4-26B-A4B-it-mmproj-BF16.gguf
+mmproj-device = none
+ctx-size = 65536
+n-gpu-layers = 99
+temp = 1.0
+top-p = 0.95
+top-k = 64
+min-p = 0.0
+reasoning-budget = 4096
