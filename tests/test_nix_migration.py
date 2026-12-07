@@ -1806,3 +1806,10 @@ def test_herdr_pi_integration_tracked_as_extension() -> None:
     assert "HERDR_INTEGRATION_VERSION=9" in content
     assert '"herdr:busy"' in content
     assert '"herdr:blocked"' in content
+
+
+def test_gemini_system_prefix_tracked_as_extension() -> None:
+    """Verify dots tracks gemini-system-prefix.ts as a Pi extension."""
+    gemini_ext = REPO_ROOT / "dot_pi/private_agent/extensions/gemini-system-prefix.ts"
+    assert gemini_ext.is_file()
+    assert "before_provider_request" in gemini_ext.read_text()
