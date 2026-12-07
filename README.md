@@ -9,9 +9,11 @@
    ▀▀▀ ▀▀    ▀▀▀▀       ▀▀▀▀    ▀▀▀▀▀▀
 ```
 
-Cross-platform dotfiles for five machine profiles: `lenovo`, `cloudtop`,
-`macbook`, `hp`, and `hetzner` (the `aslan` server hostname).
-Managed with [chezmoi](https://www.chezmoi.io/), secrets age-encrypted, single branch.
+Cross-platform configuration for five machine profiles: `lenovo`, `cloudtop`,
+`macbook`, `hp`, and `aslan` (the legacy `hetzner` profile name). Cloudtop uses
+`ervinadrian` as its username and reads the invoking account's existing `$HOME`
+under `--impure`; it does not assume or create `/home/ervin`.
+Managed with Nix, Home Manager, and nix-darwin in a single flake.
 
 **Stack:** Qtile · Zsh · Neovim (LazyVim) · Alacritty · Catppuccin Mocha
 
@@ -19,27 +21,32 @@ Managed with [chezmoi](https://www.chezmoi.io/), secrets age-encrypted, single b
 
 ## Install
 
+Bootstrap a machine in one command (installs Nix if missing, enables flakes,
+clones to `~/src/dots`, then builds and previews this host's profile without
+activating anything):
+
 ```bash
-# 1. Install dependencies
-pacman -S chezmoi age
-
-# 2. Place age key (from backup / password manager)
-mkdir -p ~/.config/chezmoi
-cp /path/to/key.txt ~/.config/chezmoi/key.txt
-
-# 3. Initialize — prompts for machine profile and secrets on first run
-chezmoi init --source /path/to/this/repo
-
-# 4. Preview, then apply
-chezmoi-dry-apply            # preview both user dotfiles and system changes
-chezmoi apply                # apply dotfiles and deploy system files
+curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash
+nix run ~/src/dots#bootstrap -- --switch   # activate after reviewing the preview
 ```
 
-System files under `system/` (e.g. `/etc/zsh/zshenv`) are deployed automatically
-via a post-apply script with `sudo` for non-`aslan` profiles (`lenovo`, `hp`,
-`cloudtop`, and `macbook`, with `system/arch/` applied on Arch Linux and
-`system/macos/` on macOS). On `aslan` (`hetzner` profile), `dots` is
-user-only (managing user dotfiles and user systemd units under
+The switch also installs zsh, bash, and fish completions for `nix`,
+`home-manager`, and the `hm-switch`/`hm-preflight`/`hm-restore-backups`
+(and macOS `darwin-switch`) wrappers into the per-user directories each shell
+loads automatically. Bash needs the system `bash-completion` package.
+
+Or install Nix with flakes enabled yourself, then check the committed flake:
+
+```bash
+nix flake check --impure --all-systems --no-build
+```
+
+During the staged migration, remaining legacy system sources under `system/`
+(e.g. `/etc/zsh/zshenv`) retain their existing host conditions for non-`aslan`
+profiles (`lenovo`, `hp`, `cloudtop`, and `macbook`, with `system/arch/`
+applied on Arch Linux and `system/macos/` on macOS). On `aslan` (`hetzner`
+profile), `dots` is user-only under both legacy chezmoi and Nix Home Manager
+(managing user dotfiles and user systemd units under
 `~/.config/systemd/user/*`), and `run_after_system-deploy.sh.tmpl` skips all
 system deployment.
 
@@ -48,17 +55,44 @@ All `aslan` system-level `/etc` files, system systemd units, `/etc/nginx`, and
 [archnet-cfg repository](https://github.com/ervinpopescu/archnet-cfg), which is
 the single reviewed deployment owner for `aslan` system configuration. See
 [`markdown/host-config-ownership.md`](./markdown/host-config-ownership.md) for
-the ownership boundary, the Laura generated-CIDR exception, merge-hold order,
-and the unmerged `migration/nix-home-manager` `nix/system/aslan.nix` conflict.
+the ownership boundary, the Laura generated-CIDR exception, and the `aslan`
+apply hold.
 
-> **Merge hold:** Do not merge or apply the `aslan` user-only change until
-> `archnet-cfg` has consolidated `aslan` system files and completed
-> `sudo ./deploy.sh --bootstrap` on `aslan`. Make changes in a dedicated
-> worktree, review them, and preview them with `chezmoi-dry-apply` or
-> `system-deploy.sh --dry-run` before an approved deployment. Do not edit
-> rendered files directly.
+> **Aslan apply hold:** `archnet-cfg` has consolidated `aslan`'s system-level
+> `/etc` files and system units, and `dots` (including
+> `migration/nix-home-manager`, with `nix/system/aslan.nix` and
+> `system/hetzner/` removed) is user-only on `aslan`. However, `aslan` has
+> not yet run `sudo ./deploy.sh --bootstrap` in `archnet-cfg`. Verify that
+> `sudo ./deploy.sh --bootstrap` has completed on `aslan` before applying
+> `dots` (`hm-switch` or `chezmoi apply`) on `aslan`. Make changes in a
+> dedicated worktree, review them, and preview them with `hm-preflight`,
+> `chezmoi-dry-apply`, or `system-deploy.sh --dry-run` before an approved
+> deployment. Do not edit rendered files directly.
 
-To preview pending changes safely without mutating `/etc`, modifying files, or
+On Linux, review and activate the matching standalone Home Manager profile with
+the repository's pinned, manifest-backed commands:
+
+```bash
+nix run .#hm-preflight -- ervin@lenovo
+nix run .#hm-switch -- ervin@lenovo
+```
+
+`hm-preflight` shows path-level changes without activation. Collision backups
+are recorded as user state and restored automatically when rollback makes their
+original paths unmanaged.
+
+On macOS, bootstrap with the pinned `nix-darwin` CLI and then use `darwin-switch`:
+
+```bash
+sudo nix --extra-experimental-features "nix-command flakes" run \
+  --inputs-from . nix-darwin#darwin-rebuild -- switch --flake .#macbook-apple-silicon
+darwin-switch --flake .#macbook-apple-silicon   # subsequent switches and rollbacks
+```
+
+While legacy chezmoi sources remain during the migration, they can be
+previewed with the wrappers below.
+
+To preview pending legacy changes safely without mutating `/etc`, modifying files, or
 reloading services, run:
 
 ```bash
@@ -105,8 +139,11 @@ and user systemd units (`~/.config/systemd/user/*`).
 
 - [Features](./markdown/features.md) — configs, tools, machine-specific behaviour
 - [Profiles](./markdown/profiles.md) — profile detection, capabilities, and exclusions
+- [Host config ownership](./markdown/host-config-ownership.md) — user vs `archnet-cfg` system boundary
 - [Keybindings](./markdown/keybinds.md) — Qtile key reference
 - [Directory tree](./markdown/tree.md) — repo layout explained
+- [Nix migration](./markdown/nix-migration.md) — architecture and migration boundary
+- [Nix operations](./markdown/nix-operations.md) — host preflight, activation, validation, and recovery
 - [Arch install guide](./markdown/archinstall.md)
 
 ---
@@ -119,12 +156,13 @@ and user systemd units (`~/.config/systemd/user/*`).
 | `cloudtop` | cloudtop | Linux / Qtile X11 HiDPI | no      | 48px   |
 | `macbook`  | prompted | macOS / native desktop  | yes     | n/a    |
 | `hp`       | hp       | Linux / Qtile X11       | yes     | 48px   |
-| `hetzner`  | aslan    | Linux / headless server | no      | n/a    |
+| `aslan`    | aslan    | Linux / headless server | no      | n/a    |
 
-The profiles are auto-selected for the `lenovo`, `cloudtop`, `hp`, and `aslan`
-hostnames. `macbook` and unknown hosts use the profile prompt during
-`chezmoi init`. See [Profiles](./markdown/profiles.md) for all capability flags
-and machine-specific behavior.
+Flake outputs select the active profiles explicitly. Linux keeps its current
+system distribution; macOS uses nix-darwin. Cloudtop must be activated with
+`--impure` so it uses the invoking account's `$HOME`. See
+[Profiles](./markdown/profiles.md) for all capability flags and [Nix
+migration](./markdown/nix-migration.md) for activation commands.
 
 ---
 
@@ -132,14 +170,16 @@ and machine-specific behavior.
 
 Pre-commit hooks run on every commit:
 
-| Hook               | Covers                    |
-| ------------------ | ------------------------- |
-| black + isort      | Python (`bin/`, `qtile/`) |
-| ruff               | Python linting + auto-fix |
-| stylua             | Lua (`nvim/`)             |
-| prettier           | JSON, YAML, CSS, Markdown |
-| shellcheck + shfmt | Shell scripts (`bin/`)    |
-| gitleaks           | Secret detection          |
+| Hook                      | Covers                                      |
+| ------------------------- | ------------------------------------------- |
+| black + isort             | Python (`bin/`, `qtile/`)                   |
+| ruff                      | Python linting + auto-fix                   |
+| stylua                    | Lua (`nvim/`)                               |
+| prettier                  | JSON, YAML, CSS, Markdown                   |
+| shellcheck + shfmt        | Shell scripts, including `nix/scripts/`     |
+| nixfmt + flake evaluation | Nix formatting and all-system output checks |
+| Home Manager backup test  | Executable manifest backup/restore behavior |
+| executable/shebang checks | Script mode and interpreter consistency     |
 
 ```bash
 pre-commit install        # install hooks
