@@ -53,9 +53,9 @@ presence-penalty = 1.5
 
 [gemma4-26b-heretic]
 model = {{ .chezmoi.homeDir }}/models/gemma4-26b-heretic/gemma-4-26B-A4B-it-ultra-uncensored-heretic.i1-IQ4_XS.gguf
-mmproj = {{ .chezmoi.homeDir }}/models/gemma4-26b-heretic/gemma-4-26B-A4B-it-mmproj-BF16.gguf
-mmproj-device = none
 ctx-size = 65536
+cache-ram = 0
+ubatch-size = 256
 n-gpu-layers = 99
 temp = 1.0
 top-p = 0.95

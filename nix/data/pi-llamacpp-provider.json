@@ -96,9 +96,9 @@
         "output": 0
       },
       "id": "gemma4-26b-heretic",
-      "input": ["text", "image"],
+      "input": ["text"],
       "maxTokens": 16384,
-      "name": "Gemma 4 26B-A4B Heretic + Vision (router)",
+      "name": "Gemma 4 26B-A4B Heretic (router)",
       "reasoning": true,
       "samplingParams": {
         "min_p": 0.0,
