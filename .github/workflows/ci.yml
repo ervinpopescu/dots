@@ -1,0 +1,189 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (pytest, bash, node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CHEZMOI_VERSION: 2.70.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install system tools and a Python virtual environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zsh fish shellcheck jq
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip
+          "$RUNNER_TEMP/venv/bin/pip" install -r tests/requirements.txt
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          sh -c "$(curl -fsLS get.chezmoi.io)" -- -b "$HOME/.local/bin" -t "v${CHEZMOI_VERSION}"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Configure git identity for test fixtures
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+          git branch -f main origin/main 2>/dev/null || true
+
+      - name: Initialize chezmoi data for a generic Linux host
+        # Some suites query host template data (e.g. .is_macbook) the way an
+        # initialized machine would; CI has no interactive `chezmoi init`.
+        run: |
+          mkdir -p "$HOME/.config/chezmoi"
+          cat >"$HOME/.config/chezmoi/chezmoi.toml" <<'EOF'
+          [data]
+            machine = "ci"
+            is_lenovo = false
+            is_cloudtop = false
+            is_macbook = false
+            is_hp = false
+            is_hetzner = false
+            is_server = false
+            is_linux = true
+            is_arch = false
+            has_wayland = false
+            has_battery = false
+          EOF
+
+      - name: Public repository hygiene check
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            from_ref="${{ github.event.pull_request.base.sha }}"
+          else
+            from_ref="${{ github.event.before }}"
+          fi
+          if [ -n "${from_ref}" ] && git cat-file -e "${from_ref}^{commit}" 2>/dev/null; then
+            python3 tests/check_public_hygiene.py --all --check-commits "${from_ref}..HEAD"
+          else
+            python3 tests/check_public_hygiene.py --all --check-commits "HEAD~1..HEAD"
+          fi
+
+      - name: pytest
+        run: pytest -v
+
+      - name: Bash test suites
+        run: |
+          failed=()
+          for suite in tests/*.sh; do
+            echo "::group::${suite}"
+            bash "${suite}" || failed+=("${suite}")
+            echo "::endgroup::"
+          done
+          if ((${#failed[@]})); then
+            printf '::error::failed suite: %s\n' "${failed[@]}"
+            exit 1
+          fi
+
+      - name: Node test suites
+        run: node --test tests/*.test.mjs
+
+  lint:
+    name: Pre-commit (non-Nix hooks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install hook dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip pre-commit
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          npm install --global prettier markdownlint-cli2
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      - name: Run pre-commit on changed files
+        env:
+          # Nix hooks run in the dedicated nix jobs below.
+          SKIP: nixfmt,nix-flake-check,home-manager-backup-restore-test,rendered-shellcheck
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            from_ref="${{ github.event.pull_request.base.sha }}"
+          else
+            from_ref="${{ github.event.before }}"
+          fi
+          if [ -z "${from_ref}" ] || ! git cat-file -e "${from_ref}^{commit}" 2>/dev/null; then
+            pre-commit run --all-files --show-diff-on-failure
+          else
+            pre-commit run --from-ref "${from_ref}" --to-ref HEAD --show-diff-on-failure
+          fi
+
+  nix:
+    name: Nix flake checks (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            system: x86_64-linux
+          - os: macos-latest
+            system: aarch64-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # Restore the previous run's /nix/store so dependencies are not
+      # re-downloaded from cache.nixos.org (or rebuilt) on every push.
+      # No `purge` on PRs so the job needs only `contents: read`.
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ matrix.system }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**') }}
+          restore-prefixes-first-match: nix-${{ matrix.system }}-
+          gc-max-store-size-linux: 5G
+          gc-max-store-size-macos: 4G
+
+      - name: Formatting (nixfmt)
+        if: matrix.system == 'x86_64-linux'
+        run: git ls-files -z '*.nix' | xargs -0 nix fmt -- --check
+
+      - name: Build checks for ${{ matrix.system }}
+        # Builds rendered-shells, home-manager-backup-restore, chezmoi-parity,
+        # and every Home Manager / nix-darwin output for this platform without
+        # activating anything.
+        run: nix flake check --impure -L --show-trace

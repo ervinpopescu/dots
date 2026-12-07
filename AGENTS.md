@@ -112,12 +112,11 @@ source material and are removed as their destinations move to Home Manager.
 - Git commits are GPG-signed with an SSH key, per `dot_config/git/config`.
 - Use Catppuccin Mocha across tools, including zsh syntax highlighting, Qtile,
   and FZF.
-- Pre-commit hooks run Black, ruff, shellcheck, shfmt, stylua, and jq key
-  sorting.
+- Pre-commit hooks run Black, ruff, shellcheck, shfmt, stylua, jq key sorting,
+  gitleaks, and `tests/check_public_hygiene.py`.
 - This repository is public on GitHub: never commit corporate author emails,
-  internal hostnames/trackers, unencrypted local secrets, or unapproved
-  internal skill variants; sanitized public OSS skills (such as `author-swarm`
-  and `ship-swarm`) are permitted.
+  internal hostnames/trackers, unencrypted local secrets, or unapproved skills
+  (enforced locally by pre-commit and in CI via `tests/check_public_hygiene.py`).
 - Never run `chezmoi add` on `.tmpl` files (it overwrites template logic with
   static content); use `chezmoi edit`.
 - Validate Qtile config with `qtile check` before restarting or reloading Qtile.

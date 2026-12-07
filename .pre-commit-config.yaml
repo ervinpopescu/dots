@@ -123,8 +123,16 @@ repos:
       - id: shfmt
         args: [-i=2, -ci]
 
-  # Secrets
+  # Secrets & public repository hygiene
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.24.2
     hooks:
       - id: gitleaks
+
+  - repo: local
+    hooks:
+      - id: public-hygiene
+        name: Public repository hygiene (corp emails, hostnames, skills, plaintext secrets)
+        language: system
+        entry: python3 tests/check_public_hygiene.py --check-git-ident
+        types: [file]
