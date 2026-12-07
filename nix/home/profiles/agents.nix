@@ -71,7 +71,6 @@ let
     defaultProvider = if isCloudtop then "google" else "claude-bridge";
     defaultThinkingLevel = if isCloudtop then "high" else "medium";
     hideThinkingBlock = true;
-    lastChangelogVersion = "0.87.1";
     packages = [
       "git:github.com/DietrichGebert/ponytail"
       "npm:@narumitw/pi-plan-mode"
@@ -80,6 +79,8 @@ let
       "npm:pi-effort"
       "npm:pi-input-history"
       "npm:pi-interactive-shell"
+      "npm:pi-intercom"
+      "npm:pi-model-switch"
       "npm:pi-question-tool"
       "npm:pi-subagents"
       "npm:pi-web-access"

@@ -1,12 +1,7 @@
 {{- $destPath := joinPath .chezmoi.homeDir ".pi/agent/settings.json" -}}
-{{- $currentVersion := "0.87.1" -}}
 {{- $extensionChangelogVersions := "" -}}
 {{- if stat $destPath -}}
   {{- $raw := include $destPath -}}
-  {{- $match := regexFind `"lastChangelogVersion"\s*:\s*"[^"\\]+"` $raw -}}
-  {{- if $match -}}
-    {{- $currentVersion = regexReplaceAll `^"lastChangelogVersion"\s*:\s*"([^"\\]+)"$` $match `$1` -}}
-  {{- end -}}
   {{- $extensionChangelogVersions = regexFind `"extensionChangelogVersions"\s*:\s*\{[\s\S]*\n  \}` $raw -}}
 {{- end -}}
 {
@@ -38,7 +33,6 @@
   "defaultThinkingLevel": "medium",
 {{- end }}
   "hideThinkingBlock": true,
-  "lastChangelogVersion": {{ $currentVersion | quote }},
   "packages": [
     "git:github.com/DietrichGebert/ponytail",
     "npm:@narumitw/pi-plan-mode",
@@ -47,6 +41,8 @@
     "npm:pi-effort",
     "npm:pi-input-history",
     "npm:pi-interactive-shell",
+    "npm:pi-intercom",
+    "npm:pi-model-switch",
     "npm:pi-question-tool",
     "npm:pi-subagents",
     "npm:pi-web-access"
