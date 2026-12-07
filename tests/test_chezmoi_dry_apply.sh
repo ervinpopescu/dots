@@ -232,8 +232,8 @@ if [ "$profile_is_macbook" != "true" ]; then
   assert_eq "hetzner system target untouched" "original-sys" "$(cat "$system_target_file")"
 fi
 
-# Test 9: .chezmoiignore excludes user systemd units on all non-Aslan profiles and includes them on hetzner
-echo "Test 9: User systemd units ignored on lenovo/hp/cloudtop/macbook and included on hetzner"
+# Test 9: .chezmoiignore hands .config/systemd/** to Nix Home Manager across all profiles
+echo "Test 9: User systemd units handed off to Nix Home Manager in .chezmoiignore across all profiles"
 write_profile_chezmoi_config() {
   local profile="$1" cfg_dir="$2"
   local hostname="$profile"
@@ -271,17 +271,9 @@ for profile in lenovo hp cloudtop macbook hetzner; do
   ignored_out="$(HOME="$p_home" XDG_CONFIG_HOME="$p_home/.config" chezmoi -S "$REPO_ROOT" ignored)"
   managed_out="$(HOME="$p_home" XDG_CONFIG_HOME="$p_home/.config" chezmoi -S "$REPO_ROOT" managed)"
 
-  if [ "$profile" = "hetzner" ]; then
-    assert_not_contains "hetzner .chezmoiignore keeps .config/systemd/**" ".config/systemd/**" "$ignore_rendered"
-    assert_not_contains "hetzner chezmoi ignored omits .config/systemd" ".config/systemd" "$ignored_out"
-    for unit in minikube.service port-fwd-prometheus.service infotb.service job-applier.service notify-failure@.service; do
-      assert_contains "hetzner manages $unit" ".config/systemd/user/$unit" "$managed_out"
-    done
-  else
-    assert_contains "$profile .chezmoiignore excludes .config/systemd/**" ".config/systemd/**" "$ignore_rendered"
-    assert_contains "$profile chezmoi ignored includes .config/systemd" ".config/systemd" "$ignored_out"
-    assert_not_contains "$profile chezmoi managed omits .config/systemd/user/" ".config/systemd/user/" "$managed_out"
-  fi
+  assert_contains "$profile .chezmoiignore excludes .config/systemd/**" ".config/systemd/**" "$ignore_rendered"
+  assert_contains "$profile chezmoi ignored includes .config" ".config" "$ignored_out"
+  assert_not_contains "$profile chezmoi managed omits .config/systemd/user/" ".config/systemd/user/" "$managed_out"
 done
 
 echo ""

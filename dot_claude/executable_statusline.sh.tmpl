@@ -122,6 +122,7 @@ fish_path() {
     if [ "$p" = "$home" ]; then
       p="~"
     elif [ "${p#"$home"/}" != "$p" ]; then
+      # shellcheck disable=SC2088
       p="~/${p#"$home"/}"
     fi
   fi

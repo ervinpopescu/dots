@@ -1,0 +1,1756 @@
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from shlex import quote as shlex_quote
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_parity_module():
+    path = REPO_ROOT / "nix/scripts/check-chezmoi-parity.py"
+    spec = importlib.util.spec_from_file_location("check_chezmoi_parity", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+parity = _load_parity_module()
+
+
+def render_block(
+    text: str,
+    *,
+    open_tag: str,
+    close_tag: str,
+    condition: bool,
+    else_tag: str | None = None,
+) -> str:
+    """Exact Python mirror of nix/lib/template.nix:renderBlock."""
+    trim_before_open = open_tag.startswith("{{-")
+    trim_after_open = open_tag.endswith("-}}")
+    trim_before_else = else_tag is not None and else_tag.startswith("{{-")
+    trim_after_else = else_tag is not None and else_tag.endswith("-}}")
+    trim_before_close = close_tag.startswith("{{-")
+    trim_after_close = close_tag.endswith("-}}")
+
+    chunks = text.split(open_tag)
+    assert len(chunks) >= 2, f"Missing open tag {open_tag!r}"
+    acc = chunks[0]
+    for chunk in chunks[1:]:
+        close_parts = chunk.split(close_tag)
+        assert len(close_parts) >= 2, f"Missing close tag {close_tag!r}"
+        body = close_parts[0]
+        after_raw = close_tag.join(close_parts[1:])
+        before = acc.rstrip(" \t\r\n") if trim_before_open else acc
+        after = after_raw.lstrip(" \t\r\n") if trim_after_close else after_raw
+        if else_tag is None:
+            then_branch = body.lstrip(" \t\r\n") if trim_after_open else body
+            if trim_before_close:
+                then_branch = then_branch.rstrip(" \t\r\n")
+            selected = then_branch if condition else ""
+        else:
+            else_parts = body.split(else_tag)
+            assert len(else_parts) == 2, f"Expected single else tag {else_tag!r}"
+            then_branch = else_parts[0].lstrip(" \t\r\n") if trim_after_open else else_parts[0]
+            if trim_before_else:
+                then_branch = then_branch.rstrip(" \t\r\n")
+            else_branch = else_parts[1].lstrip(" \t\r\n") if trim_after_else else else_parts[1]
+            if trim_before_close:
+                else_branch = else_branch.rstrip(" \t\r\n")
+            selected = then_branch if condition else else_branch
+        acc = before + selected + after
+    return acc
+
+
+def render_template(
+    text: str,
+    *,
+    conditions: dict[str, bool],
+    values: dict[str, str] | None = None,
+) -> str:
+    """Exact Python mirror of nix/lib/template.nix:renderTemplate."""
+    values = values or {}
+    open_parts = text.split("{{")
+    raw_pairs: list[tuple[str, bool, bool, str]] = []
+    for part in open_parts[1:]:
+        close_parts = part.split("}}")
+        assert len(close_parts) >= 2, f"Unclosed template tag in {part!r}"
+        tag_raw = close_parts[0]
+        after = "}}".join(close_parts[1:])
+        trim_left = tag_raw.startswith("-")
+        trim_right = tag_raw.endswith("-")
+        body = tag_raw[1:] if trim_left else tag_raw
+        body = body[:-1] if trim_right else body
+        raw_pairs.append((body.strip(" \t\r\n"), trim_left, trim_right, after))
+
+    first_text = open_parts[0]
+    if raw_pairs and raw_pairs[0][1]:
+        first_text = first_text.rstrip(" \t\r\n")
+
+    trimmed_pairs: list[tuple[str, str]] = []
+    for idx, (body, _trim_left, trim_right, after) in enumerate(raw_pairs):
+        next_trim_left = idx + 1 < len(raw_pairs) and raw_pairs[idx + 1][1]
+        after_trimmed = after.lstrip(" \t\r\n") if trim_right else after
+        if next_trim_left:
+            after_trimmed = after_trimmed.rstrip(" \t\r\n")
+        trimmed_pairs.append((body, after_trimmed))
+
+    out = [first_text]
+    stack: list[dict[str, bool]] = []
+    for body, after in trimmed_pairs:
+        parent_active = not stack or stack[0]["active"]
+        if body.startswith("if "):
+            expr = body[3:].strip(" \t\r\n")
+            if parent_active:
+                assert expr in conditions, f"Unknown condition {expr!r}"
+                cond = conditions[expr]
+            else:
+                cond = False
+            stack.insert(
+                0,
+                {
+                    "parentActive": parent_active,
+                    "matched": cond,
+                    "active": parent_active and cond,
+                },
+            )
+        elif body.startswith("else if "):
+            assert stack, "Unexpected else if without if"
+            top = stack.pop(0)
+            expr = body[8:].strip(" \t\r\n")
+            if top["parentActive"] and not top["matched"]:
+                assert expr in conditions, f"Unknown condition {expr!r}"
+                cond = conditions[expr]
+            else:
+                cond = False
+            stack.insert(
+                0,
+                {
+                    "parentActive": top["parentActive"],
+                    "matched": top["matched"] or cond,
+                    "active": top["parentActive"] and not top["matched"] and cond,
+                },
+            )
+        elif body == "else":
+            assert stack, "Unexpected else without if"
+            top = stack.pop(0)
+            stack.insert(
+                0,
+                {
+                    "parentActive": top["parentActive"],
+                    "matched": True,
+                    "active": top["parentActive"] and not top["matched"],
+                },
+            )
+        elif body == "end":
+            assert stack, "Unexpected end without if"
+            stack.pop(0)
+        else:
+            if parent_active:
+                assert body in values, f"Unknown value tag {body!r}"
+                out.append(values[body])
+
+        after_active = not stack or stack[0]["active"]
+        if after_active:
+            out.append(after)
+
+    assert not stack, f"Unclosed template blocks: {stack}"
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Lightweight Nix expression parser for evaluating pure data structures
+# directly from nix/home/profiles/*.nix without requiring the Nix CLI.
+# ---------------------------------------------------------------------------
+
+
+class _NixDataParser:
+    """Evaluate the pure data subset of Nix used in agents.nix / legacy-static.nix."""
+
+    def __init__(self, source: str, env: dict[str, object]) -> None:
+        self.tokens = self._tokenize(source)
+        self.pos = 0
+        self.env = env
+
+    @staticmethod
+    def _tokenize(src: str) -> list[tuple[str, str]]:
+        tokens: list[tuple[str, str]] = []
+        i, n = 0, len(src)
+        while i < n:
+            ch = src[i]
+            if ch in " \t\r\n":
+                i += 1
+            elif ch == "#":
+                while i < n and src[i] != "\n":
+                    i += 1
+            elif src[i : i + 2] in ("//", "++", "==", "!="):
+                tokens.append(("OP", src[i : i + 2]))
+                i += 2
+            elif ch in "{}[]();=.!":
+                tokens.append(("SYM", ch))
+                i += 1
+            elif ch == '"':
+                i += 1
+                buf: list[str] = []
+                while i < n and src[i] != '"':
+                    if src[i] == "\\" and i + 1 < n:
+                        esc = src[i + 1]
+                        buf.append({"n": "\n", "t": "\t", "r": "\r"}.get(esc, esc))
+                        i += 2
+                    else:
+                        buf.append(src[i])
+                        i += 1
+                assert i < n and src[i] == '"', "Unclosed Nix string"
+                i += 1
+                tokens.append(("STR", "".join(buf)))
+            elif ch.isdigit():
+                start = i
+                while i < n and (src[i].isdigit() or src[i] == "."):
+                    i += 1
+                tokens.append(("NUM", src[start:i]))
+            elif ch.isalpha() or ch == "_":
+                start = i
+                while i < n and (src[i].isalnum() or src[i] in "_'-"):
+                    i += 1
+                tokens.append(("ID", src[start:i]))
+            else:
+                raise AssertionError(f"Unexpected Nix token char {ch!r} near {src[i:i+20]!r}")
+        return tokens
+
+    def _peek(self) -> tuple[str, str] | None:
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def _eat(self, expected: str | None = None) -> tuple[str, str]:
+        tok = self.tokens[self.pos]
+        if expected is not None:
+            assert tok[1] == expected, f"Expected {expected!r}, got {tok!r}"
+        self.pos += 1
+        return tok
+
+    def parse_expr(self) -> object:
+        tok = self._peek()
+        if tok == ("ID", "if"):
+            self._eat("if")
+            cond = self.parse_expr()
+            self._eat("then")
+            then_val = self.parse_expr()
+            self._eat("else")
+            else_val = self.parse_expr()
+            return then_val if cond else else_val
+
+        left = self._parse_app()
+        while self._peek() and self._peek()[0] == "OP":
+            op = self._eat()[1]
+            right = self._parse_app()
+            if op == "//":
+                assert isinstance(left, dict) and isinstance(right, dict)
+                left = {**left, **right}
+            elif op == "++":
+                assert isinstance(left, list) and isinstance(right, list)
+                left = [*left, *right]
+            elif op == "==":
+                left = left == right
+            elif op == "!=":
+                left = left != right
+        return left
+
+    def _parse_app(self) -> object:
+        # Handle lib.optionalAttrs / lib.optionals / builtins.toJSON
+        if self._peek() == ("ID", "lib"):
+            save = self.pos
+            self._eat("lib")
+            if self._peek() == ("SYM", "."):
+                self._eat(".")
+                fn = self._eat()[1]
+                if fn == "optionalAttrs":
+                    cond = self._parse_atom()
+                    attrs = self._parse_atom()
+                    assert isinstance(attrs, dict)
+                    return attrs if cond else {}
+                if fn == "optionals":
+                    cond = self._parse_atom()
+                    items = self._parse_atom()
+                    assert isinstance(items, list)
+                    return items if cond else []
+            self.pos = save
+        return self._parse_atom()
+
+    def _parse_atom(self) -> object:
+        tok = self._peek()
+        assert tok is not None
+        kind, val = tok
+        if tok == ("SYM", "!"):
+            self._eat("!")
+            return not self._parse_atom()
+        if tok == ("SYM", "("):
+            self._eat("(")
+            inner = self.parse_expr()
+            self._eat(")")
+            return inner
+        if tok == ("SYM", "{"):
+            return self._parse_attrset()
+        if tok == ("SYM", "["):
+            return self._parse_list()
+        if kind == "STR":
+            self._eat()
+            return val.replace("${config.home.homeDirectory}", str(self.env["homeDir"]))
+        if kind == "NUM":
+            self._eat()
+            return float(val) if "." in val else int(val)
+        if kind == "ID":
+            self._eat()
+            if val == "true":
+                return True
+            if val == "false":
+                return False
+            if val == "null":
+                return None
+            assert val in self.env, f"Unknown Nix identifier {val!r}"
+            return self.env[val]
+        raise AssertionError(f"Unexpected Nix atom {tok!r}")
+
+    def _parse_list(self) -> list[object]:
+        self._eat("[")
+        items: list[object] = []
+        while self._peek() != ("SYM", "]"):
+            items.append(self._parse_atom())
+        self._eat("]")
+        return items
+
+    def _parse_attrset(self) -> dict[str, object]:
+        self._eat("{")
+        result: dict[str, object] = {}
+        while self._peek() != ("SYM", "}"):
+            path: list[str] = []
+            while True:
+                tok = self._eat()
+                assert tok[0] in ("ID", "STR"), f"Unexpected attr key {tok!r}"
+                path.append(tok[1])
+                if self._peek() == ("SYM", "."):
+                    self._eat(".")
+                else:
+                    break
+            self._eat("=")
+            val = self.parse_expr()
+            self._eat(";")
+            cur = result
+            for key in path[:-1]:
+                cur = cur.setdefault(key, {})  # type: ignore[assignment]
+                assert isinstance(cur, dict)
+            cur[path[-1]] = val
+        self._eat("}")
+        return result
+
+
+def _extract_nix_binding(source: str, lhs_pattern: str) -> str:
+    """Extract the RHS expression of a Nix binding ending at the matching `;`."""
+    match = re.search(lhs_pattern, source)
+    assert match, f"Could not find Nix binding matching {lhs_pattern!r}"
+    i = match.end()
+    n = len(source)
+    depth = 0
+    in_str = False
+    while i < n:
+        ch = source[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+        else:
+            if ch == "#":
+                while i < n and source[i] != "\n":
+                    i += 1
+                continue
+            if ch == '"':
+                in_str = True
+                i += 1
+                continue
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            elif ch == ";" and depth == 0:
+                return source[match.end() : i]
+            i += 1
+    raise AssertionError(f"Unterminated Nix binding for {lhs_pattern!r}")
+
+
+def _eval_nix_binding(source: str, lhs_pattern: str, env: dict[str, object]) -> object:
+    rhs = _extract_nix_binding(source, lhs_pattern)
+    parser = _NixDataParser(rhs, env)
+    val = parser.parse_expr()
+    assert parser.pos == len(
+        parser.tokens
+    ), f"Unconsumed Nix tokens: {parser.tokens[parser.pos:]}"
+    return val
+
+
+def _write_file(dest: Path, rel: str, content: bytes | str, *, executable: bool = False) -> None:
+    target = dest / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(content, str):
+        target.write_text(content)
+    else:
+        target.write_bytes(content)
+    target.chmod(0o755 if executable else 0o644)
+
+
+def _materialize_nix_profile(profile: str, dest: Path) -> None:
+    """Materialize a Home Manager home-files tree by evaluating the actual Nix modules."""
+    meta = parity.PROFILES[profile]
+    is_linux = bool(meta["is_linux"])
+    is_arch = bool(meta["is_arch"])
+    is_server = bool(meta["is_server"])
+    is_macbook = bool(meta["is_macbook"])
+    is_cloudtop = bool(meta["is_cloudtop"])
+    is_lenovo = bool(meta["is_lenovo"])
+    has_wayland = bool(meta["has_wayland"])
+    has_battery = bool(meta["has_battery"])
+    is_desktop_linux = is_linux and not is_server
+    home_dir = str(meta["home_dir"])
+    nix_env: dict[str, object] = {
+        "isCloudtop": is_cloudtop,
+        "profile": profile,
+        "homeDir": home_dir,
+    }
+
+    # --- 1. legacy-static.nix (read actual lists directly from the Nix file) ---
+    legacy_src = (REPO_ROOT / "nix/home/profiles/legacy-static.nix").read_text()
+    module_managed = set(_eval_nix_binding(legacy_src, r"moduleManagedConfigEntries\s*=\s*", nix_env))  # type: ignore[arg-type]
+    desktop_configs = set(_eval_nix_binding(legacy_src, r"desktopConfigEntries\s*=\s*", nix_env))  # type: ignore[arg-type]
+    desktop_bins = set(_eval_nix_binding(legacy_src, r"desktopBinEntries\s*=\s*", nix_env))  # type: ignore[arg-type]
+    server_bins = set(_eval_nix_binding(legacy_src, r"serverBinEntries\s*=\s*", nix_env))  # type: ignore[arg-type]
+
+    runtime_paths = {
+        "nvim/lua/plugins/colorscheme.lua",
+        "VSCodium/User/settings.json",
+        "qtile/firefox_themes/firefox_theme.json",
+        "qtile/json/config.json",
+    }
+
+    for entry in sorted((REPO_ROOT / "dot_config").iterdir()):
+        name = entry.name
+        enabled = (
+            not name.endswith(".tmpl")
+            and name not in module_managed
+            and (name != "conky" or (is_desktop_linux and not is_cloudtop))
+            and (name != "lf" or is_linux)
+            and (name != "npm" or is_macbook)
+            and (name != "systemd" or is_server)
+            and (name != "vim" or is_macbook)
+            and (is_desktop_linux or name not in desktop_configs)
+        )
+        if not enabled:
+            continue
+        if entry.is_file():
+            _write_file(
+                dest,
+                f".config/{name}",
+                entry.read_bytes(),
+                executable=os.access(entry, os.X_OK),
+            )
+        elif entry.is_dir():
+            for child in sorted(entry.rglob("*")):
+                if not child.is_file():
+                    continue
+                rel_in_cfg = str(child.relative_to(REPO_ROOT / "dot_config"))
+                if (
+                    rel_in_cfg in runtime_paths
+                    or child.name.startswith("executable_")
+                    or child.name.endswith(".tmpl")
+                    or child.name.startswith("encrypted_")
+                    or child.name.endswith(".log")
+                    or child.name == ".gitignore"
+                    or child.name == "focus_history.json"
+                    or "__pycache__" in child.parts
+                ):
+                    continue
+                _write_file(
+                    dest,
+                    f".config/{rel_in_cfg}",
+                    child.read_bytes(),
+                    executable=os.access(child, os.X_OK),
+                )
+
+    if is_linux:
+        _write_file(
+            dest,
+            ".config/lf/cleaner",
+            (REPO_ROOT / "dot_config/lf/executable_cleaner").read_bytes(),
+            executable=True,
+        )
+        _write_file(
+            dest,
+            ".config/lf/scope",
+            (REPO_ROOT / "dot_config/lf/executable_scope").read_bytes(),
+            executable=True,
+        )
+
+    # bin/ scripts (matching legacy-static.nix + rendered-bin.nix)
+    rendered_volctl = render_block(
+        (REPO_ROOT / "bin/executable_volctl.sh.tmpl").read_text(),
+        open_tag="{{- if .is_macbook }}",
+        else_tag="{{- else }}",
+        close_tag="{{- end }}",
+        condition=is_macbook,
+    )
+    rendered_bins = {
+        "executable_volctl.sh.tmpl": rendered_volctl,
+    }
+
+    for entry in sorted((REPO_ROOT / "bin").iterdir()):
+        name = entry.name
+        if not name.startswith("executable_"):
+            continue
+        target = name.removeprefix("executable_").removesuffix(".tmpl")
+        enabled = (
+            (is_server or target not in server_bins)
+            and (target != "battery-notification.py" or is_lenovo)
+            and (target != "dismiss-keychain-prompts" or is_macbook)
+            and (target != "lfub" or is_linux)
+            and (target != "send_cmd_tmux.py" or is_cloudtop)
+            and (is_desktop_linux or target not in desktop_bins)
+        )
+        if not enabled:
+            continue
+        content = rendered_bins[name] if name in rendered_bins else entry.read_bytes()
+        _write_file(dest, f"bin/{target}", content, executable=True)
+
+    # ssh, .jq, zsh completions from legacy-static.nix
+    _write_file(dest, ".ssh/config", (REPO_ROOT / "private_dot_ssh/config").read_bytes())
+    _write_file(
+        dest,
+        ".ssh/config.d/archnet",
+        (REPO_ROOT / "private_dot_ssh/config.d/archnet").read_bytes(),
+    )
+    _write_file(
+        dest,
+        ".ssh/config.d/lenovo",
+        (REPO_ROOT / "private_dot_ssh/config.d/lenovo").read_bytes(),
+    )
+    if not is_server:
+        _write_file(
+            dest,
+            ".ssh/config.d/hetzner",
+            (REPO_ROOT / "private_dot_ssh/config.d/hetzner").read_bytes(),
+        )
+    _write_file(dest, ".jq", (REPO_ROOT / "dot_jq").read_bytes())
+    for comp in sorted((REPO_ROOT / "private_dot_local/private_share/zsh/completions").iterdir()):
+        if comp.is_file():
+            _write_file(
+                dest,
+                f".local/share/zsh/completions/{comp.name}",
+                comp.read_bytes(),
+                executable=os.access(comp, os.X_OK),
+            )
+
+    # --- 2. agents.nix (evaluate actual Nix attrsets directly from agents.nix) ---
+    agents_src = (REPO_ROOT / "nix/home/profiles/agents.nix").read_text()
+    pi_agent_settings = _eval_nix_binding(agents_src, r"piAgentSettings\s*=\s*", nix_env)
+    pi_agent_models = _eval_nix_binding(agents_src, r"piAgentModels\s*=\s*", nix_env)
+    gemini_settings = _eval_nix_binding(
+        agents_src, r'"\.gemini/settings\.json"\.text\s*=\s*builtins\.toJSON\s*', nix_env
+    )
+    claude_settings_block = _eval_nix_binding(
+        agents_src,
+        r'"\.claude/settings\.json"\.text\s*=\s*builtins\.toJSON\s*',
+        nix_env,
+    )
+
+    excluded_skills = {"author-swarm", "ship-swarm"} if is_cloudtop else set()
+    for skill_dir in sorted((REPO_ROOT / "dot_agents/skills").iterdir()):
+        if not skill_dir.is_dir() or skill_dir.name in excluded_skills:
+            continue
+        for child in sorted(skill_dir.rglob("*")):
+            if child.is_file() and "__pycache__" not in child.parts:
+                rel = child.relative_to(REPO_ROOT / "dot_agents/skills")
+                _write_file(
+                    dest,
+                    f".agents/skills/{rel}",
+                    child.read_bytes(),
+                    executable=os.access(child, os.X_OK),
+                )
+
+    for ext in sorted((REPO_ROOT / "dot_pi/private_agent/extensions").iterdir()):
+        if ext.is_file() and ext.name.endswith(".ts"):
+            _write_file(dest, f".pi/agent/extensions/{ext.name}", ext.read_bytes())
+
+    agents_md = render_block(
+        (REPO_ROOT / "dot_agents/AGENTS.md.tmpl").read_text(),
+        open_tag="{{- if .is_cloudtop }}",
+        close_tag="{{- end }}",
+        condition=False,
+    )
+    # Cloudtop assembles AGENTS.md at activation (decrypted private rules).
+    if not is_cloudtop:
+        _write_file(dest, ".agents/AGENTS.md", agents_md)
+    for link_rel in (".claude/CLAUDE.md", ".gemini/GEMINI.md"):
+        link_path = dest / link_rel
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(f"{home_dir}/.agents/AGENTS.md", link_path)
+    _write_file(dest, ".codex/hooks.json", (REPO_ROOT / "dot_codex/hooks.json").read_bytes())
+    _write_file(
+        dest,
+        ".local/bin/quota-watch",
+        (REPO_ROOT / "private_dot_local/bin/executable_quota-watch").read_bytes(),
+        executable=True,
+    )
+
+    statusline_text = render_template(
+        (REPO_ROOT / "dot_claude/executable_statusline.sh.tmpl").read_text(),
+        conditions={
+            ".is_linux": is_linux,
+            "not .is_linux": not is_linux,
+        },
+    )
+    _write_file(dest, ".claude/statusline.sh", statusline_text, executable=True)
+    _write_file(dest, ".claude/settings.json", json.dumps(claude_settings_block))
+    _write_file(dest, ".gemini/settings.json", json.dumps(gemini_settings))
+    _write_file(dest, ".pi/agent/settings.json", json.dumps(pi_agent_settings))
+    _write_file(dest, ".pi/agent/models.json", json.dumps(pi_agent_models))
+    _write_file(
+        dest,
+        ".pi/agent/keybindings.json",
+        (REPO_ROOT / "dot_pi/private_agent/keybindings.json").read_bytes(),
+    )
+    # Cloudtop assembles ~/.pi/agent/AGENTS.md at activation (decrypted private rules).
+    if not is_cloudtop:
+        _write_file(
+            dest,
+            ".pi/agent/AGENTS.md",
+            render_template(
+                (REPO_ROOT / "dot_pi/private_agent/AGENTS.md.tmpl").read_text(),
+                conditions={
+                    ".is_cloudtop": is_cloudtop,
+                    "not .is_cloudtop": not is_cloudtop,
+                },
+                values={'includeTemplate "dot_agents/AGENTS.md.tmpl" .': agents_md},
+            ),
+        )
+    _write_file(
+        dest,
+        ".pi/agent/APPEND_SYSTEM.md",
+        render_block(
+            (REPO_ROOT / "dot_pi/private_agent/APPEND_SYSTEM.md.tmpl").read_text(),
+            open_tag="{{ if .is_cloudtop -}}",
+            else_tag="{{ else -}}",
+            close_tag="{{ end -}}",
+            condition=is_cloudtop,
+        ),
+    )
+
+    # --- 3. dev-configs.nix ---
+    _write_file(
+        dest,
+        ".config/git/allowed_signers",
+        (REPO_ROOT / "dot_config/git/allowed_signers").read_bytes(),
+    )
+    _write_file(
+        dest,
+        ".config/git/config",
+        render_block(
+            render_block(
+                (REPO_ROOT / "dot_config/git/config.tmpl").read_text(),
+                open_tag="{{ if .is_hetzner }}",
+                else_tag="{{ else }}",
+                close_tag="{{ end }}",
+                condition=is_server,
+            ),
+            open_tag="{{ if .is_cloudtop -}}",
+            close_tag="{{ end -}}",
+            condition=is_cloudtop,
+        ),
+    )
+    _write_file(
+        dest,
+        ".ssh/config.d/github.com",
+        render_block(
+            render_block(
+                (REPO_ROOT / "private_dot_ssh/config.d/github.com.tmpl").read_text(),
+                open_tag="{{- if .is_hetzner }}",
+                close_tag="{{- end }}",
+                condition=is_server,
+            ),
+            open_tag='{{- if eq .chezmoi.os "darwin" }}',
+            close_tag="{{- end }}",
+            condition=is_macbook,
+        ),
+    )
+    _write_file(
+        dest,
+        ".config/herdr/config.toml",
+        (REPO_ROOT / "dot_config/herdr/config.toml").read_bytes(),
+    )
+    _write_file(
+        dest,
+        ".config/lazygit/config.yml",
+        (REPO_ROOT / "dot_config/lazygit/config.yml.tmpl")
+        .read_text()
+        .replace("{{ `", "")
+        .replace("` }}", ""),
+    )
+    _write_file(
+        dest,
+        ".config/tmux/tmux.conf",
+        render_block(
+            render_block(
+                (REPO_ROOT / "dot_config/tmux/tmux.conf.tmpl").read_text(),
+                open_tag="{{ if .has_battery -}}",
+                close_tag="{{ end -}}",
+                condition=has_battery,
+            ),
+            open_tag="{{ if .has_battery }}",
+            close_tag="{{ end }}",
+            condition=has_battery,
+        ),
+    )
+    _write_file(
+        dest,
+        ".config/nvim/lua/plugins/conform.lua",
+        render_block(
+            (REPO_ROOT / "dot_config/nvim/lua/plugins/conform.lua.tmpl").read_text(),
+            open_tag="{{ if .is_lenovo }}",
+            close_tag="{{ end }}",
+            condition=is_lenovo,
+        ),
+    )
+    _write_file(
+        dest,
+        ".config/nvim/lua/plugins/lang.lua",
+        render_block(
+            (REPO_ROOT / "dot_config/nvim/lua/plugins/lang.lua.tmpl").read_text(),
+            open_tag="{{- if not .is_cloudtop }}",
+            close_tag="{{- end }}",
+            condition=not is_cloudtop,
+        ),
+    )
+    _write_file(
+        dest,
+        ".config/nvim/lua/plugins/lspconfig.lua",
+        render_block(
+            (REPO_ROOT / "dot_config/nvim/lua/plugins/lspconfig.lua.tmpl").read_text(),
+            open_tag="{{ if .is_cloudtop -}}",
+            close_tag="{{ end -}}",
+            condition=is_cloudtop,
+        ),
+    )
+    _write_file(
+        dest,
+        ".config/nvim/lua/plugins/mason.lua",
+        render_block(
+            (REPO_ROOT / "dot_config/nvim/lua/plugins/mason.lua.tmpl").read_text(),
+            open_tag="{{- if .is_cloudtop }}",
+            else_tag="{{- else }}",
+            close_tag="{{- end }}",
+            condition=is_cloudtop,
+        ),
+    )
+    _write_file(
+        dest,
+        ".config/pythonrc",
+        render_block(
+            (REPO_ROOT / "dot_config/pythonrc.tmpl").read_text(),
+            open_tag="{{ if or .is_lenovo .is_hp -}}",
+            close_tag="{{ end -}}",
+            condition=is_lenovo or profile == "hp",
+        ),
+    )
+
+    # --- 4. desktop.nix ---
+    if is_cloudtop:
+        _write_file(
+            dest,
+            ".chrome-remote-desktop-session",
+            (REPO_ROOT / "dot_chrome-remote-desktop-session").read_bytes(),
+        )
+    if not is_server:
+        _write_file(
+            dest,
+            ".config/alacritty/alacritty.toml",
+            render_template(
+                (REPO_ROOT / "dot_config/alacritty/alacritty.toml.tmpl").read_text(),
+                conditions={
+                    'eq .chezmoi.os "darwin"': is_macbook,
+                    ".is_macbook": is_macbook,
+                    ".is_cloudtop": is_cloudtop,
+                },
+            ),
+        )
+    if is_desktop_linux:
+        vscodium_settings = f"{home_dir}/.config/VSCodium/User/settings.json"
+        for link_rel in (
+            ".config/Code/User/settings.json",
+            ".config/Code - OSS/User/settings.json",
+        ):
+            link_path = dest / link_rel
+            link_path.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(vscodium_settings, link_path)
+        _write_file(
+            dest,
+            ".config/X11/Xresources",
+            render_block(
+                (REPO_ROOT / "dot_config/X11/Xresources.tmpl").read_text(),
+                open_tag="{{ if .is_lenovo }}",
+                else_tag="{{ else }}",
+                close_tag="{{ end }}",
+                condition=is_lenovo,
+            ),
+        )
+        _write_file(
+            dest,
+            ".config/X11/xinitrc",
+            (REPO_ROOT / "dot_config/X11/executable_xinitrc").read_bytes(),
+            executable=True,
+        )
+        _write_file(
+            dest,
+            ".config/nwg-launchers/nwgbar/bar.json",
+            (REPO_ROOT / "dot_config/nwg-launchers/nwgbar/bar.json.tmpl")
+            .read_text()
+            .replace("{{ .chezmoi.homeDir }}", home_dir),
+        )
+        _write_file(
+            dest,
+            ".config/picom.conf",
+            render_block(
+                (REPO_ROOT / "dot_config/picom.conf.tmpl").read_text(),
+                open_tag="{{- if .is_cloudtop }}",
+                else_tag="{{- else }}",
+                close_tag="{{- end }}",
+                condition=is_cloudtop,
+            ),
+        )
+        _write_file(
+            dest,
+            ".config/qtile/firefox_themes/get_firefox_theme.py",
+            (
+                REPO_ROOT / "dot_config/qtile/firefox_themes/executable_get_firefox_theme.py"
+            ).read_bytes(),
+            executable=True,
+        )
+        _write_file(
+            dest,
+            ".config/qtile/json/settings.json",
+            render_template(
+                (REPO_ROOT / "dot_config/qtile/json/settings.json.tmpl").read_text(),
+                conditions={
+                    ".is_cloudtop": is_cloudtop,
+                    ".is_lenovo": is_lenovo,
+                    "or .is_cloudtop .is_lenovo": is_cloudtop or is_lenovo,
+                },
+                values={".openweather_api_key | toJson": '""'},
+            ),
+        )
+        _write_file(
+            dest,
+            ".config/qtile/modules/keys.py",
+            render_template(
+                (REPO_ROOT / "dot_config/qtile/modules/keys.py.tmpl").read_text(),
+                conditions={
+                    ".is_cloudtop": is_cloudtop,
+                    "or .is_cloudtop .is_lenovo": is_cloudtop or is_lenovo,
+                },
+            ),
+        )
+        for qtile_script in ("qchanger.py", "rofi_layout.py", "set_spotify_size.py"):
+            _write_file(
+                dest,
+                f".config/qtile/scripts/{qtile_script}",
+                (REPO_ROOT / f"dot_config/qtile/scripts/executable_{qtile_script}").read_bytes(),
+                executable=True,
+            )
+        _write_file(
+            dest,
+            ".config/rofi/config.rasi",
+            render_block(
+                (REPO_ROOT / "dot_config/rofi/config.rasi.tmpl").read_text(),
+                open_tag="{{ if .is_cloudtop }}",
+                else_tag="{{ else }}",
+                close_tag="{{ end }}",
+                condition=is_cloudtop,
+            ),
+        )
+        _write_file(
+            dest,
+            ".config/rofi/wallpapers.rasi",
+            render_block(
+                (REPO_ROOT / "dot_config/rofi/wallpapers.rasi.tmpl").read_text(),
+                open_tag="{{ if .is_cloudtop }}",
+                else_tag="{{ else }}",
+                close_tag="{{ end }}",
+                condition=is_cloudtop,
+            ),
+        )
+        _write_file(
+            dest,
+            ".config/spicetify/config-xpui.ini",
+            (REPO_ROOT / "dot_config/spicetify/config-xpui.ini.tmpl")
+            .read_text()
+            .replace("{{ .chezmoi.homeDir }}", home_dir),
+        )
+    if is_desktop_linux and not is_cloudtop:
+        _write_file(
+            dest,
+            ".config/conky/start_qtile.sh",
+            (REPO_ROOT / "dot_config/conky/executable_start_qtile.sh").read_bytes(),
+            executable=True,
+        )
+
+    # --- 5. zsh.nix ---
+    zsh_conditions = {
+        ".is_linux": is_linux,
+        ".is_arch": is_arch,
+        ".is_cloudtop": is_cloudtop,
+        ".is_macbook": is_macbook,
+        ".is_hetzner": is_server,
+        ".is_server": is_server,
+        ".has_wayland": has_wayland,
+        "not .is_cloudtop": not is_cloudtop,
+        "not .is_server": not is_server,
+        "not .is_macbook": not is_macbook,
+        "or .is_cloudtop .is_macbook": is_cloudtop or is_macbook,
+        'eq .machine "cloudtop"': is_cloudtop,
+        'ne .machine "cloudtop"': not is_cloudtop,
+        'eq .chezmoi.os "darwin"': is_macbook,
+        'ne .chezmoi.os "darwin"': not is_macbook,
+        "and (not .is_cloudtop) (not .is_macbook)": not is_cloudtop and not is_macbook,
+        'hasKey . "opensubtitles_username"': False,
+    }
+    zsh_values = {".fact_table": "${FACT_TABLE:-}"}
+
+    def _rz(rel: str) -> str:
+        return render_template(
+            (REPO_ROOT / rel).read_text(),
+            conditions=zsh_conditions,
+            values=zsh_values,
+        )
+
+    _write_file(
+        dest, ".config/zsh/.zshenv", (REPO_ROOT / "dot_config/zsh/dot_zshenv").read_bytes()
+    )
+    _write_file(dest, ".config/zsh/.zprofile", _rz("dot_config/zsh/dot_zprofile.tmpl"))
+    _write_file(dest, ".config/zsh/.zshrc", _rz("dot_config/zsh/dot_zshrc.tmpl"))
+    _write_file(dest, ".config/zsh/env/aliases.zsh", _rz("dot_config/zsh/env/aliases.zsh.tmpl"))
+    _write_file(
+        dest,
+        ".config/zsh/env/bookmarks.zsh",
+        (REPO_ROOT / "dot_config/zsh/env/bookmarks.zsh").read_bytes(),
+    )
+    _write_file(
+        dest, ".config/zsh/env/functions.zsh", _rz("dot_config/zsh/env/functions.zsh.tmpl")
+    )
+    _write_file(dest, ".config/zsh/env/path.zsh", _rz("dot_config/zsh/env/path.zsh.tmpl"))
+    vars_raw = (REPO_ROOT / "dot_config/zsh/env/vars.zsh.tmpl").read_text()
+    vars_filtered = "\n".join(
+        line
+        for line in vars_raw.split("\n")
+        if not line.startswith(
+            (
+                "export OPENSUBTITLES_API_KEY=",
+                "export TSTRUCT_TOKEN=",
+                "export OPENWEATHER_API_KEY=",
+                "export FACT_TABLE=",
+            )
+        )
+    )
+    _write_file(
+        dest,
+        ".config/zsh/env/vars.zsh",
+        render_template(vars_filtered, conditions=zsh_conditions, values=zsh_values)
+        + "\n"
+        + parity.ZSH_SECRETS_LOADER,
+    )
+    _write_file(
+        dest,
+        ".config/zsh/files/abbreviations",
+        _rz("dot_config/zsh/files/private_abbreviations.tmpl"),
+    )
+    _write_file(dest, ".config/zsh/files/bookmarks", _rz("dot_config/zsh/files/bookmarks.tmpl"))
+    if is_arch:
+        _write_file(
+            dest,
+            ".config/zsh/rc/command_not_found_handler.zsh",
+            _rz("dot_config/zsh/rc/command_not_found_handler.zsh.tmpl"),
+        )
+    _write_file(
+        dest, ".config/zsh/rc/completions.zsh", _rz("dot_config/zsh/rc/completions.zsh.tmpl")
+    )
+    _write_file(
+        dest, ".config/zsh/rc/hooks.zsh", (REPO_ROOT / "dot_config/zsh/rc/hooks.zsh").read_bytes()
+    )
+    _write_file(dest, ".config/zsh/rc/keys.zsh", _rz("dot_config/zsh/rc/keys.zsh.tmpl"))
+    _write_file(dest, ".config/zsh/rc/misc.zsh", _rz("dot_config/zsh/rc/misc.zsh.tmpl"))
+    _write_file(dest, ".config/zsh/rc/opts.zsh", _rz("dot_config/zsh/rc/opts.zsh.tmpl"))
+    _write_file(dest, ".config/zsh/rc/prompt.zsh", _rz("dot_config/zsh/rc/prompt.zsh.tmpl"))
+
+    # --- 6. aslan.nix ---
+    if is_server:
+        _write_file(
+            dest,
+            ".config/notify/config.env",
+            render_template(
+                (REPO_ROOT / "dot_config/private_notify/config.env.tmpl").read_text(),
+                conditions={'hasKey . "email"': False},
+                values={".chezmoi.hostname": "aslan"},
+            ),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Regression tests: old chezmoi migration vs new Nix / Home Manager migration
+# ---------------------------------------------------------------------------
+
+
+PRE_MIGRATION_MAIN_COMMIT = "c6aa6733b4a8bfcab6bbff77c04f523df288ef35"
+
+
+def test_legacy_chezmoiignore_matches_main_baseline() -> None:
+    """Keep the legacy pre-handoff ignore baseline locked to the pre-migration commit
+    (not floating `merge-base HEAD main`, which shifts once this PR merges)."""
+    legacy_lines = {
+        line.strip() for line in parity.LEGACY_CHEZMOIIGNORE.splitlines() if line.strip()
+    }
+    nix_only_ignores = {
+        "flake.nix",
+        "flake.lock",
+        ".sops.yaml",
+        "nix/**",
+        "secrets/**",
+    }
+    # Linux-desktop-only files added after the baseline commit.
+    post_baseline_ignores = {
+        "bin/bt-bat.sh",
+        "bin/change_wallpaper.sh",
+        "bin/dw-playground.sh",
+        "bin/network-text.sh",
+        "bin/search_phone.sh",
+        "bin/teriyaki.sh",
+        "bin/transmission-open",
+        "bin/update-qtile.py",
+        "bin/volleyball.py",
+    }
+    assert nix_only_ignores <= legacy_lines
+    has_commit = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(REPO_ROOT),
+            "cat-file",
+            "-e",
+            f"{PRE_MIGRATION_MAIN_COMMIT}^{{commit}}",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if has_commit.returncode == 0:
+        base_ignore = subprocess.check_output(
+            ["git", "-C", str(REPO_ROOT), "show", f"{PRE_MIGRATION_MAIN_COMMIT}:.chezmoiignore"],
+            text=True,
+        )
+        base_lines = {line.strip() for line in base_ignore.splitlines() if line.strip()}
+        assert legacy_lines == base_lines | nix_only_ignores | post_baseline_ignores
+
+
+def test_all_nix_relative_paths_exist() -> None:
+    """Every relative path literal in flake.nix and nix/**/*.nix must exist."""
+    nix_files = [REPO_ROOT / "flake.nix", *sorted((REPO_ROOT / "nix").rglob("*.nix"))]
+    path_pattern = re.compile(r"(?<![A-Za-z0-9_.\"/])(\.\.?(?:/[A-Za-z0-9_.+-]+)+)")
+    missing: list[str] = []
+    optional_paths = {
+        REPO_ROOT / "secrets" / "aslan.yaml",
+        REPO_ROOT / "secrets" / "lenovo.yaml",
+        REPO_ROOT / "secrets" / "qtile.yaml",
+        REPO_ROOT / "secrets" / "zsh.yaml",
+        REPO_ROOT / "secrets" / "cloudtop.yaml",
+    }
+    for nix_file in nix_files:
+        for line_no, raw_line in enumerate(nix_file.read_text().splitlines(), start=1):
+            code = raw_line.split("#", 1)[0]
+            for match in path_pattern.finditer(code):
+                rel = match.group(1)
+                if "${" in rel:
+                    continue
+                target = (nix_file.parent / rel).resolve()
+                if target in optional_paths:
+                    continue
+                if not target.exists():
+                    missing.append(
+                        f"{nix_file.relative_to(REPO_ROOT)}:{line_no} -> {rel} ({target})"
+                    )
+    assert not missing, "Broken Nix relative paths:\n" + "\n".join(missing)
+
+
+def test_nix_files_have_balanced_delimiters() -> None:
+    """Check all Nix files for balanced quotes, multiline strings, and brackets."""
+    nix_files = [REPO_ROOT / "flake.nix", *sorted((REPO_ROOT / "nix").rglob("*.nix"))]
+    for nix_file in nix_files:
+        text = nix_file.read_text()
+        i, n = 0, len(text)
+        stack: list[tuple[str, int]] = []
+        in_str = False
+        in_multiline = False
+        while i < n:
+            ch = text[i]
+            if in_multiline:
+                if text[i : i + 2] == "''":
+                    if text[i : i + 3] in ("'''", "''$"):
+                        i += 3
+                        continue
+                    if text[i : i + 3] == "''\\":
+                        i += 4
+                        continue
+                    in_multiline = False
+                    i += 2
+                    continue
+                i += 1
+            elif in_str:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_str = False
+                i += 1
+            else:
+                if ch == "#":
+                    while i < n and text[i] != "\n":
+                        i += 1
+                    continue
+                if text[i : i + 2] == "''":
+                    in_multiline = True
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_str = True
+                    i += 1
+                    continue
+                if ch in "([{":
+                    stack.append((ch, i))
+                elif ch in ")]}":
+                    assert stack, f"{nix_file}: unmatched {ch} at offset {i}"
+                    top, _ = stack.pop()
+                    assert {"(": ")", "[": "]", "{": "}"}[
+                        top
+                    ] == ch, f"{nix_file}: mismatched {top} vs {ch} at offset {i}"
+                i += 1
+        assert not in_str, f"{nix_file}: unclosed string"
+        assert not in_multiline, f"{nix_file}: unclosed multiline string"
+        assert not stack, f"{nix_file}: unclosed delimiters {stack}"
+
+
+@pytest.mark.parametrize("profile", sorted(parity.PROFILES))
+def test_full_profile_equivalence_with_legacy_chezmoi(profile: str) -> None:
+    """End-to-end check: Nix migration produces the exact same files, permissions,
+    symlinks, JSON configs, and content as legacy chezmoi, with zero dual-ownership."""
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        chezmoi_dir = td_path / "chezmoi"
+        hm_dir = td_path / "hm"
+        hm_dir.mkdir()
+
+        parity.run_chezmoi_apply_legacy(REPO_ROOT, profile, chezmoi_dir)
+        _materialize_nix_profile(profile, hm_dir)
+
+        errors = parity.compare_profile_trees(
+            repo=REPO_ROOT,
+            profile=profile,
+            chezmoi_dir=chezmoi_dir,
+            hm_dir=hm_dir,
+        )
+        assert not errors, "\n".join(errors)
+
+        active_chezmoi = parity.list_active_chezmoi_managed(REPO_ROOT, profile)
+        assert not active_chezmoi, (
+            f"[{profile}] Expected 0 remaining chezmoi-managed user files, found: "
+            f"{sorted(active_chezmoi)}"
+        )
+        active_dirs = parity.list_active_chezmoi_managed(REPO_ROOT, profile, include="dirs")
+        assert not active_dirs, (
+            f"[{profile}] Expected 0 remaining chezmoi-managed directories, found: "
+            f"{sorted(active_dirs)}"
+        )
+        hm_files = parity._walk_tree(hm_dir)
+        overlap = sorted(active_chezmoi & hm_files)
+        assert not overlap, f"[{profile}] Dual-owned by chezmoi and Home Manager: {overlap}"
+
+        # Validate rendered Zsh scripts parse cleanly with zsh -n when available.
+        zsh_bin = shutil.which("zsh")
+        if zsh_bin:
+            for zsh_file in sorted((hm_dir / ".config/zsh").rglob("*")):
+                if zsh_file.is_file() and zsh_file.name.endswith(
+                    (".zsh", ".zshenv", ".zprofile", ".zshrc")
+                ):
+                    proc = subprocess.run(
+                        [zsh_bin, "-n", str(zsh_file)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    assert (
+                        proc.returncode == 0
+                    ), f"[{profile}] zsh -n failed for {zsh_file.relative_to(hm_dir)}: {proc.stderr}"
+
+        # Validate rendered statusline parses cleanly with bash -n.
+        statusline = hm_dir / ".claude/statusline.sh"
+        proc = subprocess.run(
+            ["bash", "-n", str(statusline)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (
+            proc.returncode == 0
+        ), f"[{profile}] bash -n failed for statusline.sh: {proc.stderr}"
+
+        # Validate rendered Qtile Python modules parse cleanly.
+        qtile_dir = hm_dir / ".config/qtile"
+        if qtile_dir.exists():
+            for py_file in sorted(qtile_dir.rglob("*.py")):
+                compile(py_file.read_text(), str(py_file), "exec")
+
+
+def test_cloudtop_agents_md_splice_matches_chezmoi(tmp_path: Path) -> None:
+    """agents.nix splices decrypted Cloudtop rules between a prefix and suffix
+    rendered around a marker; the result must equal chezmoi's rendering of
+    `include "dot_agents/cloudtop.md.age" | decrypt | trim`."""
+    template = (REPO_ROOT / "dot_agents/AGENTS.md.tmpl").read_text()
+    include = '{{ include "dot_agents/cloudtop.md.age" | decrypt | trim }}'
+    assert include in template
+    marker = "@DOTS_CLOUDTOP_RULES@"
+    around = render_block(
+        template.replace(include, marker),
+        open_tag="{{- if .is_cloudtop }}",
+        close_tag="{{- end }}",
+        condition=True,
+    ).split(marker)
+    assert len(around) == 2
+    private = "\n  ## Private rules\n\n- keep secrets out of the store\n\n"
+    spliced = around[0] + private.strip() + around[1]
+
+    src_dir = tmp_path / "dot_agents"
+    src_dir.mkdir()
+    src = src_dir / "AGENTS.md.tmpl"
+    src.write_text(template.replace(include, "{{ " + json.dumps(private) + " | trim }}"))
+    cfg = tmp_path / "chezmoi.toml"
+    cfg.write_text("")
+    env = dict(os.environ, HOME=str(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"))
+    rendered = subprocess.run(
+        [
+            "chezmoi",
+            "--config",
+            str(cfg),
+            "--source",
+            str(tmp_path),
+            "--override-data",
+            '{"is_cloudtop": true}',
+            "execute-template",
+            "--file",
+            str(src),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout
+    assert spliced == rendered
+
+    pi_template = (REPO_ROOT / "dot_pi/private_agent/AGENTS.md.tmpl").read_text()
+    pi_around = render_template(
+        pi_template,
+        conditions={".is_cloudtop": True, "not .is_cloudtop": False},
+        values={'includeTemplate "dot_agents/AGENTS.md.tmpl" .': around[0] + marker + around[1]},
+    ).split(marker)
+    assert len(pi_around) == 2
+    pi_spliced = pi_around[0] + private.strip() + pi_around[1]
+    pi_src = tmp_path / "pi_AGENTS.md.tmpl"
+    pi_src.write_text(pi_template)
+    pi_rendered = subprocess.run(
+        [
+            "chezmoi",
+            "--config",
+            str(cfg),
+            "--source",
+            str(tmp_path),
+            "--override-data",
+            '{"is_cloudtop": true}',
+            "execute-template",
+            "--file",
+            str(pi_src),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout
+    assert pi_spliced == pi_rendered
+
+
+def test_age_activation_trims_falls_back_and_cleans_temp_files(tmp_path: Path) -> None:
+    """Exercise the real bash logic from nix/lib/age-activation.nix:
+    - trailing spaces, tabs, and CR are trimmed (matching Go trim)
+    - decryption failure installs fallback when target is absent, keeps existing target
+    - temp files are cleaned up on both success and failure
+    - agents.nix uses default mode 0600 (never 0644) for private Cloudtop rules."""
+    agents_nix = (REPO_ROOT / "nix/home/profiles/agents.nix").read_text()
+    cloudtop_block = agents_nix[agents_nix.index("renderCloudtopAgentRules") :]
+    cloudtop_block = cloudtop_block[: cloudtop_block.index("\n    file =")]
+    assert "renderCloudtopPiAgentRules" in cloudtop_block
+    assert 'mode = "0644"' not in cloudtop_block
+
+    age_nix = (REPO_ROOT / "nix/lib/age-activation.nix").read_text()
+    assert "[[ -v DRY_RUN ]]" in age_nix
+    assert "trap cleanup_age_tmp EXIT" in age_nix
+    # Verify bash leading+trailing trim matches Go strings.TrimSpace on spaces/tabs/CR/LF.
+    trim_probe = r"""
+set -euo pipefail
+plain=$(mktemp)
+trap 'rm -f -- "$plain"' EXIT
+printf ' \t\nline1\n  line2   \t \r\n\n' >"$plain"
+_age_text=$(<"$plain")
+_age_text=${_age_text#"${_age_text%%[![:space:]]*}"}
+_age_text=${_age_text%"${_age_text##*[![:space:]]}"}
+printf '%s' "$_age_text"
+"""
+    trimmed = subprocess.run(
+        ["bash", "-c", trim_probe], check=True, capture_output=True, text=True
+    ).stdout
+    assert trimmed == "line1\n  line2"
+
+    # Verify decrypt failure installs fallback when target absent and cleans temp files.
+    target = tmp_path / "agents" / "AGENTS.md"
+    identity = tmp_path / "key.txt"
+    identity.write_text("bad-key\n")
+    fallback = tmp_path / "fallback.md"
+    fallback.write_text("public-base\n")
+    fake_age = tmp_path / "fake-age"
+    fake_age.write_text("#!/bin/bash\nexit 1\n")
+    fake_age.chmod(0o755)
+
+    snippet = f"""
+set -euo pipefail
+warnEcho() {{ echo "WARN: $*"; }}
+(
+  _age_target={shlex_quote(str(target))}
+  _age_identity={shlex_quote(str(identity))}
+  _age_dir=$(dirname -- "$_age_target")
+  _age_plain=
+  _age_out=
+  cleanup_age_tmp() {{ rm -f -- "${{_age_plain:-}}" "${{_age_out:-}}"; }}
+  trap cleanup_age_tmp EXIT
+  mkdir -p -- "$_age_dir"
+  _age_plain=$(mktemp "$_age_dir/.AGENTS.md.plain.XXXXXX")
+  _age_out=$(mktemp "$_age_dir/.AGENTS.md.XXXXXX")
+  if {shlex_quote(str(fake_age))} --decrypt -i "$_age_identity" /dev/null >"$_age_plain"; then
+    exit 99
+  else
+    warnEcho "decrypt failed"
+    if [[ ! -e $_age_target ]]; then
+      install -m 0600 {shlex_quote(str(fallback))} "$_age_target"
+    fi
+  fi
+)
+"""
+    subprocess.run(["bash", "-c", snippet], check=True, capture_output=True, text=True)
+    assert target.read_text() == "public-base\n"
+    assert (target.stat().st_mode & 0o777) == 0o600
+    assert list(target.parent.iterdir()) == [target]
+
+
+def test_cloudtop_uses_ervinadrian_and_env_home() -> None:
+    flake = (REPO_ROOT / "flake.nix").read_text()
+    cloudtop_section = flake[flake.index('"ervinadrian@cloudtop"') : flake.index('"ervin@hp"')]
+    assert 'username = "ervinadrian";' in cloudtop_section
+    assert 'builtins.getEnv "HOME"' in cloudtop_section
+    assert '"/nonexistent/cloudtop-home"' in cloudtop_section
+    assert '"/home/ervin"' not in cloudtop_section
+
+
+COMPLETIONS_DIR = REPO_ROOT / "nix/completions"
+OWN_COMPLETION_COMMANDS = ("hm-switch", "hm-preflight", "hm-restore-backups", "darwin-switch")
+
+
+def test_completions_module_covers_nix_and_home_manager_for_every_shell() -> None:
+    module = (REPO_ROOT / "nix/home/profiles/completions.nix").read_text()
+    for needle in (
+        "inherit (pkgs) nix;",
+        "home-manager = hmTools.homeManagerPackage;",
+        '".local/share/zsh/completions/_${command}"',
+        '"${package}/share/zsh/site-functions/_${command}"',
+        '".local/share/bash-completion/completions/${command}"',
+        '"${package}/share/bash-completion/completions/${command}"',
+        '".config/fish/completions/${command}.fish"',
+        '"${package}/share/fish/vendor_completions.d/${command}.fish"',
+    ):
+        assert needle in module, needle
+    flake = (REPO_ROOT / "flake.nix").read_text()
+    assert flake.count("./nix/home/profiles/completions.nix") == 2
+    # zsh loads ~/.local/share/zsh/completions unconditionally on both macOS and Linux.
+    completions_zsh = (REPO_ROOT / "dot_config/zsh/rc/completions.zsh.tmpl").read_text()
+    assert completions_zsh.count("fpath=(~/.local/share/zsh/completions $fpath)") == 2
+
+
+def test_own_completion_profiles_match_flake_outputs() -> None:
+    flake = (REPO_ROOT / "flake.nix").read_text()
+    outputs = set(re.findall(r'"([A-Za-z0-9_-]+@[A-Za-z0-9-]+)" = mkHome', flake))
+    assert outputs
+    sources = [COMPLETIONS_DIR / "_hm-tools", COMPLETIONS_DIR / "hm-tools.bash"] + [
+        COMPLETIONS_DIR / "fish" / f"{c}.fish" for c in ("hm-switch", "hm-preflight")
+    ]
+    for source in sources:
+        found = set(re.findall(r"[A-Za-z0-9_-]+@[A-Za-z0-9-]+", source.read_text()))
+        assert found == outputs, f"{source.name}: {sorted(found)} != {sorted(outputs)}"
+    for command in OWN_COMPLETION_COMMANDS:
+        assert (COMPLETIONS_DIR / "fish" / f"{command}.fish").is_file()
+
+
+def test_own_bash_completion_suggests_profiles_and_flags() -> None:
+    script = COMPLETIONS_DIR / "hm-tools.bash"
+    probe = f"""
+set -euo pipefail
+source {shlex_quote(str(script))}
+complete -p hm-switch hm-preflight hm-restore-backups darwin-switch >/dev/null
+COMP_WORDS=(hm-switch ervin@l); COMP_CWORD=1; _dots_hm_switch; echo "1:${{COMPREPLY[*]}}"
+COMP_WORDS=(hm-preflight ervin@lenovo --c); COMP_CWORD=2; _dots_hm_preflight; echo "2:${{COMPREPLY[*]}}"
+COMP_WORDS=(darwin-switch --flake ''); COMP_CWORD=2; _dots_darwin_switch; echo "3:${{COMPREPLY[*]}}"
+"""
+    out = subprocess.run(["bash", "-c", probe], check=True, capture_output=True, text=True).stdout
+    assert "1:ervin@lenovo" in out
+    assert "2:--content" in out
+    assert "3:.#macbook-apple-silicon" in out
+
+
+def test_own_zsh_and_fish_completions_parse() -> None:
+    zsh_comp = COMPLETIONS_DIR / "_hm-tools"
+    zsh_text = zsh_comp.read_text()
+    assert zsh_text.startswith("#compdef " + " ".join(OWN_COMPLETION_COMMANDS))
+    # Quote .#flake targets so zsh EXTENDED_GLOB does not treat `#` as a glob operator.
+    assert '(".#macbook-apple-silicon")' in zsh_text
+    zsh = shutil.which("zsh")
+    if zsh:
+        subprocess.run([zsh, "-n", str(zsh_comp)], check=True)
+        # Exercise darwin-switch under EXTENDED_GLOB (active in _main_complete) and
+        # evaluate the --flake action list the same way zsh _arguments does.
+        probe = f"""
+setopt EXTENDED_GLOB
+service=darwin-switch
+_arguments() {{
+  local spec action
+  for spec in "$@"; do
+    if [[ $spec == --flake* ]]; then
+      action=${{spec##*:}}
+      eval "local -a vals; vals=$action; print -rl -- \\$vals"
+    fi
+  done
+}}
+source {shlex_quote(str(zsh_comp))}
+"""
+        out = subprocess.run([zsh, "-f", "-c", probe], check=True, capture_output=True, text=True)
+        assert ".#macbook-apple-silicon" in out.stdout.splitlines()
+    fish = shutil.which("fish")
+    if not fish:
+        return
+    for command in OWN_COMPLETION_COMMANDS:
+        subprocess.run(
+            [fish, "-n", str(COMPLETIONS_DIR / "fish" / f"{command}.fish")], check=True
+        )
+    out = subprocess.run(
+        [
+            fish,
+            "--no-config",
+            "-c",
+            (
+                f"source {shlex_quote(str(COMPLETIONS_DIR / 'fish' / 'hm-switch.fish'))}; "
+                "complete -C 'hm-switch '"
+            ),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "ervinadrian@cloudtop" in out
+
+
+def test_darwin_wires_macos_system_zshenv() -> None:
+    """Ensure nix-darwin injects system/macos/etc/zshenv."""
+    darwin_nix = (REPO_ROOT / "nix/darwin/macbook.nix").read_text()
+    assert (
+        "programs.zsh.shellInit = builtins.readFile ../../system/macos/etc/zshenv;" in darwin_nix
+    )
+    zshenv_text = (REPO_ROOT / "system/macos/etc/zshenv").read_text()
+    assert 'export ZDOTDIR="$HOME/.config/zsh"' in zshenv_text
+    assert "XDG_RUNTIME_DIR" in zshenv_text
+
+
+def test_parity_cli_handles_readonly_store_and_detects_drift() -> None:
+    """Exercise check-chezmoi-parity.py CLI on a read-only source tree (simulating /nix/store)."""
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        ro_repo = td_path / "ro-source"
+        shutil.copytree(
+            REPO_ROOT,
+            ro_repo,
+            ignore=shutil.ignore_patterns(
+                ".git",
+                ".worktrees",
+                "__pycache__",
+                ".pytest_cache",
+                ".ruff_cache",
+                "node_modules",
+            ),
+        )
+        # Make the copied source tree read-only like /nix/store.
+        for root, dirs, files in os.walk(ro_repo, topdown=False):
+            root_path = Path(root)
+            for name in files:
+                p = root_path / name
+                if not p.is_symlink():
+                    os.chmod(p, os.stat(p).st_mode & ~0o222)
+            for name in dirs:
+                p = root_path / name
+                if not p.is_symlink():
+                    os.chmod(p, os.stat(p).st_mode & ~0o222)
+            os.chmod(root_path, os.stat(root_path).st_mode & ~0o222)
+
+        try:
+            hm_dir = td_path / "hm-macbook"
+            hm_dir.mkdir()
+            _materialize_nix_profile("macbook", hm_dir)
+
+            cli = REPO_ROOT / "nix/scripts/check-chezmoi-parity.py"
+            ok = subprocess.run(
+                [
+                    "python3",
+                    str(cli),
+                    "--repo",
+                    str(ro_repo),
+                    "--profile",
+                    "macbook",
+                    "--hm-files",
+                    str(hm_dir),
+                    "--home-dir",
+                    "/Users/ervin",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert ok.returncode == 0, f"CLI failed on matching tree:\n{ok.stdout}\n{ok.stderr}"
+            assert "PASS: [macbook]" in ok.stdout
+
+            # Introduce drift and verify the CLI fails loudly.
+            (hm_dir / ".config/alacritty/alacritty.toml").unlink()
+            bad = subprocess.run(
+                [
+                    "python3",
+                    str(cli),
+                    "--repo",
+                    str(ro_repo),
+                    "--profile",
+                    "macbook",
+                    "--hm-files",
+                    str(hm_dir),
+                    "--home-dir",
+                    "/Users/ervin",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert bad.returncode == 1
+            assert ".config/alacritty/alacritty.toml" in bad.stderr
+        finally:
+            for root, dirs, files in os.walk(ro_repo):
+                root_path = Path(root)
+                os.chmod(root_path, os.stat(root_path).st_mode | 0o700)
+                for name in dirs:
+                    p = root_path / name
+                    if not p.is_symlink():
+                        os.chmod(p, os.stat(p).st_mode | 0o700)
+                for name in files:
+                    p = root_path / name
+                    if not p.is_symlink():
+                        os.chmod(p, os.stat(p).st_mode | 0o200)
+
+
+def test_seed_herdr_machines_activation_and_script(tmp_path: Path) -> None:
+    """Verify dev-configs.nix seeds hetzner/pilot on non-server profiles and
+    exercise nix/scripts/seed-herdr-machines.sh across all merge and safety cases."""
+    dev_configs = (REPO_ROOT / "nix/home/profiles/dev-configs.nix").read_text()
+    assert "lib.optionals (!capabilities.isServer)" in dev_configs
+    assert 'label = "hetzner/pilot";' in dev_configs
+    assert 'target = "hetzner";' in dev_configs
+    assert 'session = "pilot";' in dev_configs
+    assert "home = {" in dev_configs
+    assert "activation = {" in dev_configs
+    assert "seedHerdrMachines = lib.mkIf (herdrMachines != [ ]) (" in dev_configs
+    assert "[[ -v DRY_RUN ]]" in dev_configs
+
+    script = REPO_ROOT / "nix/scripts/seed-herdr-machines.sh"
+    assert os.access(script, os.X_OK)
+
+    seed_id = hashlib.sha256(b"herdr-machine:hetzner:pilot").hexdigest()[:32]
+    assert re.fullmatch(r"[0-9a-f]{32}", seed_id)
+    seed_entry = {
+        "id": seed_id,
+        "label": "hetzner/pilot",
+        "target": "hetzner",
+        "session": "pilot",
+        "enabled": True,
+    }
+    seed_file = tmp_path / "seed.json"
+    seed_file.write_text(json.dumps([seed_entry]))
+
+    state_dir = tmp_path / "state"
+    endpoints = state_dir / "herdr/client/endpoints.json"
+
+    # 1. Dry-run on missing file creates nothing.
+    dry = subprocess.run(
+        [str(script), "--dry-run", str(endpoints), str(seed_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "Would initialize" in dry.stdout
+    assert not endpoints.exists()
+
+    # 2. Fresh initialization writes mode-0600 catalog with no temp leftovers.
+    subprocess.run([str(script), str(endpoints), str(seed_file)], check=True)
+    assert (endpoints.stat().st_mode & 0o777) == 0o600
+    assert list(endpoints.parent.iterdir()) == [endpoints]
+    assert json.loads(endpoints.read_text()) == {"version": 1, "ssh": [seed_entry]}
+
+    # Validate generated catalog with the real herdr CLI when available.
+    herdr_bin = shutil.which("herdr")
+    if herdr_bin:
+        env = dict(os.environ, XDG_STATE_HOME=str(state_dir))
+        listed = subprocess.run(
+            [herdr_bin, "machine", "list", "--json"],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        entries = json.loads(listed.stdout)
+        assert len(entries) == 1
+        assert entries[0]["id"] == seed_id
+        assert entries[0]["label"] == "hetzner/pilot"
+        assert entries[0]["target"] == "hetzner"
+        assert entries[0]["session"] == "pilot"
+        assert entries[0]["enabled"] is True
+
+    # 3. Re-running is a no-op and preserves file mtime.
+    mtime_before = endpoints.stat().st_mtime_ns
+    subprocess.run([str(script), str(endpoints), str(seed_file)], check=True)
+    assert endpoints.stat().st_mtime_ns == mtime_before
+
+    # 4. Existing target+session entry with custom ID, label, and disabled flag is preserved.
+    customized = {
+        "version": 1,
+        "ssh": [
+            {
+                "id": "1" * 32,
+                "label": "aslan-custom",
+                "target": "hetzner",
+                "session": "pilot",
+                "enabled": False,
+            }
+        ],
+    }
+    endpoints.write_text(json.dumps(customized, indent=2) + "\n")
+    os.chmod(endpoints, 0o600)
+    custom_mtime = endpoints.stat().st_mtime_ns
+    subprocess.run([str(script), str(endpoints), str(seed_file)], check=True)
+    assert endpoints.stat().st_mtime_ns == custom_mtime
+    assert json.loads(endpoints.read_text()) == customized
+
+    # 5. Merges alongside other entries (including hetzner default session) and honors --dry-run.
+    existing = {
+        "version": 1,
+        "ssh": [
+            {
+                "id": "2" * 32,
+                "label": "hetzner",
+                "target": "hetzner",
+                "enabled": True,
+            },
+            {
+                "id": "3" * 32,
+                "label": "other",
+                "target": "other-host",
+                "session": "main",
+                "enabled": True,
+            },
+        ],
+    }
+    endpoints.write_text(json.dumps(existing, indent=2) + "\n")
+    dry_merge = subprocess.run(
+        [str(script), "--dry-run", str(endpoints), str(seed_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "Would seed" in dry_merge.stdout
+    assert json.loads(endpoints.read_text()) == existing
+
+    subprocess.run([str(script), str(endpoints), str(seed_file)], check=True)
+    assert (endpoints.stat().st_mode & 0o777) == 0o600
+    assert json.loads(endpoints.read_text()) == {
+        "version": 1,
+        "ssh": [*existing["ssh"], seed_entry],
+    }
+
+    # 6. Unsupported schema versions and invalid JSON are skipped without failing.
+    for raw in ('{"version": 2, "ssh": []}\n', "not json\n"):
+        endpoints.write_text(raw)
+        skipped = subprocess.run(
+            [str(script), str(endpoints), str(seed_file)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert "skipping" in skipped.stderr
+        assert endpoints.read_text() == raw
+
+    # 7. Symlink targets are never overwritten.
+    real_target = tmp_path / "real.json"
+    real_target.write_text('{"version": 1, "ssh": []}\n')
+    link_path = tmp_path / "link-endpoints.json"
+    link_path.symlink_to(real_target)
+    refused = subprocess.run(
+        [str(script), str(link_path), str(seed_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "refusing" in refused.stderr
+    assert link_path.is_symlink()
+    assert real_target.read_text() == '{"version": 1, "ssh": []}\n'
+
+
+def test_herdr_pi_integration_tracked_as_extension() -> None:
+    """Verify dots tracks herdr-agent-state.ts directly (with herdr:busy support)
+    and dev-configs.nix does not invoke herdr integration install pi to clobber it."""
+    dev_configs = (REPO_ROOT / "nix/home/profiles/dev-configs.nix").read_text()
+    assert "installHerdrPiIntegration" not in dev_configs
+    assert not (REPO_ROOT / "nix/scripts/install-herdr-pi-integration.sh").exists()
+
+    herdr_ext = REPO_ROOT / "dot_pi/private_agent/extensions/herdr-agent-state.ts"
+    assert herdr_ext.is_file()
+    content = herdr_ext.read_text()
+    assert "HERDR_INTEGRATION_ID=pi" in content
+    assert "HERDR_INTEGRATION_VERSION=9" in content
+    assert '"herdr:busy"' in content
+    assert '"herdr:blocked"' in content

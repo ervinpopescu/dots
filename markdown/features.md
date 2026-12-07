@@ -63,10 +63,10 @@ A single unified, backend-aware config under `qtile/` handles both X11 and Wayla
 
 ## Machine Profiles
 
-Managed via chezmoi templates. The complete profile matrix is documented in
-[profiles.md](./profiles.md). The main differences are:
+Managed via Nix and Home Manager profile modules. The complete profile matrix
+is documented in [profiles.md](./profiles.md). The main differences are:
 
-| Variable         | `lenovo`      | `cloudtop`        | `macbook`      | `hp`                  | `hetzner`                                 |
+| Variable         | `lenovo`      | `cloudtop`        | `macbook`      | `hp`                  | `aslan`                                   |
 | ---------------- | ------------- | ----------------- | -------------- | --------------------- | ----------------------------------------- |
 | `is_linux`       | true          | true              | false          | true                  | true                                      |
 | `is_server`      | false         | false             | false          | false                 | true                                      |

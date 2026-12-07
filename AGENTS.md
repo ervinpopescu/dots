@@ -2,38 +2,42 @@
 
 ## What This Is
 
-Personal dotfiles managed with [chezmoi](https://www.chezmoi.io/). Go templates
-provide machine-conditional configuration and age encryption protects secrets.
-One branch supports five profiles: `lenovo`, `cloudtop`, `macbook`, `hp`, and
-`hetzner` (`aslan`).
+Cross-platform configuration repository managed by a pinned Nix flake. Home
+Manager owns user configuration and development tools, and nix-darwin integrates
+macOS. Active outputs support `lenovo`, `cloudtop`, `macbook`, `hp`, and
+`aslan`. Cloudtop uses `ervinadrian` as its username and reads the invoking
+account's existing `$HOME` under impure evaluation, and must never assume or
+create `/home/ervin`.
 
 ## Installation
 
-```bash
-chezmoi init --source /path/to/this/repo   # prompts for machine profile + secrets
-chezmoi apply
-```
+See `markdown/nix-migration.md` and `markdown/nix-operations.md`. The primary
+entrypoint is `flake.nix`; Linux hosts use standalone Home Manager and macOS
+uses nix-darwin. Encrypted secrets use sops-nix.
 
 ## Host configuration ownership
 
 On `lenovo`, `hp`, `cloudtop`, and `macbook`, this repository owns both user
 dotfiles and its tracked `system/` policy (`system/`, `system/arch/`, and
-`system/macos/`). On `aslan` (`hetzner` profile), this repository is user-only:
-it owns user dotfiles (`~/.config`, shell dotfiles, `~/bin`) and user systemd
-units (`~/.config/systemd/user/*`), while `archnet-cfg` owns all `aslan`
+`system/macos/`). On `aslan` (`hetzner` profile), this repository is user-only
+under both legacy chezmoi and Nix Home Manager: it owns user dotfiles
+(`~/.config`, shell dotfiles, `~/bin`) and user systemd units
+(`~/.config/systemd/user/*`), while `archnet-cfg` owns all `aslan`
 system-level `/etc` files and system units (`/etc/systemd/system/*`).
 `run_after_system-deploy.sh.tmpl` skips all system deployment when
 `.is_hetzner` is true. Make changes in a dedicated worktree/branch, review the
-diff, and preview with `chezmoi-dry-apply` or `system-deploy.sh --dry-run`
-before an approved deployment. Do not edit rendered files in `$HOME`, `/etc`,
-or `/usr` directly, and do not apply an unreviewed worktree.
+diff, and preview with `chezmoi-dry-apply` or `system-deploy.sh --dry-run` (or
+`hm-preflight` for Nix) before an approved deployment. Do not edit rendered
+files in `$HOME`, `/etc`, or `/usr` directly, and do not apply an unreviewed
+worktree.
 
-> **Merge hold:** Do not merge or apply this user-only `aslan` change until
-> `archnet-cfg` has consolidated all `aslan` system files and completed
-> `sudo ./deploy.sh --bootstrap` on `aslan`. Note also that the unmerged
-> `migration/nix-home-manager` branch still contains `nix/system/aslan.nix`
-> (and `system/hetzner/`) and conflicts with this `archnet-cfg` system-ownership
-> split until reconciled.
+> **Aslan apply hold:** `archnet-cfg` has consolidated `aslan`'s system-level
+> `/etc` files and system units, and `dots` (including
+> `migration/nix-home-manager`, with `nix/system/aslan.nix` and
+> `system/hetzner/` removed) is user-only on `aslan`. However, `aslan` has
+> not yet run `sudo ./deploy.sh --bootstrap` in `archnet-cfg`: verify that
+> `sudo ./deploy.sh --bootstrap` has completed on `aslan`, and do not apply
+> `dots` (`hm-switch` or `chezmoi apply`) on `aslan` until it has.
 
 Application repositories own their application, static artifact, or service
 definitions only where their own deployment contract says they do; they do not
@@ -46,25 +50,25 @@ exception does not transfer installed Nginx ownership. Historical/manual Nginx
 instructions in feature runbooks remain context and are not the active Aslan
 deployment method.
 
-Secrets are age-encrypted. Place the age key at
-`~/.config/chezmoi/key.txt` before initialization.
-
 ## Repository Structure
 
-- `dot_config/` - XDG config home (`$HOME/.config`) in chezmoi source layout
-- `bin/` - user scripts for `$HOME/bin` (files prefixed `executable_`)
-- `system/` - system configs for `/etc` and `/usr`, deployed by
-  `run_after_system-deploy.sh.tmpl` for `lenovo`, `hp`, `cloudtop`, and
-  `macbook` (`arch/` and `macos/` subtrees are conditionally applied;
-  `.is_hetzner` / `aslan` skips system deployment)
+- `nix/` - Home Manager, nix-darwin, and profile modules
+- `dot_config/` - transitional source material for user configuration
 - `dot_agents/` - shared global agent guidance
 - `dot_pi/` - Pi configuration and private agent files
-- `pkgs` - complete package list
-- `.chezmoi.toml.tmpl` - machine detection, secrets, and age settings
-- `.chezmoiignore` - machine-conditional file exclusions
-- `markdown/` - feature, keybind, installation, and directory-tree documentation
+- `bin/` - user scripts for `$HOME/bin` (prefixed `executable_`)
+- `system/` - transitional legacy system source material (`arch/` and `macos/`
+  subtrees are conditionally applied; `.is_hetzner` / `aslan` skips system
+  deployment because `archnet-cfg` owns Aslan `/etc`)
+- `secrets/` - sops-nix encrypted secrets and instructions
+- `flake.nix` - pinned multi-host entrypoint
+- `pkgs` - transitional legacy package inventory
+- `.chezmoi.toml.tmpl` - transitional chezmoi config template
+- `.chezmoiignore` - transitional machine-conditional exclusions
+- `markdown/` - documentation (features, profiles, ownership, migration,
+  operations, keybinds, tree)
 
-Preview changes with `chezmoi-dry-apply` or
+Preview legacy chezmoi changes with `chezmoi-dry-apply` or
 `system-deploy.sh --dry-run`. `chezmoi apply --dry-run` alone skips hooks, and
 these wrappers detect the active worktree when run from one.
 
@@ -95,13 +99,9 @@ lives under `lua/`, and formatting uses `stylua.toml`.
 
 ## Templating
 
-Files ending in `.tmpl` are Go templates rendered by chezmoi. Variables in
-`.chezmoi.toml.tmpl` include machine flags (`is_lenovo`, `is_cloudtop`,
-`is_macbook`, `is_hp`, `is_hetzner`, `is_server`, and `is_linux`) and secrets
-(`opensubtitles_api_key`, `opensubtitles_username`, `opensubtitles_password`,
-`tstruct_token`, and `openweather_api_key`). The
-`encrypted_` prefix marks age-encrypted files; `private_` marks source
-directories deployed with mode 0700.
+New machine conditionals belong in Nix profile modules under `nix/`; do not add
+new Go templates or chezmoi-only flags. Existing `.tmpl` files are transitional
+source material and are removed as their destinations move to Home Manager.
 
 ## Conventions
 
@@ -114,10 +114,18 @@ directories deployed with mode 0700.
   and FZF.
 - Pre-commit hooks run Black, ruff, shellcheck, shfmt, stylua, and jq key
   sorting.
-- This repository is public on GitHub: never commit `@google.com` author emails
-  or internal Google skills/corporate variants (e.g. `buganizer-taskflow`,
-  internal Buganizer/SSM/CSR skill variants); sanitized public OSS skills
-  (such as `author-swarm` and `ship-swarm`) are permitted.
+- This repository is public on GitHub: never commit corporate author emails,
+  internal hostnames/trackers, unencrypted local secrets, or unapproved
+  internal skill variants; sanitized public OSS skills (such as `author-swarm`
+  and `ship-swarm`) are permitted.
 - Never run `chezmoi add` on `.tmpl` files (it overwrites template logic with
   static content); use `chezmoi edit`.
 - Validate Qtile config with `qtile check` before restarting or reloading Qtile.
+
+## Known Issues / TODOs
+
+- The Nix migration is staged. Do not delete the remaining chezmoi source
+  material until all five profiles have been activated and verified.
+- All user dotfiles across all five profiles are now owned by Home Manager
+  (with Zsh, Qtile, and Aslan notify credentials loaded from runtime or
+  sops-nix paths; see `secrets/README.md`).

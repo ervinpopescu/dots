@@ -1,12 +1,9 @@
 import importlib
-import json
-import os
 import site
 import sys
 from pathlib import Path
 
 from libqtile import confreader
-
 from modules import (  # noqa: F401
     apps_hooks,
     extension_defaults,
@@ -23,7 +20,7 @@ from modules import (  # noqa: F401
     widget_defaults,
     window_rules_hooks,
 )
-from modules.settings import IS_WAYLAND, config_path
+from modules.settings import IS_WAYLAND, config_path, load_runtime_config
 
 
 def _reload_config_submodules_safe(self, path: Path) -> None:
@@ -34,8 +31,11 @@ def _reload_config_submodules_safe(self, path: Path) -> None:
     reload __main__ (ModuleNotFoundError) and CFFI extensions like xcffib
     (TypeError from mixed FFI instances).
     """
+    logical_folder = path.parent.absolute()
     folder = path.parent.resolve()
     config_file = path.resolve()
+    logical_roots = {logical_folder, folder}
+    managed_roots = {folder, config_file.parent}
     excluded_roots = {
         *(
             Path(p).resolve()
@@ -49,10 +49,14 @@ def _reload_config_submodules_safe(self, path: Path) -> None:
         if name == "__main__" or module_file is None or getattr(module, "__spec__", None) is None:
             continue
         try:
-            subpath = Path(module_file).resolve()
+            logical_path = Path(module_file).absolute()
+            subpath = logical_path.resolve()
         except (OSError, TypeError, ValueError):
             continue
-        if subpath == config_file or folder not in subpath.parents or not subpath.exists():
+        in_config_tree = any(root in logical_path.parents for root in logical_roots) or any(
+            root in subpath.parents for root in managed_roots
+        )
+        if subpath == config_file or not in_config_tree or not subpath.exists():
             continue
         if any(root == subpath or root in subpath.parents for root in excluded_roots):
             continue
@@ -63,10 +67,10 @@ confreader.Config._reload_config_submodules = (  # type: ignore[method-assign]
     _reload_config_submodules_safe
 )
 
-with open(os.path.join(config_path, "json", "config.json")) as f:
-    for key, val in json.load(f).items():
-        if key != "theme":
-            globals()[key] = val
+config = load_runtime_config(config_path)
+for key, val in config.items():
+    if key != "theme":
+        globals()[key] = val
 
 focus_on_window_activation = "smart"
 

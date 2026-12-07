@@ -8,10 +8,11 @@ make package defaults, runtime state, or an unverified duplicate authoritative.
 
 1. Make a change in a dedicated dots worktree and feature branch.
 2. Review the source diff and run the relevant repository checks.
-3. Preview both user and system changes with `chezmoi-dry-apply` or preview
-   system changes with `system-deploy.sh --dry-run`.
-4. Deploy only the reviewed source through the approved chezmoi/system-deploy
-   path.
+3. Preview Home Manager changes with `nix run .#hm-preflight -- <profile>`, or
+   preview legacy chezmoi and system changes with `chezmoi-dry-apply` or
+   `system-deploy.sh --dry-run`.
+4. Deploy only the reviewed source through the approved Home Manager /
+   nix-darwin or chezmoi/system-deploy path.
 
 Do not edit rendered files under `$HOME`, `/etc`, or `/usr` directly. Do not
 apply an unreviewed worktree. Keep secrets in the existing age-encrypted or
@@ -27,8 +28,9 @@ private host metadata to this public repository.
   `system/macos/`).
 - **`aslan` (`hetzner` profile)**: this repository owns only user dotfiles
   (`~/.config`, shell dotfiles, `~/bin`) and user systemd units under
-  `~/.config/systemd/user/*`. `run_after_system-deploy.sh.tmpl` skips all
-  system deployment when `.is_hetzner` is true.
+  `~/.config/systemd/user/*` (under both legacy chezmoi and Nix Home Manager).
+  `run_after_system-deploy.sh.tmpl` skips all system deployment when
+  `.is_hetzner` is true.
 
 ### Aslan system configuration and web serving (`archnet-cfg`)
 
@@ -39,13 +41,13 @@ system-level configuration under `/etc`, system systemd units under
 `aslan`, and application repositories must not install host Nginx or `/etc`
 policy as part of their normal Aslan deployment.
 
-> **Merge hold & branch conflict:** This `dots` user-only-on-`aslan` change
-> must NOT be merged or applied until `archnet-cfg` has consolidated `aslan`
-> system files and completed `sudo ./deploy.sh --bootstrap` on `aslan`. In
-> addition, the unmerged `migration/nix-home-manager` branch still carries
-> `nix/system/aslan.nix` (and `system/hetzner/`) and conflicts with this
-> `archnet-cfg` system-ownership split; reconcile that branch before merging or
-> applying it on `aslan`.
+> **Aslan apply hold:** `archnet-cfg` has consolidated `aslan`'s system-level
+> `/etc` files and system units, and `dots` (including
+> `migration/nix-home-manager`, with `nix/system/aslan.nix` and
+> `system/hetzner/` removed) is user-only on `aslan`. However, `aslan` has
+> not yet run `sudo ./deploy.sh --bootstrap` in `archnet-cfg`. Verify that
+> `sudo ./deploy.sh --bootstrap` has completed on `aslan`, and do not apply
+> `dots` (`hm-switch` or `chezmoi apply`) on `aslan` until it has.
 
 Application repositories may own application code, static artifact promotion,
 or service definitions when their own deployment contract and tests establish

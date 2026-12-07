@@ -1,0 +1,9 @@
+Host lenovo
+  Hostname lenovo.tail6677f3.ts.net
+  User ervin
+  IdentityFile ~/.ssh/lenovo
+
+Host lenovo.tail6677f3.ts.net
+  Hostname lenovo.tail6677f3.ts.net
+  User ervin
+  IdentityFile ~/.ssh/lenovo

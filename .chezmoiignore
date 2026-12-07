@@ -2,6 +2,23 @@ README.md
 AGENTS.md
 SESSION.md
 LICENSE
+flake.nix
+flake.lock
+.sops.yaml
+nix/**
+secrets/**
+.pi/**
+.claude/**
+.codex
+.codex/**
+.gemini/**
+.agents/**
+.local
+.local/**
+.config
+.config/**
+.ssh
+.ssh/**
 ruff.toml
 tmp
 configs
@@ -14,13 +31,43 @@ pkgs
 .agents/cloudtop.md.age
 **/__pycache__/**
 **/**.log
-
-{{ if not .is_macbook }}
-.config/npm/npmrc
-.config/vim/vimrc
-{{ end }}
+.config/alacritty/**
+.config/Code/**
+.config/Code - OSS/**
+.config/conky/**
+.config/dunst/**
+.config/git/**
+.config/herdr/**
+.config/lazygit/**
+.config/lf/**
+.config/libinput-gestures.conf
+.config/md-preview/**
+.config/notify/**
+.config/npm/**
+.config/nvim/**
+.config/nwg-launchers/**
+.config/picom.conf
+.config/pythonrc
+.config/qtile/**
+.config/rofi/**
+.config/spicetify/**
+.config/systemd/**
+.config/tmux/**
+.config/vim/**
+.config/VSCodium/**
+.config/X11/**
+.config/zathura/**
+.config/zsh/**
 
 .config/qtile/json/keys.json
+.chrome-remote-desktop-session
+.jq
+.local/share/zsh/completions/**
+.ssh/config
+.ssh/config.d/archnet
+.ssh/config.d/github.com
+.ssh/config.d/hetzner
+bin/**
 
 {{ if not .is_lenovo }}
 bin/battery-notification.py
