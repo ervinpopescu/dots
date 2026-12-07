@@ -9,6 +9,7 @@ let
   capabilities = import ../../lib/profiles.nix { inherit profile; };
   template = import ../../lib/template.nix { inherit lib; };
   isCloudtop = profile == "cloudtop";
+  isMacbook = profile == "macbook";
 
   piPackage = lib.attrByPath [ "pi-coding-agent" ] null pkgs;
   agentPackages = builtins.filter (package: package != null) (
@@ -156,6 +157,10 @@ let
         "claude-opus-5-5".contextWindow = 272000;
         "claude-sonnet-5-5".contextWindow = 272000;
       };
+    }
+    # Local llama-server router (Library/LaunchAgents/local.llama-server.router).
+    // lib.optionalAttrs isMacbook {
+      llamacpp = builtins.fromJSON (builtins.readFile ../../data/pi-llamacpp-provider.json);
     };
   };
 

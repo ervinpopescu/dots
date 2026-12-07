@@ -1,0 +1,19 @@
+#!/bin/bash
+# llm status|off|qwen4|qwen4u|gemma - inspect or pre-load/unload models on the llama-server router (port 8080).
+set -u
+URL="http://127.0.0.1:8080"
+map() { case "$1" in qwen4) echo qwen4-35b-a3b;; qwen4u) echo qwen4-35b-a3b-uncensored;; gemma) echo gemma4-26b-heretic;; *) echo "$1";; esac; }
+case "${1:-status}" in
+  status)
+    curl -s -m 3 "$URL/models" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join(m["id"] + ": " + m["status"]["value"] for m in d["data"]))' || echo "router down"
+    memory_pressure | tail -1 ;;
+  off)
+    for id in $(curl -s -m 3 "$URL/models" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join(m["id"] for m in d["data"] if m["status"]["value"] in ("loaded","sleeping")))' 2>/dev/null); do
+      curl -s -X POST "$URL/models/unload" -H 'Content-Type: application/json' -d "{\"model\":\"$id\"}" >/dev/null
+    done
+    echo "all models unloaded (router still listening)" ;;
+  qwen4|qwen4u|gemma)
+    id=$(map "$1")
+    curl -s -X POST "$URL/models/load" -H 'Content-Type: application/json' -d "{\"model\":\"$id\"}" && echo ;;
+  *) echo "usage: llm status|off|qwen4|qwen4u|gemma" >&2; exit 2 ;;
+esac

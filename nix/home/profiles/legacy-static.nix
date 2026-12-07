@@ -95,6 +95,14 @@ let
     "zathura"
   ];
 
+  # Directories/files that only exist on the macOS profile.
+  macbookConfigEntries = [
+    "flashspace"
+    "karabiner"
+  ];
+
+  macbookBinEntries = [ "llm" ];
+
   desktopBinEntries = [
     "alacritty-nemo"
     "autostart.sh"
@@ -163,6 +171,7 @@ let
     && (name != "npm" || capabilities.isMacbook)
     && (name != "systemd" || capabilities.isServer)
     && (name != "vim" || capabilities.isMacbook)
+    && (capabilities.isMacbook || !builtins.elem name macbookConfigEntries)
     && (isDesktopLinux || !builtins.elem name desktopConfigEntries);
 
   binTarget = name: lib.removeSuffix ".tmpl" (lib.removePrefix "executable_" name);
@@ -176,6 +185,7 @@ let
     && (capabilities.isServer || !builtins.elem target serverBinEntries)
     && (target != "battery-notification.py" || profile == "lenovo")
     && (target != "dismiss-keychain-prompts" || profile == "macbook")
+    && (capabilities.isMacbook || !builtins.elem target macbookBinEntries)
     && (target != "lfub" || capabilities.isLinux)
     && (target != "send_cmd_tmux.py" || profile == "cloudtop")
     && (isDesktopLinux || !builtins.elem target desktopBinEntries);
@@ -203,6 +213,27 @@ let
       };
     }) (lib.filter binEnabled (builtins.attrNames binEntries))
   );
+
+  launchAgentEntries = builtins.readDir ../../../Library/LaunchAgents;
+
+  # Always-on llama-server router; Home Manager provides the plist (like
+  # its own launchd agents) templated with the home directory.
+  launchAgentFiles = lib.optionalAttrs capabilities.isMacbook (
+    lib.listToAttrs (
+      map (name: {
+        name = "Library/LaunchAgents/${lib.removeSuffix ".tmpl" name}";
+        value.text = lib.replaceStrings [ "{{ .chezmoi.homeDir }}" ] [ config.home.homeDirectory ] (
+          builtins.readFile (../../../Library/LaunchAgents + "/${name}")
+        );
+      }) (builtins.attrNames launchAgentEntries)
+    )
+  );
+
+  modelsPresets = lib.optionalAttrs capabilities.isMacbook {
+    "models/presets.ini".text =
+      lib.replaceStrings [ "{{ .chezmoi.homeDir }}" ] [ config.home.homeDirectory ]
+        (builtins.readFile ../../../models/presets.ini.tmpl);
+  };
 
   sshFiles = {
     ".ssh/config".source = ../../../private_dot_ssh/config;
@@ -253,6 +284,8 @@ in
   home.file =
     binFiles
     // sshFiles
+    // launchAgentFiles
+    // modelsPresets
     // {
       ".jq".source = ../../../dot_jq;
       ".local/share/zsh/completions" = {

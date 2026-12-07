@@ -1,0 +1,44 @@
+{
+  "profiles": [
+    {
+      "id": "C7A1B13B-149D-491B-8A81-2A2A34893326",
+      "name": "Default",
+      "workspaces": [
+        {
+          "apps": [
+            {
+              "autoOpen": true,
+              "bundleIdentifier": "org.alacritty",
+              "iconPath": "/Applications/Alacritty.app/Contents/Resources/alacritty.icns",
+              "name": "Alacritty"
+            }
+          ],
+          "display": "HP E23 G4",
+          "id": "188281F5-BD58-4F95-A8BA-16E33EDA1780",
+          "name": "Coding",
+          "openAppsOnActivation": true,
+          "shortcut": "opt+1"
+        },
+        {
+          "apps": [
+            {
+              "bundleIdentifier": "org.mozilla.firefox",
+              "iconPath": "/Applications/Firefox.app/Contents/Resources/firefox.icns",
+              "name": "Firefox"
+            },
+            {
+              "bundleIdentifier": "com.google.Chrome",
+              "iconPath": "/Applications/Google Chrome.app/Contents/Resources/app.icns",
+              "name": "Google Chrome"
+            }
+          ],
+          "display": "Built-in Retina Display",
+          "id": "509E64EF-DCD6-4396-B86E-C48701499FA8",
+          "name": "Web",
+          "openAppsOnActivation": false,
+          "shortcut": "opt+2"
+        }
+      ]
+    }
+  ]
+}

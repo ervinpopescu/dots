@@ -391,6 +391,14 @@ def _extract_nix_binding(source: str, lhs_pattern: str) -> str:
 
 def _eval_nix_binding(source: str, lhs_pattern: str, env: dict[str, object]) -> object:
     rhs = _extract_nix_binding(source, lhs_pattern)
+
+    # Inline `builtins.fromJSON (builtins.readFile <path>)` as data placeholders.
+    def _json_placeholder(match: re.Match[str]) -> str:
+        name = f"json_data_{len(env)}"
+        env[name] = json.loads((REPO_ROOT / "nix/home/profiles" / match.group(1)).read_text())
+        return name
+
+    rhs = re.sub(r"builtins\.fromJSON \(builtins\.readFile ([^\s)]+)\)", _json_placeholder, rhs)
     parser = _NixDataParser(rhs, env)
     val = parser.parse_expr()
     assert parser.pos == len(
@@ -424,6 +432,7 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     home_dir = str(meta["home_dir"])
     nix_env: dict[str, object] = {
         "isCloudtop": is_cloudtop,
+        "isMacbook": is_macbook,
         "profile": profile,
         "homeDir": home_dir,
     }
@@ -434,6 +443,8 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     desktop_configs = set(_eval_nix_binding(legacy_src, r"desktopConfigEntries\s*=\s*", nix_env))  # type: ignore[arg-type]
     desktop_bins = set(_eval_nix_binding(legacy_src, r"desktopBinEntries\s*=\s*", nix_env))  # type: ignore[arg-type]
     server_bins = set(_eval_nix_binding(legacy_src, r"serverBinEntries\s*=\s*", nix_env))  # type: ignore[arg-type]
+    macbook_configs = set(_eval_nix_binding(legacy_src, r"macbookConfigEntries\s*=\s*", nix_env))  # type: ignore[arg-type]
+    macbook_bins = set(_eval_nix_binding(legacy_src, r"macbookBinEntries\s*=\s*", nix_env))  # type: ignore[arg-type]
 
     runtime_paths = {
         "nvim/lua/plugins/colorscheme.lua",
@@ -452,6 +463,7 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
             and (name != "npm" or is_macbook)
             and (name != "systemd" or is_server)
             and (name != "vim" or is_macbook)
+            and (is_macbook or name not in macbook_configs)
             and (is_desktop_linux or name not in desktop_configs)
         )
         if not enabled:
@@ -521,6 +533,7 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
             (is_server or target not in server_bins)
             and (target != "battery-notification.py" or is_lenovo)
             and (target != "dismiss-keychain-prompts" or is_macbook)
+            and (is_macbook or target not in macbook_bins)
             and (target != "lfub" or is_linux)
             and (target != "send_cmd_tmux.py" or is_cloudtop)
             and (is_desktop_linux or target not in desktop_bins)
@@ -542,6 +555,20 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
         ".ssh/config.d/lenovo",
         (REPO_ROOT / "private_dot_ssh/config.d/lenovo").read_bytes(),
     )
+    if is_macbook:
+        _write_file(
+            dest,
+            "models/presets.ini",
+            (REPO_ROOT / "models/presets.ini.tmpl")
+            .read_text()
+            .replace("{{ .chezmoi.homeDir }}", home_dir),
+        )
+        for plist in sorted((REPO_ROOT / "Library/LaunchAgents").iterdir()):
+            _write_file(
+                dest,
+                f"Library/LaunchAgents/{plist.name.removesuffix('.tmpl')}",
+                plist.read_text().replace("{{ .chezmoi.homeDir }}", home_dir),
+            )
     if not is_server:
         _write_file(
             dest,
@@ -1031,8 +1058,13 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
         "nix/**",
         "secrets/**",
     }
-    # Linux-desktop-only files added after the baseline commit.
+    # Macbook-only and Linux-desktop-only files added after the baseline commit.
     post_baseline_ignores = {
+        ".config/flashspace/**",
+        ".config/karabiner/**",
+        "Library/**",
+        "models/**",
+        "bin/llm",
         "bin/bt-bat.sh",
         "bin/change_wallpaper.sh",
         "bin/dw-playground.sh",
@@ -1484,11 +1516,31 @@ source {shlex_quote(str(zsh_comp))}
 
 
 def test_darwin_wires_macos_system_zshenv() -> None:
-    """Ensure nix-darwin injects system/macos/etc/zshenv."""
+    """Ensure nix-darwin injects system/macos/etc/zshenv and declares safe macOS defaults."""
     darwin_nix = (REPO_ROOT / "nix/darwin/macbook.nix").read_text()
-    assert (
-        "programs.zsh.shellInit = builtins.readFile ../../system/macos/etc/zshenv;" in darwin_nix
-    )
+    assert "nix.settings.experimental-features = [" in darwin_nix
+    assert '"nix-command"' in darwin_nix
+    assert '"flakes"' in darwin_nix
+    assert "enableGlobalCompInit = false;" in darwin_nix
+    assert 'histFile = "$XDG_STATE_HOME/zsh/history";' in darwin_nix
+    assert "shellInit = builtins.readFile ../../system/macos/etc/zshenv;" in darwin_nix
+    assert "security.pam.services.sudo_local.touchIdAuth = true;" in darwin_nix
+    assert "ApplePressAndHoldEnabled = false;" in darwin_nix
+    assert "AppleShowAllExtensions = true;" in darwin_nix
+    assert "InitialKeyRepeat = 15;" in darwin_nix
+    assert "KeyRepeat = 2;" in darwin_nix
+    assert "autohide = true;" in darwin_nix
+    assert "show-recents = false;" in darwin_nix
+    assert "tilesize = 46;" in darwin_nix
+    assert "AppleShowAllFiles = true;" in darwin_nix
+    assert 'FXPreferredViewStyle = "icnv";' in darwin_nix
+    assert "ShowPathbar = true;" in darwin_nix
+    assert "ShowStatusBar = false;" in darwin_nix
+    assert "_FXShowPosixPathInTitle = true;" in darwin_nix
+    assert 'onActivation.cleanup = "none";' in darwin_nix
+    assert '"karabiner-elements"' in darwin_nix
+    assert "enableKeyMapping" not in darwin_nix
+    assert "keyboard =" not in darwin_nix
     zshenv_text = (REPO_ROOT / "system/macos/etc/zshenv").read_text()
     assert 'export ZDOTDIR="$HOME/.config/zsh"' in zshenv_text
     assert "XDG_RUNTIME_DIR" in zshenv_text
