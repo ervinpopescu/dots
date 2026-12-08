@@ -109,6 +109,7 @@ send_ntfy() {
   fi
 
   printf '%s\n' "$curl_cfg" | curl -fsSL \
+    --connect-timeout 10 --max-time 30 \
     -K - \
     -H "Title: $TITLE" \
     -H "Priority: $PRIORITY" \
@@ -128,6 +129,7 @@ send_email() {
 
   local email_tmp
   email_tmp=$(mktemp)
+  trap 'rm -f -- "${email_tmp:-}"' RETURN EXIT
   cat <<EOF >"$email_tmp"
 From: ${SMTP_FROM:-$SMTP_USER}
 To: $NOTIFY_EMAIL_TO
@@ -143,6 +145,7 @@ EOF
 
   local rc=0
   printf '%s\n' "$curl_cfg" | curl -fsSL --ssl-reqd \
+    --connect-timeout 10 --max-time 30 \
     -K - \
     --url "$SMTP_URL" \
     --mail-from "${SMTP_FROM:-$SMTP_USER}" \
@@ -151,7 +154,9 @@ EOF
     echo "notify-alert: failed to send email via $SMTP_URL" >&2
     rc=1
   }
-  rm -f "$email_tmp"
+  rm -f -- "$email_tmp"
+  email_tmp=
+  trap - RETURN EXIT
   return "$rc"
 }
 

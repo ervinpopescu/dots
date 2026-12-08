@@ -21,18 +21,18 @@ elif [ "$1" != "scan" ]; then
     exit 1
 fi
 
-PHONE_SSH="ssh -p 8022 -i $PHONE_KEY $phone_ip"
+phone_ssh=(ssh -p 8022 -i "$PHONE_KEY" "$phone_ip")
 
-case "$1" in
+case "${1:-}" in
     run)
         shift
-        eval "$PHONE_SSH $*"
+        "${phone_ssh[@]}" "$@"
         ;;
     cp-set)
-        eval "$PHONE_SSH termux-clipboard-set '$2'"
+        printf '%s' "${2:-}" | "${phone_ssh[@]}" termux-clipboard-set
         ;;
     cp-get)
-        eval "$PHONE_SSH termux-clipboard-get"
+        "${phone_ssh[@]}" termux-clipboard-get
         ;;
     pull)
         check_cmd scp || exit 1
@@ -43,10 +43,10 @@ case "$1" in
         scp -P 8022 -o ConnectTimeout=10 -i "$PHONE_KEY" "$2" "$phone_ip:$3"
         ;;
     share)
-        eval "$PHONE_SSH rm -rf /data/data/com.termux/files/usr/tmp/*"
+        "${phone_ssh[@]}" 'rm -rf /data/data/com.termux/files/usr/tmp/*'
         check_cmd scp || exit 1
         scp -P 8022 -i "$PHONE_KEY" "$2" "$phone_ip:/data/data/com.termux/files/usr/tmp"
-        eval "$PHONE_SSH termux-share /data/data/com.termux/files/usr/tmp/*"
+        "${phone_ssh[@]}" 'termux-share /data/data/com.termux/files/usr/tmp/*'
         ;;
     mount)
         check_cmd sshfs || exit 1
@@ -69,11 +69,11 @@ case "$1" in
         ;;
     sms)
         check_cmd jq || exit 1
-        eval "$PHONE_SSH termux-sms-list -l 1" | jq -r '.[0]["body"]'
+        "${phone_ssh[@]}" termux-sms-list -l 1 | jq -r '.[0]["body"]'
         ;;
     wallpaper)
-        eval "$PHONE_SSH termux-wallpaper -f storage/downloads/wall"
-        eval "$PHONE_SSH termux-wallpaper -f storage/downloads/wall -l"
+        "${phone_ssh[@]}" termux-wallpaper -f storage/downloads/wall
+        "${phone_ssh[@]}" termux-wallpaper -f storage/downloads/wall -l
         ;;
     *)
         printf "Mini Termux Controller
