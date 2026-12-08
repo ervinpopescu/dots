@@ -77,7 +77,7 @@ grep -q '^  bootstrap:Host-aware preview (pass --switch to activate) (\*args)$' 
 grep -q '^GROUP\[options\] just options$' <<<"$out"
 grep -q '^  --list:' <<<"$out"
 grep -q '^ARGS\[preflight@2\]: 1:profile:(ervin@lenovo ervinadrian@cloudtop ervin@hp ervin@aslan ervin@macbook-apple-silicon)' <<<"$out"
-grep -q '^ARGS\[bootstrap@2\]: .*--profile\[host profile\]:profile:(lenovo cloudtop hp aslan macbook)' <<<"$out"
+grep -q '^ARGS\[bootstrap@2\]: .*--profile=\[host profile\]:profile:(lenovo cloudtop hp aslan macbook)' <<<"$out"
 grep -q '^FILES$' <<<"$out"
 grep -q '^DIRS$' <<<"$out"
 

@@ -128,8 +128,8 @@ _just_complete_recipe_args() {
       ;;
     bootstrap)
       _arguments \
-        '--flake[flake checkout directory]:path:_directories' \
-        "--profile[host profile]:profile:(${bootstrap_profiles[*]})" \
+        '--flake=[flake checkout directory]:path:_directories' \
+        "--profile=[host profile]:profile:(${bootstrap_profiles[*]})" \
         '--switch[activate Home Manager or nix-darwin]' \
         '--yes[skip confirmation prompts]' \
         '(-h --help)'{-h,--help}'[show help]'
