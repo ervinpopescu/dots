@@ -9,3 +9,6 @@ chpwd_list() {
   lla
 }
 add-zsh-hook chpwd chpwd_list
+
+command -v direnv >/dev/null && eval "$(direnv hook zsh)"
+command -v zoxide >/dev/null && eval "$(zoxide init zsh)"
