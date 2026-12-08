@@ -33,7 +33,79 @@ esac
 : "${HOME_MANAGER_BIN:?HOME_MANAGER_BIN must be set by the Nix wrapper}"
 : "${HM_BACKUP_COMMAND:?HM_BACKUP_COMMAND must be set by the Nix wrapper}"
 : "${HM_RESTORE_COMMAND:?HM_RESTORE_COMMAND must be set by the Nix wrapper}"
+: "${NIX_BIN:?NIX_BIN must be set by the Nix wrapper}"
 : "${HOME:?HOME must be set}"
+
+is_chroot_store() {
+  local store=${1:-}
+  local path query param root_val
+  local -a params=()
+
+  [[ -n $store ]] || return 1
+
+  case "$store" in
+    /*)
+      path=${store%%\?*}
+      [[ $path != / ]] && return 0
+      ;;
+    local:///*)
+      path=${store#local://}
+      path=${path%%\?*}
+      [[ $path != / ]] && return 0
+      ;;
+    local\?* | local://\?*) ;;
+    *)
+      return 1
+      ;;
+  esac
+
+  if [[ $store == *\?* ]]; then
+    query=${store#*\?}
+    if [[ -n $query ]]; then
+      IFS='&' read -ra params <<<"$query" || true
+      for param in "${params[@]}"; do
+        if [[ $param == root=* ]]; then
+          root_val=${param#root=}
+          if [[ -n $root_val && $root_val != / && $root_val != %2F && $root_val != %2f ]]; then
+            return 0
+          fi
+        fi
+      done
+    fi
+  fi
+
+  return 1
+}
+
+ensure_profile_dir() {
+  local state_home nix_state_dir current_user user_profiles_dir global_profiles_dir
+  state_home=${XDG_STATE_HOME:-"$HOME/.local/state"}
+  nix_state_dir=${NIX_STATE_DIR:-/nix/var/nix}
+  current_user=${USER:-$(id -un)}
+  user_profiles_dir="$state_home/nix/profiles"
+  global_profiles_dir="$nix_state_dir/profiles/per-user/$current_user"
+
+  if [[ ! -d $user_profiles_dir && ! -d $global_profiles_dir ]]; then
+    mkdir -p -- "$user_profiles_dir"
+  fi
+}
+
+if [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]]; then
+  nix_store=$("$NIX_BIN" --extra-experimental-features nix-command config show store 2>/dev/null || true)
+  if is_chroot_store "$nix_store"; then
+    cat >&2 <<EOF
+hm-switch: refusing activation with Nix chroot store: $nix_store
+Home Manager creates symlinks in \$HOME targeting /nix/store/..., which only
+exists inside nix's temporary mount namespace and becomes dangling once nix exits.
+Dry-run preview (just bootstrap / hm-preflight) works with a chroot store;
+activation requires a persistent host /nix installation (or set
+HM_ALLOW_CHROOT_STORE=1 if /nix/store is persistently mounted on the host).
+EOF
+    exit 1
+  fi
+fi
+
+ensure_profile_dir
 
 current_generation() {
   local candidate

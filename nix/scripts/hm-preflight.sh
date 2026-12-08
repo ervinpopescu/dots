@@ -148,12 +148,13 @@ case "$profile" in
 esac
 
 state_home=${XDG_STATE_HOME:-"$HOME/.local/state"}
+nix_state_dir=${NIX_STATE_DIR:-/nix/var/nix}
 current_user=${USER:-$(id -un)}
 current_profile=
 if [[ -e "$state_home/nix/profiles/home-manager" ]]; then
   current_profile="$state_home/nix/profiles/home-manager"
-elif [[ -e "/nix/var/nix/profiles/per-user/$current_user/home-manager" ]]; then
-  current_profile="/nix/var/nix/profiles/per-user/$current_user/home-manager"
+elif [[ -e "$nix_state_dir/profiles/per-user/$current_user/home-manager" ]]; then
+  current_profile="$nix_state_dir/profiles/per-user/$current_user/home-manager"
 elif [[ -f "$state_home/home-manager/collision-backups/active-managed-generation" ]]; then
   IFS= read -r -d '' current_profile \
     <"$state_home/home-manager/collision-backups/active-managed-generation" || true
