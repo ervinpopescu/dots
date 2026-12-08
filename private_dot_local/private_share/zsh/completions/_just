@@ -1,0 +1,148 @@
+#compdef just
+
+# Cleaner Zsh completion for just: shows grouped recipes with descriptions by
+# default, completes just flags only when typing '-', and falls back to file
+# completion for recipe arguments.
+
+_just_complete_flags() {
+  local -a flags=()
+  local line
+  while IFS= read -r line; do
+    [[ $line == -* ]] && flags+=("$line")
+  done < <(
+    _CLAP_IFS=$'\n' \
+    _CLAP_COMPLETE_INDEX=1 \
+    JUST_COMPLETE=zsh \
+    just -- just "$PREFIX" 2>/dev/null
+  )
+  (( ${#flags} )) && _describe -t options 'just options' flags
+}
+
+_just_complete_recipes() {
+  setopt localoptions extendedglob
+  local -a list_args=("$@")
+  local -a group_order=()
+  local -A group_items=()
+  local current_group=""
+  local line rest name sig doc desc
+
+  while IFS= read -r line; do
+    [[ -z $line ]] && continue
+    if [[ $line =~ '^\[(.+)\]$' ]]; then
+      current_group="${match[1]}"
+      continue
+    fi
+    if [[ $line == *" # "* ]]; then
+      rest=${line%%" # "*}
+      doc=${line#*" # "}
+    else
+      rest=$line
+      doc=""
+    fi
+    rest=${rest%%[[:space:]]##}
+    name=${rest%%[[:space:]]*}
+    [[ -z $name ]] && continue
+    sig=${rest#$name}
+    sig=${sig##[[:space:]]##}
+    if [[ -n $doc && -n $sig ]]; then
+      desc="$doc ($sig)"
+    elif [[ -n $doc ]]; then
+      desc="$doc"
+    else
+      desc="$sig"
+    fi
+
+    # Escape colons in recipe names (e.g. module::recipe) for _describe.
+    local escaped_name="${name//:/\\:}"
+    local entry="$escaped_name"
+    [[ -n $desc ]] && entry="${escaped_name}:${desc}"
+
+    if (( ${group_order[(Ie)$current_group]} == 0 )); then
+      group_order+=("$current_group")
+    fi
+    if [[ -n ${group_items[$current_group]:-} ]]; then
+      group_items[$current_group]+=$'\n'"$entry"
+    else
+      group_items[$current_group]="$entry"
+    fi
+  done < <(
+    just "${list_args[@]}" --list --unsorted --color=never \
+      --list-heading='' --list-prefix='' 2>/dev/null
+  )
+
+  (( ${#group_order} )) || return 1
+
+  local grp label
+  local -a items
+  for grp in "${group_order[@]}"; do
+    items=("${(@f)group_items[$grp]}")
+    if [[ -n $grp ]]; then
+      label="recipes ($grp)"
+    else
+      label="recipes"
+    fi
+    _describe -V -t "recipes-${grp:-default}" "$label" items
+  done
+}
+
+_just() {
+  local prev="${words[CURRENT-1]:-}"
+  case "$prev" in
+    -f|--justfile|--dotenv-path)
+      _files
+      return
+      ;;
+    -d|--working-directory|--ceiling|--tempdir)
+      _directories
+      return
+      ;;
+  esac
+
+  local -a list_args=()
+  local has_recipe=0
+  local i=2 word
+  while (( i < CURRENT )); do
+    word="${words[i]}"
+    case "$word" in
+      -f|--justfile|-d|--working-directory)
+        if (( i + 1 < CURRENT )); then
+          list_args+=("$word" "${words[i+1]}")
+          (( i += 2 ))
+          continue
+        fi
+        ;;
+      --justfile=*|--working-directory=*|-g|--global-justfile)
+        list_args+=("$word")
+        ;;
+      --set|-s)
+        (( i += 3 ))
+        continue
+        ;;
+      --ceiling|--chooser|--color|--command-color|--dotenv-command|--dotenv-filename|--dotenv-path|--dump-format|--evaluate-format|--group|--indentation|--jobs|--justfile-name|--list-heading|--list-prefix|--shell|--shell-arg|--tempdir|--timestamp-format)
+        (( i += 2 ))
+        continue
+        ;;
+      -*)
+        ;;
+      *=*)
+        ;;
+      *)
+        has_recipe=1
+        break
+        ;;
+    esac
+    (( i++ ))
+  done
+
+  if (( has_recipe )); then
+    _files
+  elif [[ $PREFIX == -* ]]; then
+    _just_complete_flags
+  else
+    _just_complete_recipes "${list_args[@]}"
+  fi
+}
+
+if [[ ${funcstack[1]:-} == _just ]]; then
+  _just "$@"
+fi
