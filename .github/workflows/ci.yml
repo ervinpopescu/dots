@@ -168,16 +168,6 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
 
-      # Restore the previous run's /nix/store so dependencies are not
-      # re-downloaded from cache.nixos.org (or rebuilt) on every push.
-      # No `purge` on PRs so the job needs only `contents: read`.
-      - uses: nix-community/cache-nix-action@v7
-        with:
-          primary-key: nix-${{ matrix.system }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**') }}
-          restore-prefixes-first-match: nix-${{ matrix.system }}-
-          gc-max-store-size-linux: 5G
-          gc-max-store-size-macos: 4G
-
       - name: Formatting (nixfmt)
         if: matrix.system == 'x86_64-linux'
         run: git ls-files -z '*.nix' | xargs -0 nix fmt -- --check
