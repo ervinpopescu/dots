@@ -1,4 +1,4 @@
-#!/bin/python
+#!/usr/bin/env python3
 import subprocess
 from asyncio import get_event_loop, new_event_loop, set_event_loop
 from binascii import hexlify
