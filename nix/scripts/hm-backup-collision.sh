@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: hm-backup-collision TARGET" >&2
+  echo "usage: hm-backup-collision TARGET | --relocate" >&2
   exit 2
 }
 
@@ -16,10 +16,65 @@ append_record() {
   fi
 }
 
+# Backups stored beside their target ($target.<id>) get scanned by tools that
+# walk $HOME (for example skill loaders). Move them into the session's
+# files/<relative-path> tree and record the new location in its manifest.
+relocate_misplaced() {
+  local skip=${1:-} dir lock_fd record_state record_target record_backup
+  local record_identity backup_path target_path identity destination
+  local -A last_state=() last_target=() last_identity=()
+  for dir in "$state_root"/*; do
+    [[ -d $dir && ! -L $dir && $dir != "$skip" && -f $dir/manifest-format ]] || continue
+    [[ $(<"$dir/manifest-format") == 2 && -f $dir/manifest ]] || continue
+    exec {lock_fd}>"$dir/.lock"
+    flock "$lock_fd"
+    if [[ -f $dir/status && $(<"$dir/status") == restored ]]; then
+      exec {lock_fd}>&-
+      continue
+    fi
+    manifest=$dir/manifest
+    last_state=() last_target=() last_identity=()
+    while IFS= read -r -d '' record_state &&
+      IFS= read -r -d '' record_target &&
+      IFS= read -r -d '' record_backup &&
+      IFS= read -r -d '' record_identity; do
+      last_state[$record_backup]=$record_state
+      last_target[$record_backup]=$record_target
+      last_identity[$record_backup]=$record_identity
+    done <"$manifest"
+    for backup_path in "${!last_state[@]}"; do
+      [[ ${last_state[$backup_path]} == committed ]] || continue
+      target_path=${last_target[$backup_path]}
+      [[ $target_path == "$HOME"/* && $backup_path == "$target_path".* ]] || continue
+      [[ -e $backup_path || -L $backup_path ]] || continue
+      identity=$(stat -c '%d:%i' -- "$backup_path")
+      [[ $identity == "${last_identity[$backup_path]}" ]] || continue
+      destination=$dir/files/${target_path#"$HOME"/}
+      [[ ! -e $destination && ! -L $destination ]] || continue
+      mkdir -p -- "${destination%/*}"
+      append_record prepared "$target_path" "$destination" "$identity"
+      if "$HM_RENAME_NOREPLACE_BIN" "$backup_path" "$destination"; then
+        append_record committed "$target_path" "$destination" "$identity"
+        printf 'Relocated backup %s -> %s\n' "$backup_path" "$destination"
+      else
+        append_record aborted "$target_path" "$destination" "$identity"
+      fi
+    done
+    exec {lock_fd}>&-
+  done
+}
+
 [[ $# -eq 1 ]] || usage
 target=$1
 : "${HOME:?HOME must be set}"
 : "${HM_RENAME_NOREPLACE_BIN:?HM_RENAME_NOREPLACE_BIN must be set by the Nix wrapper}"
+state_root=${XDG_STATE_HOME:-"$HOME/.local/state"}/home-manager/collision-backups
+umask 077
+
+if [[ $target == --relocate ]]; then
+  relocate_misplaced
+  exit 0
+fi
 
 case "$target" in
 "$HOME"/*) ;;
@@ -29,8 +84,6 @@ case "$target" in
   ;;
 esac
 
-state_root=${XDG_STATE_HOME:-"$HOME/.local/state"}/home-manager/collision-backups
-umask 077
 if [[ -n ${HM_BACKUP_SESSION:-} ]]; then
   session=$HM_BACKUP_SESSION
   backup_id=${HM_BACKUP_ID:?HM_BACKUP_ID must accompany HM_BACKUP_SESSION}
@@ -56,6 +109,7 @@ case "$activation_id" in
 esac
 
 mkdir -p -- "$session"
+relocate_misplaced "$session"
 exec {session_lock_fd}>"$session/.lock"
 flock "$session_lock_fd"
 session_order="$session/order"
@@ -102,10 +156,16 @@ elif [[ $(<"$manifest_format") != 2 ]]; then
 fi
 printf 'active\n' >"$session/status"
 
-backup="$target.$backup_id"
 if [[ ! -e "$target" && ! -L "$target" ]]; then
   echo "collision target does not exist: $target" >&2
   exit 1
+fi
+backup="$session/files/${target#"$HOME"/}"
+if [[ $(stat -c '%d' -- "${target%/*}") == "$(stat -c '%d' -- "$session")" ]]; then
+  mkdir -p -- "${backup%/*}"
+else
+  # shortcut: rename cannot cross filesystems, so keep the backup beside the target
+  backup="$target.$backup_id"
 fi
 if [[ -e "$backup" || -L "$backup" ]]; then
   echo "backup already exists: $backup" >&2
