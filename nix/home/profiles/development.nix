@@ -32,6 +32,7 @@ in
 
     # Language runtimes
     python3
+    uv
     nodejs
     go
     # Nix owns the rustup launcher; rustup owns user toolchains and components.
