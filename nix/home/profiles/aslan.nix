@@ -44,10 +44,12 @@ in
   # libvirt-qemu account and needs traversal, but not listing or read access, on
   # these otherwise-private ancestors.
   home.activation.ensureMinikubeLibvirtTraversal = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    for path in "$HOME/.local" "$HOME/.local/share"; do
-      if [ -d "$path" ]; then
-        $DRY_RUN_CMD ${pkgs.acl}/bin/setfacl -m u:libvirt-qemu:--x "$path"
-      fi
-    done
+    if id -u libvirt-qemu >/dev/null 2>&1; then
+      for path in "$HOME/.local" "$HOME/.local/share"; do
+        if [ -d "$path" ]; then
+          $DRY_RUN_CMD ${pkgs.acl}/bin/setfacl -m u:libvirt-qemu:--x "$path"
+        fi
+      done
+    fi
   '';
 }
