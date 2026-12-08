@@ -31,6 +31,9 @@ out=$(
     }
     _files() { print -- "FILES"; }
     _directories() { print -- "DIRS"; }
+    _arguments() {
+      print -- "ARGS[$words[1]@$CURRENT]: $*"
+    }
 
     words=(just "")
     CURRENT=2
@@ -41,6 +44,18 @@ out=$(
     words=(just "--")
     CURRENT=2
     PREFIX="--"
+    _just
+
+    print -- "---PREFLIGHT---"
+    words=(just preflight "")
+    CURRENT=3
+    PREFIX=""
+    _just
+
+    print -- "---BOOTSTRAP---"
+    words=(just bootstrap "")
+    CURRENT=3
+    PREFIX=""
     _just
 
     print -- "---ARGS---"
@@ -61,6 +76,8 @@ grep -q '^GROUP\[recipes-nix\] recipes (nix)$' <<<"$out"
 grep -q '^  bootstrap:Host-aware preview (pass --switch to activate) (\*args)$' <<<"$out"
 grep -q '^GROUP\[options\] just options$' <<<"$out"
 grep -q '^  --list:' <<<"$out"
+grep -q '^ARGS\[preflight@2\]: 1:profile:(ervin@lenovo ervinadrian@cloudtop ervin@hp ervin@aslan ervin@macbook-apple-silicon)' <<<"$out"
+grep -q '^ARGS\[bootstrap@2\]: .*--profile\[host profile\]:profile:(lenovo cloudtop hp aslan macbook)' <<<"$out"
 grep -q '^FILES$' <<<"$out"
 grep -q '^DIRS$' <<<"$out"
 
