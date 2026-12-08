@@ -831,6 +831,46 @@ let
       ${preflight}/bin/hm-preflight ervin@aslan)
     printf '%s\n' "$pf_out" | grep -q '0 managed path change(s)'
 
+    # Regression: hm-preflight skips managed links whose resolved store target
+    # is unchanged across different *-home-manager-files hashes, while still
+    # reporting genuinely changed files.
+    pf_store_old="$TMPDIR/pf-store/old-home-manager-files"
+    pf_store_new="$TMPDIR/pf-store/new-home-manager-files"
+    pf_gen_new="$TMPDIR/pf-gen-new"
+    mkdir -p "$pf_store_old" "$pf_store_new" "$pf_gen_new" "$TMPDIR/pf-store/shared-file-dir"
+    printf 'same\n' > "$TMPDIR/pf-store/shared-file"
+    printf 'v1\n' > "$TMPDIR/pf-store/changed-v1"
+    printf 'v2\n' > "$TMPDIR/pf-store/changed-v2"
+    ln -s "$TMPDIR/pf-store/shared-file" "$pf_store_old/unchanged"
+    ln -s "$TMPDIR/pf-store/shared-file" "$pf_store_new/unchanged"
+    ln -s "$TMPDIR/pf-store/changed-v1" "$pf_store_old/changed"
+    ln -s "$TMPDIR/pf-store/changed-v2" "$pf_store_new/changed"
+    ln -s "$pf_store_new" "$pf_gen_new/home-files"
+    pf_home2="$TMPDIR/pf-home-2"
+    mkdir -p "$pf_home2"
+    ln -s "$pf_store_old/unchanged" "$pf_home2/unchanged"
+    ln -s "$pf_store_old/changed" "$pf_home2/changed"
+    cat > "$TMPDIR/pf-fake-nix-2" <<EOF
+    #!${pkgs.bash}/bin/bash
+    while ((\$#)); do
+      if [[ \$1 == --out-link ]]; then
+        ln -sfn "$pf_gen_new" "\$2"
+        exit 0
+      fi
+      shift
+    done
+    EOF
+    chmod +x "$TMPDIR/pf-fake-nix-2"
+    pf_out2=$(HOME="$pf_home2" XDG_STATE_HOME="$TMPDIR/pf-state-2" \
+      NIX_BIN="$TMPDIR/pf-fake-nix-2" HM_STORE_DIR="$TMPDIR/pf-store" \
+      ${preflight}/bin/hm-preflight ervin@aslan)
+    printf '%s\n' "$pf_out2" | grep -q '1 managed path change(s)'
+    printf '%s\n' "$pf_out2" | grep -q "^CHANGE    $pf_home2/changed\$"
+    if printf '%s\n' "$pf_out2" | grep -q "$pf_home2/unchanged"; then
+      echo "hm-preflight falsely flagged unchanged 2-hop managed link" >&2
+      exit 1
+    fi
+
     # Regression: --help exits 2 instead of treating --help as a profile.
     if ${switchCommand}/bin/hm-switch --help >/dev/null 2>&1; then
       echo "hm-switch --help unexpectedly succeeded" >&2

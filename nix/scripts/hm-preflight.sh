@@ -118,7 +118,14 @@ while IFS= read -r -d '' generated; do
       continue
     fi
     case "$current_source" in
-      "$HM_STORE_DIR"/*-home-manager-files/*) status=CHANGE ;;
+      "$HM_STORE_DIR"/*-home-manager-files/*)
+        current_resolved=$(readlink -e -- "$target" 2>/dev/null || true)
+        generated_resolved=$(readlink -e -- "$generated" 2>/dev/null || true)
+        if [[ -n $current_resolved && $current_resolved == "$generated_resolved" ]]; then
+          continue
+        fi
+        status=CHANGE
+        ;;
       *) status=COLLISION ;;
     esac
   else
