@@ -1414,7 +1414,7 @@ def test_darwin_wires_macos_system_zshenv() -> None:
     assert "enableGlobalCompInit = false;" in darwin_nix
     assert 'histFile = "$XDG_STATE_HOME/zsh/history";' in darwin_nix
     assert "shellInit = builtins.readFile ../../system/macos/etc/zshenv;" in darwin_nix
-    assert "security.pam.services.sudo_local.touchIdAuth = true;" in darwin_nix
+    assert "security.pam.services.sudo_local.touchIdAuth = false;" in darwin_nix
     assert "ApplePressAndHoldEnabled = false;" in darwin_nix
     assert "AppleShowAllExtensions = true;" in darwin_nix
     assert "InitialKeyRepeat = 15;" in darwin_nix

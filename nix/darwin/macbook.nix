@@ -17,7 +17,9 @@ _: {
     shellInit = builtins.readFile ../../system/macos/etc/zshenv;
   };
 
-  security.pam.services.sudo_local.touchIdAuth = true;
+  # Terminal-only sudo: the Touch ID sheet cannot appear in remote or
+  # background (fast-user-switched) sessions, and sudo hangs waiting for it.
+  security.pam.services.sudo_local.touchIdAuth = false;
 
   users.users.ervin.home = "/Users/ervin";
 
