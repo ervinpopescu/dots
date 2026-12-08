@@ -498,6 +498,25 @@ let
     HOME="$collision_home" HOME_MANAGER_BACKUP_COMMAND=/test/backup \
       ${checkCollisions}/bin/hm-check-collisions \
       "$collision_files" "$collision_files/regular"
+    mkdir -p "$collision_home/skill-dir" "$TMPDIR/generated-skill-dir"
+    ln -s "$TMPDIR/generated-skill-dir" "$collision_files/skill-dir"
+    if HOME="$collision_home" \
+      ${checkCollisions}/bin/hm-check-collisions \
+      "$collision_files" "$collision_files/skill-dir" 2>"$TMPDIR/dir-collision.err"; then
+      echo "collision check accepted an unprotected directory" >&2
+      exit 1
+    fi
+    if grep -q 'Is a directory' "$TMPDIR/dir-collision.err"; then
+      echo "collision check invoked cmp on a directory" >&2
+      cat "$TMPDIR/dir-collision.err" >&2
+      exit 1
+    fi
+    dir_backup_err=$(
+      HOME="$collision_home" HOME_MANAGER_BACKUP_COMMAND=/test/backup \
+        ${checkCollisions}/bin/hm-check-collisions \
+        "$collision_files" "$collision_files/skill-dir" 2>&1
+    )
+    test -z "$dir_backup_err"
 
     preflight_home="$TMPDIR/preflight-home"
     mkdir -p "$preflight_home/.agents/skills" "$TMPDIR/generated-skills"
