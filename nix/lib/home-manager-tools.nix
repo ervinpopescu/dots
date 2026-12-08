@@ -786,6 +786,26 @@ let
     test ! -s "$clean_session/manifest"
     test "$(find "$clean_state/home-manager/collision-backups" -maxdepth 1 -name 'hm-auto-*' | wc -l)" -eq 0
 
+    # In-session files/<relative-path> backups are restorable.
+    insession_home="$TMPDIR/insession-home"
+    insession_state="$TMPDIR/insession-state"
+    insession_dir="$insession_state/home-manager/collision-backups/consolidated"
+    mkdir -p "$insession_home" "$insession_dir/files/.config/demo"
+    printf 'consolidated\n' > "$insession_dir/files/.config/demo/conf"
+    insession_id=$(stat -c '%d:%i' -- "$insession_dir/files/.config/demo/conf")
+    printf '2\n' > "$insession_dir/manifest-format"
+    printf '1\n' > "$insession_dir/order"
+    printf 'active\n' > "$insession_dir/status"
+    printf 'committed\0%s\0%s\0%s\0' \
+      "$insession_home/.config/demo/conf" \
+      "$insession_dir/files/.config/demo/conf" \
+      "$insession_id" > "$insession_dir/manifest"
+    HOME="$insession_home" XDG_STATE_HOME="$insession_state" \
+      ${restoreCollisions}/bin/hm-restore-backups
+    grep -qx consolidated "$insession_home/.config/demo/conf"
+    test ! -e "$insession_dir/files/.config/demo/conf"
+    grep -qx restored "$insession_dir/status"
+
     # Regression: hm-preflight ignores unchanged symlinks (resolves generation
     # symlink) and works when USER is unset.
     pf_home="$TMPDIR/pf-home"
