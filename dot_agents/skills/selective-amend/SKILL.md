@@ -1,6 +1,6 @@
 ---
 name: selective-amend
-description: Selectively applies and amends working-tree, staged, or cross-ref file and hunk changes into earlier feature-branch commits in a dedicated .worktrees/<branch> worktree using --fixup / --fixup=amend: and --autosquash rebase. Enforces Conventional Commits, SSH signing as ervinpopescu <ervin.popescu10@gmail.com>, <= 72 char lines, plain ASCII hyphens, and zero tree drift.
+description: "Selectively applies and amends working-tree, staged, or cross-ref file and hunk changes into earlier feature-branch commits in a dedicated .worktrees/<branch> worktree using --fixup / --fixup=amend: and --autosquash rebase. Enforces Conventional Commits, SSH signing as ervinpopescu <ervin.popescu10@gmail.com>, <= 72 char lines, plain ASCII hyphens, and zero tree drift."
 user-invocable: true
 ---
 
