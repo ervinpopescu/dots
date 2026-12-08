@@ -155,9 +155,14 @@ venv:
     if [[ -x .venv/bin/pytest && -f .venv/.stamp && ! tests/requirements.txt -nt .venv/.stamp ]]; then
         exit 0
     fi
-    python3 -m venv .venv
-    .venv/bin/pip install --upgrade pip
-    .venv/bin/pip install -r tests/requirements.txt
+    if command -v uv >/dev/null 2>&1; then
+        uv venv --python 3.13 --clear .venv
+        uv pip install --python .venv/bin/python -r tests/requirements.txt
+    else
+        python3 -m venv .venv
+        .venv/bin/pip install --upgrade pip
+        .venv/bin/pip install -r tests/requirements.txt
+    fi
     touch .venv/.stamp
 
 # Update flake.lock (all inputs, or pass specific input names)
