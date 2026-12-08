@@ -17,6 +17,6 @@ list_pkgs |
     --preview 'pacman -Qil {1}' \
     --layout=reverse \
     --bind 'ctrl-r:reload(bash -c list_pkgs)' \
-    --bind 'enter:execute(sudo pacman -Rns {1})+clear-query+reload(bash -c list_pkgs)' \
+    --bind 'enter:execute(sudo pacman -Rns {+1})+clear-query+reload(bash -c list_pkgs)' \
     --bind end:last \
     --bind home:first

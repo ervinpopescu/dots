@@ -1,10 +1,10 @@
 #! /usr/bin/env python3
 
+import argparse
 import glob
 import os
 import shutil
 import sys
-import argparse
 
 # Paths to clean (expanduser is handled later)
 GLOBS = [
@@ -38,7 +38,6 @@ FILES = [
     "~/.gconf",
     "~/.gconfd",
     "~/.gnome/",
-    "~/.gnupg",
     "~/.gphoto",
     "~/.gstreamer-0.10",
     "~/.gtkrc-2.0",
@@ -101,12 +100,12 @@ def get_files_to_remove():
         if expanded and os.path.lexists(expanded):
             found_files.append(expanded)
 
-    return sorted(list(set(found_files)))  # Remove duplicates
+    return sorted(set(found_files))  # Remove duplicates
 
 
-def yesno(question, default="y"):
+def yesno(question, default="n"):
     """Asks the user for YES or NO."""
-    prompt = f"{question} (Y/n) "
+    prompt = f"{question} (y/N) "
     ans = input(prompt).strip().lower() or default
     return ans == "y"
 
@@ -135,7 +134,7 @@ def main():
         print("\nDry run complete. No files removed.")
         return
 
-    if args.yes or yesno("\nRemove all?", default="y"):
+    if args.yes or yesno("\nRemove all?", default="n"):
         count = 0
         for f in found:
             try:
@@ -144,7 +143,7 @@ def main():
                 elif os.path.isdir(f):
                     shutil.rmtree(f)
                 count += 1
-            except Exception as e:
+            except OSError as e:
                 print(f"Error removing {f}: {e}", file=sys.stderr)
         print(f"All cleaned ({count} items removed).")
     else:
