@@ -153,7 +153,6 @@ bin/watcher.py
 {{ end }}
 
 {{ if or .is_macbook .is_server }}
-bin/bt-bat.sh
 bin/change_wallpaper.sh
 bin/dw-playground.sh
 bin/network-text.sh

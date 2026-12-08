@@ -165,34 +165,24 @@ let
     };
   };
 
-  piAppendSystem = template.renderBlock {
-    open = "{{ if .is_cloudtop -}}";
-    elseTag = "{{ else -}}";
-    close = "{{ end -}}";
-    condition = isCloudtop;
+  piAppendSystem = template.renderTemplate {
+    conditions.".is_cloudtop" = isCloudtop;
   } (builtins.readFile ../../../dot_pi/private_agent/APPEND_SYSTEM.md.tmpl);
 
   agentsTemplate = builtins.readFile ../../../dot_agents/AGENTS.md.tmpl;
-  agentsBlock = {
-    open = "{{- if .is_cloudtop }}";
-    close = "{{- end }}";
-  };
-
-  agentsMd = template.renderBlock (agentsBlock // { condition = false; }) agentsTemplate;
+  agentsMd = template.renderTemplate {
+    conditions.".is_cloudtop" = false;
+  } agentsTemplate;
 
   # Cloudtop appends private rules from the age-encrypted cloudtop.md.age.
   # Render the template around a marker so activation can splice in the
   # decrypted text with chezmoi's exact whitespace, never via /nix/store.
   cloudtopRulesMarker = "@DOTS_CLOUDTOP_RULES@";
   agentsAroundRules = lib.splitString cloudtopRulesMarker (
-    template.renderBlock (agentsBlock // { condition = true; }) (
-      lib.replaceStrings
-        [
-          "{{ include \"dot_agents/cloudtop.md.age\" | decrypt | trim }}"
-        ]
-        [ cloudtopRulesMarker ]
-        agentsTemplate
-    )
+    template.renderTemplate {
+      conditions.".is_cloudtop" = true;
+      values."include \"dot_agents/cloudtop.md.age\" | decrypt | trim" = cloudtopRulesMarker;
+    } agentsTemplate
   );
   agentsPrefix =
     assert builtins.length agentsAroundRules == 2;

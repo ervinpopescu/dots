@@ -11,85 +11,46 @@ let
   isCloudtop = profile == "cloudtop";
   isLenovo = profile == "lenovo";
 
-  gitConfig =
-    template.renderBlock
-      {
-        open = "{{ if .is_cloudtop -}}";
-        close = "{{ end -}}";
-        condition = isCloudtop;
-      }
-      (
-        template.renderBlock {
-          open = "{{ if .is_hetzner }}";
-          elseTag = "{{ else }}";
-          close = "{{ end }}";
-          condition = capabilities.isServer;
-        } (builtins.readFile ../../../dot_config/git/config.tmpl)
-      );
+  gitConfig = template.renderTemplate {
+    conditions = {
+      ".is_cloudtop" = isCloudtop;
+      ".is_hetzner" = capabilities.isServer;
+    };
+  } (builtins.readFile ../../../dot_config/git/config.tmpl);
 
-  sshGithubConfig =
-    template.renderBlock
-      {
-        open = "{{- if eq .chezmoi.os \"darwin\" }}";
-        close = "{{- end }}";
-        condition = capabilities.isMacbook;
-      }
-      (
-        template.renderBlock {
-          open = "{{- if .is_hetzner }}";
-          close = "{{- end }}";
-          condition = capabilities.isServer;
-        } (builtins.readFile ../../../private_dot_ssh/config.d/github.com.tmpl)
-      );
+  sshGithubConfig = template.renderTemplate {
+    conditions = {
+      "eq .chezmoi.os \"darwin\"" = capabilities.isMacbook;
+      ".is_hetzner" = capabilities.isServer;
+    };
+  } (builtins.readFile ../../../private_dot_ssh/config.d/github.com.tmpl);
 
   lazygitConfig = lib.replaceStrings [ "{{ `" "` }}" ] [ "" "" ] (
     builtins.readFile ../../../dot_config/lazygit/config.yml.tmpl
   );
 
-  tmuxConfig =
-    template.renderBlock
-      {
-        open = "{{ if .has_battery }}";
-        close = "{{ end }}";
-        condition = capabilities.hasBattery;
-      }
-      (
-        template.renderBlock {
-          open = "{{ if .has_battery -}}";
-          close = "{{ end -}}";
-          condition = capabilities.hasBattery;
-        } (builtins.readFile ../../../dot_config/tmux/tmux.conf.tmpl)
-      );
+  tmuxConfig = template.renderTemplate {
+    conditions.".has_battery" = capabilities.hasBattery;
+  } (builtins.readFile ../../../dot_config/tmux/tmux.conf.tmpl);
 
-  nvimConform = template.renderBlock {
-    open = "{{ if .is_lenovo }}";
-    close = "{{ end }}";
-    condition = isLenovo;
+  nvimConform = template.renderTemplate {
+    conditions.".is_lenovo" = isLenovo;
   } (builtins.readFile ../../../dot_config/nvim/lua/plugins/conform.lua.tmpl);
 
-  nvimLang = template.renderBlock {
-    open = "{{- if not .is_cloudtop }}";
-    close = "{{- end }}";
-    condition = !isCloudtop;
+  nvimLang = template.renderTemplate {
+    conditions."not .is_cloudtop" = !isCloudtop;
   } (builtins.readFile ../../../dot_config/nvim/lua/plugins/lang.lua.tmpl);
 
-  nvimLspconfig = template.renderBlock {
-    open = "{{ if .is_cloudtop -}}";
-    close = "{{ end -}}";
-    condition = isCloudtop;
+  nvimLspconfig = template.renderTemplate {
+    conditions.".is_cloudtop" = isCloudtop;
   } (builtins.readFile ../../../dot_config/nvim/lua/plugins/lspconfig.lua.tmpl);
 
-  nvimMason = template.renderBlock {
-    open = "{{- if .is_cloudtop }}";
-    elseTag = "{{- else }}";
-    close = "{{- end }}";
-    condition = isCloudtop;
+  nvimMason = template.renderTemplate {
+    conditions.".is_cloudtop" = isCloudtop;
   } (builtins.readFile ../../../dot_config/nvim/lua/plugins/mason.lua.tmpl);
 
-  pythonrc = template.renderBlock {
-    open = "{{ if or .is_lenovo .is_hp -}}";
-    close = "{{ end -}}";
-    condition = isLenovo || profile == "hp";
+  pythonrc = template.renderTemplate {
+    conditions."or .is_lenovo .is_hp" = isLenovo || profile == "hp";
   } (builtins.readFile ../../../dot_config/pythonrc.tmpl);
 
   herdrMachines = lib.optionals (!capabilities.isServer) [

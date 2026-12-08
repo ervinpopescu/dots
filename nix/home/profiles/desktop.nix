@@ -22,11 +22,8 @@ let
     };
   } (builtins.readFile ../../../dot_config/alacritty/alacritty.toml.tmpl);
 
-  picomConfig = template.renderBlock {
-    open = "{{- if .is_cloudtop }}";
-    elseTag = "{{- else }}";
-    close = "{{- end }}";
-    condition = isCloudtop;
+  picomConfig = template.renderTemplate {
+    conditions.".is_cloudtop" = isCloudtop;
   } (builtins.readFile ../../../dot_config/picom.conf.tmpl);
 
   qtileSettings = template.renderTemplate {
@@ -49,29 +46,20 @@ let
     };
   } (builtins.readFile ../../../dot_config/qtile/modules/keys.py.tmpl);
 
-  xresources = template.renderBlock {
-    open = "{{ if .is_lenovo }}";
-    elseTag = "{{ else }}";
-    close = "{{ end }}";
-    condition = isLenovo;
+  xresources = template.renderTemplate {
+    conditions.".is_lenovo" = isLenovo;
   } (builtins.readFile ../../../dot_config/X11/Xresources.tmpl);
 
   nwgbarConfig = lib.replaceStrings [ "{{ .chezmoi.homeDir }}" ] [ config.home.homeDirectory ] (
     builtins.readFile ../../../dot_config/nwg-launchers/nwgbar/bar.json.tmpl
   );
 
-  rofiConfig = template.renderBlock {
-    open = "{{ if .is_cloudtop }}";
-    elseTag = "{{ else }}";
-    close = "{{ end }}";
-    condition = isCloudtop;
+  rofiConfig = template.renderTemplate {
+    conditions.".is_cloudtop" = isCloudtop;
   } (builtins.readFile ../../../dot_config/rofi/config.rasi.tmpl);
 
-  rofiWallpapers = template.renderBlock {
-    open = "{{ if .is_cloudtop }}";
-    elseTag = "{{ else }}";
-    close = "{{ end }}";
-    condition = isCloudtop;
+  rofiWallpapers = template.renderTemplate {
+    conditions.".is_cloudtop" = isCloudtop;
   } (builtins.readFile ../../../dot_config/rofi/wallpapers.rasi.tmpl);
 
   spicetifyConfig = lib.replaceStrings [ "{{ .chezmoi.homeDir }}" ] [ config.home.homeDirectory ] (

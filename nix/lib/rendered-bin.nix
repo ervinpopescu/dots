@@ -6,11 +6,8 @@
 let
   capabilities = import ./profiles.nix { inherit profile; };
   template = import ./template.nix { inherit lib; };
-  renderedVolctl = template.renderBlock {
-    open = "{{- if .is_macbook }}";
-    elseTag = "{{- else }}";
-    close = "{{- end }}";
-    condition = capabilities.isMacbook;
+  renderedVolctl = template.renderTemplate {
+    conditions.".is_macbook" = capabilities.isMacbook;
   } (builtins.readFile ../../bin/executable_volctl.sh.tmpl);
 in
 {

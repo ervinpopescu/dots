@@ -42,62 +42,6 @@ let
 
   trimWs = s: trimRightWs (trimLeftWs s);
 
-  # Render every non-nested `open ... close` Go-template block in `text`,
-  # honoring Go `text/template` whitespace-trim markers (`{{-` and `-}}`).
-  # When `elseTag` is non-null, selects the branch before/after `elseTag`.
-  renderBlock =
-    {
-      open,
-      elseTag ? null,
-      close,
-      condition,
-    }:
-    text:
-    let
-      trimBeforeOpen = lib.hasPrefix "{{-" open;
-      trimAfterOpen = lib.hasSuffix "-}}" open;
-      trimBeforeElse = elseTag != null && lib.hasPrefix "{{-" elseTag;
-      trimAfterElse = elseTag != null && lib.hasSuffix "-}}" elseTag;
-      trimBeforeClose = lib.hasPrefix "{{-" close;
-      trimAfterClose = lib.hasSuffix "-}}" close;
-
-      chunks = lib.splitString open text;
-      head = builtins.head chunks;
-      tail = builtins.tail chunks;
-
-      step =
-        acc: chunk:
-        let
-          closeParts = lib.splitString close chunk;
-          body = builtins.head closeParts;
-          afterRaw = lib.concatStringsSep close (builtins.tail closeParts);
-          before = if trimBeforeOpen then trimRightWs acc else acc;
-          after = if trimAfterClose then trimLeftWs afterRaw else afterRaw;
-          selected =
-            if elseTag == null then
-              let
-                then0 = if trimAfterOpen then trimLeftWs body else body;
-                thenFinal = if trimBeforeClose then trimRightWs then0 else then0;
-              in
-              if condition then thenFinal else ""
-            else
-              let
-                elseParts = lib.splitString elseTag body;
-                then0 = if trimAfterOpen then trimLeftWs (builtins.head elseParts) else builtins.head elseParts;
-                thenFinal = if trimBeforeElse then trimRightWs then0 else then0;
-                else0 =
-                  if trimAfterElse then trimLeftWs (builtins.elemAt elseParts 1) else builtins.elemAt elseParts 1;
-                elseFinal = if trimBeforeClose then trimRightWs else0 else else0;
-              in
-              assert builtins.length elseParts == 2;
-              if condition then thenFinal else elseFinal;
-        in
-        assert builtins.length closeParts >= 2;
-        before + selected + after;
-    in
-    assert builtins.length chunks >= 2;
-    builtins.foldl' step head tail;
-
   # Render a Go template supporting arbitrarily nested `if` / `else if` / `else`
   # / `end` blocks, Go whitespace-trim markers (`{{-` and `-}}`), and literal
   # value lookups from `values`. Condition expressions are looked up verbatim in
@@ -246,5 +190,5 @@ let
     finalState.out;
 in
 {
-  inherit renderBlock renderTemplate;
+  inherit renderTemplate;
 }

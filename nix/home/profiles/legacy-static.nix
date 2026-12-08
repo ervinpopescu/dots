@@ -113,7 +113,6 @@ let
     "brightnessctl.sh"
     "bt-archnet.sh"
     "bt-bat.py"
-    "bt-bat.sh"
     "change_theme.py"
     "change_wallpaper.sh"
     "check-qtile-version.sh"

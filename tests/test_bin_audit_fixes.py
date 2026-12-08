@@ -202,6 +202,8 @@ exit "${{MOCK_CURL_RC:-0}}"
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("-K -", argv_log.read_text())
+            self.assertIn("--connect-timeout 10", argv_log.read_text())
+            self.assertIn("--max-time 30", argv_log.read_text())
             self.assertNotIn("super-secret-token", argv_log.read_text())
             self.assertIn("Authorization: Bearer super-secret-token", stdin_log.read_text())
 
@@ -457,6 +459,36 @@ class TmuxHerdrAuditTests(unittest.TestCase):
         with patch.dict(mod["tmux_snapshot"].__globals__, {"run": fake_run}):
             snap = mod["tmux_snapshot"]("pilot")
         self.assertIs(snap["attached"], True)
+
+
+class PonytailAuditRegressionTests(unittest.TestCase):
+    def test_rmshit_excludes_gnupg_and_defaults_to_no(self):
+        rmshit = load_script_module("bin/executable_rmshit.py", "rmshit_audit")
+        self.assertNotIn("~/.gnupg", rmshit.FILES)
+        with patch("builtins.input", return_value=""):
+            self.assertFalse(rmshit.yesno("Remove all?"))
+
+    def test_bin_shebangs_are_portable(self):
+        self.assertTrue(
+            (REPO_ROOT / "bin/executable_git-update-all")
+            .read_text()
+            .startswith("#!/usr/bin/env bash\n")
+        )
+        for py in sorted((REPO_ROOT / "bin").glob("executable_*.py")):
+            first = py.read_text().splitlines()[0]
+            self.assertNotIn(first, ("#!/bin/python", "#!/usr/bin/python"), f"Non-portable: {py}")
+
+    def test_teriyaki_no_eval_and_pkg_remove_multiselect(self):
+        teriyaki = (REPO_ROOT / "bin/executable_teriyaki.sh").read_text()
+        self.assertNotIn("eval ", teriyaki)
+        pkg_remove = (REPO_ROOT / "bin/executable_pkg_remove_fzf.sh").read_text()
+        self.assertIn("pacman -Rns {+1}", pkg_remove)
+
+    def test_dead_scripts_removed_and_aslan_acl_guarded(self):
+        self.assertFalse((REPO_ROOT / "bin/executable_dot-backup.sh").exists())
+        self.assertFalse((REPO_ROOT / "bin/executable_bt-bat.sh").exists())
+        aslan = (REPO_ROOT / "nix/home/profiles/aslan.nix").read_text()
+        self.assertIn("id -u libvirt-qemu", aslan)
 
 
 if __name__ == "__main__":
