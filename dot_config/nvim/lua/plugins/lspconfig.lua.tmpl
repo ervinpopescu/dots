@@ -34,6 +34,7 @@ return {
     {{ end -}}
     -- Merge custom server configurations
     opts.servers = vim.tbl_deep_extend("force", opts.servers or {}, {
+      just = { mason = false },
       stylua = { enabled = false },
       {{ if .is_cloudtop -}}
       lemminx = {

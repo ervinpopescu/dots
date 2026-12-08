@@ -27,6 +27,7 @@ in
     zsh-completions
     direnv
     just
+    just-lsp
     yq-go
 
     # Language runtimes
