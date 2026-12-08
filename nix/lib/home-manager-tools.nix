@@ -155,7 +155,7 @@ let
     printf 'original\n' > "$HOME/config with spaces/file"
     ${backupCollision}/bin/hm-backup-collision "$HOME/config with spaces/file"
     test ! -e "$HOME/config with spaces/file"
-    test -e "$HOME/config with spaces/file.$HM_BACKUP_ID"
+    test -e "$HM_BACKUP_SESSION/files/config with spaces/file"
     printf 'new managed source\n' > "$TMPDIR/guard-source"
     ln -s /nix/store/racer-home-manager-files/file "$HOME/config with spaces/file"
     if ${safeLink}/bin/ln -Tsf "$TMPDIR/guard-source" "$HOME/config with spaces/file"; then
@@ -249,7 +249,7 @@ let
     ${safeLink}/bin/ln -Tsf "$TMPDIR/guard-source" \
       "$HOME/config with spaces/unmanaged-link"
     test "$(readlink "$HOME/config with spaces/unmanaged-link")" = "$TMPDIR/guard-source"
-    test "$(readlink "$HOME/config with spaces/unmanaged-link.$HM_BACKUP_ID")" = \
+    test "$(readlink "$HM_BACKUP_SESSION/files/config with spaces/unmanaged-link")" = \
       "$TMPDIR/unmanaged-original"
     rm "$HOME/config with spaces/unmanaged-link"
 
@@ -257,20 +257,20 @@ let
     test "$(readlink "$HOME/config with spaces/unmanaged-link")" = \
       "$TMPDIR/unmanaged-original"
     grep -qx original "$HOME/config with spaces/file"
-    test ! -e "$HOME/config with spaces/file.$HM_BACKUP_ID"
+    test ! -e "$HM_BACKUP_SESSION/files/config with spaces/file"
 
     printf 'second original\n' > "$HOME/config with spaces/second"
     ${backupCollision}/bin/hm-backup-collision "$HOME/config with spaces/second"
     printf 'managed replacement\n' > "$HOME/config with spaces/second"
     ${restoreCollisions}/bin/hm-restore-backups
     grep -qx 'managed replacement' "$HOME/config with spaces/second"
-    test -e "$HOME/config with spaces/second.$HM_BACKUP_ID"
+    test -e "$HM_BACKUP_SESSION/files/config with spaces/second"
     grep -qx pending "$HM_BACKUP_SESSION/status"
 
     rm "$HOME/config with spaces/second"
     ${restoreCollisions}/bin/hm-restore-backups
     grep -qx 'second original' "$HOME/config with spaces/second"
-    test ! -e "$HOME/config with spaces/second.$HM_BACKUP_ID"
+    test ! -e "$HM_BACKUP_SESSION/files/config with spaces/second"
     grep -qx restored "$HM_BACKUP_SESSION/status"
 
     rollback_generation_1="$TMPDIR/generation-1"
@@ -296,7 +296,7 @@ let
       --rollback "$rollback_generation_2" "$rollback_generation_1" "$rollback_generation_1"
     test ! -e "$HOME/config with spaces/declared"
     grep -qx 'declared original' \
-      "$HOME/config with spaces/declared.$HM_BACKUP_ID"
+      "$HM_BACKUP_SESSION/files/config with spaces/declared"
 
     ordered_home="$TMPDIR/ordered-home"
     ordered_state="$TMPDIR/ordered-state"
@@ -315,7 +315,7 @@ let
     HOME="$ordered_home" XDG_STATE_HOME="$ordered_state" \
       ${restoreCollisions}/bin/hm-restore-backups
     grep -qx 'newer original' "$ordered_target"
-    grep -qx 'older original' "$ordered_target.z-older"
+    grep -qx 'older original' "$ordered_state/home-manager/collision-backups/z-older/files/collision"
 
     mkdir -p "$TMPDIR/link-source" "$TMPDIR/link-target"
     printf 'managed\n' > "$TMPDIR/link-source/managed"
@@ -369,7 +369,7 @@ let
     rm "$HOME/config with spaces/race"
     ${restoreCollisions}/bin/hm-restore-backups
     test ! -e "$HOME/config with spaces/race"
-    grep -qx competitor "$HOME/config with spaces/race.$HM_BACKUP_ID"
+    grep -qx competitor "$HM_BACKUP_SESSION/files/config with spaces/race"
 
     cat > "$TMPDIR/crashing-rename" <<'EOF'
     #!${pkgs.bash}/bin/bash
@@ -413,7 +413,7 @@ let
       exit 1
     fi
     grep -qx pending "$mismatch_session/status"
-    grep -qx 'racing replacement' "$mismatch_home/collision.mismatch"
+    grep -qx 'racing replacement' "$mismatch_session/files/collision"
     test ! -e "$mismatch_home/collision"
 
     concurrent_home="$TMPDIR/concurrent-home"
@@ -805,6 +805,29 @@ let
     grep -qx consolidated "$insession_home/.config/demo/conf"
     test ! -e "$insession_dir/files/.config/demo/conf"
     grep -qx restored "$insession_dir/status"
+
+    # Backups stored beside their target are relocated into the session tree.
+    reloc_home="$TMPDIR/reloc-home"
+    reloc_state="$TMPDIR/reloc-state"
+    reloc_dir="$reloc_state/home-manager/collision-backups/legacy"
+    mkdir -p "$reloc_home/.agents/skills/demo.legacy" "$reloc_dir"
+    printf 'legacy\n' > "$reloc_home/.agents/skills/demo.legacy/SKILL.md"
+    reloc_id=$(stat -c '%d:%i' -- "$reloc_home/.agents/skills/demo.legacy")
+    printf '2\n' > "$reloc_dir/manifest-format"
+    printf '1\n' > "$reloc_dir/order"
+    printf 'active\n' > "$reloc_dir/status"
+    printf 'committed\0%s\0%s\0%s\0' \
+      "$reloc_home/.agents/skills/demo" \
+      "$reloc_home/.agents/skills/demo.legacy" \
+      "$reloc_id" > "$reloc_dir/manifest"
+    HOME="$reloc_home" XDG_STATE_HOME="$reloc_state" \
+      ${backupCollision}/bin/hm-backup-collision --relocate
+    test ! -e "$reloc_home/.agents/skills/demo.legacy"
+    grep -qx legacy "$reloc_dir/files/.agents/skills/demo/SKILL.md"
+    HOME="$reloc_home" XDG_STATE_HOME="$reloc_state" \
+      ${restoreCollisions}/bin/hm-restore-backups
+    grep -qx legacy "$reloc_home/.agents/skills/demo/SKILL.md"
+    grep -qx restored "$reloc_dir/status"
 
     # Regression: hm-preflight ignores unchanged symlinks (resolves generation
     # symlink) and works when USER is unset.
