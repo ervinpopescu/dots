@@ -25,13 +25,11 @@ function clear_terminal() {
   fi
 }
 
-{{ if or .is_cloudtop .is_macbook -}}
 function wt() {
   local dir
   dir="$(command wt "$@")" || return
   [[ -n "$dir" ]] && cd -- "$dir"
 }
-{{ end -}}
 
 function qtile_to_json() {
   python3 -c \
@@ -110,7 +108,11 @@ function epoch_to_utc() {
   if [[ $size -gt 10 ]]; then
     epoch=$(calculator "$epoch/1000")
   fi
+  {{ if eq .chezmoi.os "darwin" -}}
+  date -r "${epoch%.*}" -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "Error: Invalid epoch '$1'"
+  {{- else -}}
   date -d @"$epoch" -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo "Error: Invalid epoch '$1'"
+  {{- end }}
 }
 
 function sql_array() {
@@ -118,7 +120,7 @@ function sql_array() {
     echo "Usage: echo -e 'line1\nline2' | sql_array"
     return 0
   fi
-  sed -e 's/^/"/' -e 's/$/",/' -e '$s/",$/"/' -e '$a )' -e '1i('
+  awk 'BEGIN { print "(" } { if (NR > 1) printf ",\n"; printf "\"%s\"", $0 } END { if (NR > 0) printf "\n"; print ")" }'
 }
 
 function json2md() {
