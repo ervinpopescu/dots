@@ -236,41 +236,245 @@ let
       };
     } (builtins.readFile ../../../dot_claude/executable_statusline.sh.tmpl)
   );
+
+  piAgentSettingsFile = pkgs.writeText "pi-agent-settings.json" (builtins.toJSON piAgentSettings);
+
+  geminiSettings = {
+    security.auth.selectedType = "gemini-api-key";
+    general = {
+      previewFeatures = true;
+      vimMode = true;
+      enablePromptCompletion = true;
+      sessionRetention = {
+        enabled = true;
+        warningAcknowledged = true;
+        maxAge = "30d";
+      };
+      enableAutoUpdate = false;
+      preferredEditor = "neovim";
+      plan.enabled = true;
+    };
+    ui = {
+      dynamicWindowTitle = false;
+      hideBanner = true;
+      showMemoryUsage = true;
+      showLineNumbers = false;
+      hideWindowTitle = true;
+      useBackgroundColor = false;
+      hideTips = true;
+      footer = {
+        showLabels = true;
+        items = [
+          "workspace"
+          "git-branch"
+          "model-name"
+          "context-used"
+          "quota"
+          "memory-usage"
+          "session-id"
+          "code-changes"
+          "token-count"
+        ];
+      };
+      showModelInfoInChat = true;
+      autoThemeSwitching = false;
+    };
+    tools.shell.showColor = true;
+    experimental.modelSteering = true;
+    model = {
+      compressionThreshold = 0.6;
+      name = "gemini-3.1-pro-preview-customtools";
+    };
+    agents.overrides = { };
+    mcpServers = {
+      rust-analyzer = {
+        command = "rust-analyzer-mcp";
+        args = [ ];
+      };
+      google-workspace = {
+        command = "node";
+        args = [
+          "${config.home.homeDirectory}/.gemini/extensions/google-workspace/workspace-server/dist/index.js"
+        ];
+      };
+    };
+    context.fileName = [
+      "AGENTS.md"
+      "GEMINI.md"
+    ];
+    skills = [ "~/.agents/skills" ];
+  };
+
+  claudeSettings = {
+    agentPushNotifEnabled = true;
+    autoDreamEnabled = false;
+    effortLevel = "medium";
+    enabledPlugins = {
+      "claude-md-management@claude-plugins-official" = true;
+      "code-review@claude-plugins-official" = true;
+      "code-simplifier@claude-plugins-official" = true;
+      "commit-commands@claude-plugins-official" = true;
+      "feature-dev@claude-plugins-official" = true;
+      "frontend-design@claude-plugins-official" = true;
+      "lua-lsp@claude-plugins-official" = true;
+      "pyright-lsp@claude-plugins-official" = true;
+      "rust-analyzer-lsp@claude-plugins-official" = true;
+      "security-guidance@claude-plugins-official" = true;
+      "skill-creator@claude-plugins-official" = true;
+      "superpowers@claude-plugins-official" = true;
+    };
+    permissions.allow = [ "Bash(git push no-mistakes *)" ];
+    env =
+      if isCloudtop then
+        {
+          ANTHROPIC_BASE_URL = "http://localhost:4000";
+          ANTHROPIC_AUTH_TOKEN = "sk-dummy-key-for-proxy";
+          CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = "1";
+          CLAUDE_CODE_DISABLE_STREAMING = "1";
+          CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = "1";
+        }
+      else
+        {
+          CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = "1";
+        };
+    includeCoAuthoredBy = false;
+    inputNeededNotifEnabled = true;
+    model = if isCloudtop then "sonnet[1m]" else "sonnet";
+    remoteControlAtStartup = false;
+    skipAutoPermissionPrompt = true;
+    skipDangerousModePermissionPrompt = true;
+    statusLine = {
+      command = "bash ${config.home.homeDirectory}/.claude/statusline.sh";
+      type = "command";
+    };
+    tui = "fullscreen";
+    voice.enabled = false;
+    voice.mode = "hold";
+    voiceEnabled = false;
+    hooks.SessionStart = [
+      {
+        matcher = "";
+        hooks = [
+          {
+            type = "command";
+            command = "chrome-devtools-axi";
+            timeout = 10;
+          }
+        ];
+      }
+      {
+        matcher = "";
+        hooks = [
+          {
+            type = "command";
+            command = "gh-axi";
+            timeout = 10;
+          }
+        ];
+      }
+      {
+        matcher = "";
+        hooks = [
+          {
+            type = "command";
+            command = "lavish-axi";
+            timeout = 10;
+          }
+        ];
+      }
+      {
+        matcher = "";
+        hooks = [
+          {
+            type = "command";
+            command = "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --once || true";
+            timeout = 20;
+          }
+        ];
+      }
+    ];
+  };
+
+  geminiSettingsFile = pkgs.writeText "gemini-settings.json" (builtins.toJSON geminiSettings);
+  claudeSettingsFile = pkgs.writeText "claude-settings.json" (builtins.toJSON claudeSettings);
+
+  syncWritableJson = pkgs.writeShellApplication {
+    name = "sync-writable-json";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = builtins.readFile ../../scripts/sync-writable-json.sh;
+  };
 in
 {
   home = {
     packages = agentPackages;
 
+    # Sync agent settings.json files as regular writable files so Pi, Claude
+    # Code, and Gemini CLI can persist runtime changes (/effort, /model, theme)
+    # without hitting EACCES against /nix/store, while keeping Nix defaults in sync.
     # On Cloudtop, ~/.agents/AGENTS.md and ~/.pi/agent/AGENTS.md are regular
     # mode 0600 files assembled at activation from the public templates plus
     # the decrypted private rules.
-    activation.renderCloudtopAgentRules = lib.mkIf isCloudtop (
-      lib.hm.dag.entryAfter [ "restoreLinkCommand" ] (
-        ageActivation.decryptToHome {
-          name = "AGENTS.md";
-          source = ../../../dot_agents/cloudtop.md.age;
-          target = agentsMdPath;
-          identity = "${config.xdg.configHome}/chezmoi/key.txt";
-          prefix = agentsPrefix;
-          suffix = agentsSuffix;
-          fallback = pkgs.writeText "AGENTS.md" agentsMd;
-        }
-      )
-    );
+    activation = {
+      syncAgentSettings = lib.hm.dag.entryAfter [ "restoreLinkCommand" ] ''
+        sync_flags=()
+        if [[ -v DRY_RUN ]]; then
+          sync_flags+=(--dry-run)
+        fi
+        ${syncWritableJson}/bin/sync-writable-json \
+          "''${sync_flags[@]}" \
+          --preserve defaultThinkingLevel \
+          --preserve defaultModel \
+          --preserve defaultProvider \
+          --preserve lastChangelogVersion \
+          --preserve extensionChangelogVersions \
+          ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/settings.json"} \
+          ${piAgentSettingsFile}
+        ${syncWritableJson}/bin/sync-writable-json \
+          "''${sync_flags[@]}" \
+          --preserve model \
+          --preserve effortLevel \
+          --preserve theme \
+          ${lib.escapeShellArg "${config.home.homeDirectory}/.claude/settings.json"} \
+          ${claudeSettingsFile}
+        ${syncWritableJson}/bin/sync-writable-json \
+          "''${sync_flags[@]}" \
+          --preserve selectedAuthType \
+          --preserve theme \
+          ${lib.escapeShellArg "${config.home.homeDirectory}/.gemini/settings.json"} \
+          ${geminiSettingsFile}
+      '';
 
-    activation.renderCloudtopPiAgentRules = lib.mkIf isCloudtop (
-      lib.hm.dag.entryAfter [ "restoreLinkCommand" ] (
-        ageActivation.decryptToHome {
-          name = "pi-AGENTS.md";
-          source = ../../../dot_agents/cloudtop.md.age;
-          target = "${config.home.homeDirectory}/.pi/agent/AGENTS.md";
-          identity = "${config.xdg.configHome}/chezmoi/key.txt";
-          prefix = piAgentsPrefix;
-          suffix = piAgentsSuffix;
-          fallback = pkgs.writeText "pi-AGENTS.md" piAgentContext;
-        }
-      )
-    );
+      renderCloudtopAgentRules = lib.mkIf isCloudtop (
+        lib.hm.dag.entryAfter [ "restoreLinkCommand" ] (
+          ageActivation.decryptToHome {
+            name = "AGENTS.md";
+            source = ../../../dot_agents/cloudtop.md.age;
+            target = agentsMdPath;
+            identity = "${config.xdg.configHome}/chezmoi/key.txt";
+            prefix = agentsPrefix;
+            suffix = agentsSuffix;
+            fallback = pkgs.writeText "AGENTS.md" agentsMd;
+          }
+        )
+      );
+
+      renderCloudtopPiAgentRules = lib.mkIf isCloudtop (
+        lib.hm.dag.entryAfter [ "restoreLinkCommand" ] (
+          ageActivation.decryptToHome {
+            name = "pi-AGENTS.md";
+            source = ../../../dot_agents/cloudtop.md.age;
+            target = "${config.home.homeDirectory}/.pi/agent/AGENTS.md";
+            identity = "${config.xdg.configHome}/chezmoi/key.txt";
+            prefix = piAgentsPrefix;
+            suffix = piAgentsSuffix;
+            fallback = pkgs.writeText "pi-AGENTS.md" piAgentContext;
+          }
+        )
+      );
+    };
 
     file =
       skillFiles
@@ -292,160 +496,6 @@ in
           executable = true;
         };
         ".pi/agent/APPEND_SYSTEM.md".text = piAppendSystem;
-        ".gemini/settings.json".text = builtins.toJSON {
-          security.auth.selectedType = "gemini-api-key";
-          general = {
-            previewFeatures = true;
-            vimMode = true;
-            enablePromptCompletion = true;
-            sessionRetention = {
-              enabled = true;
-              warningAcknowledged = true;
-              maxAge = "30d";
-            };
-            enableAutoUpdate = false;
-            preferredEditor = "neovim";
-            plan.enabled = true;
-          };
-          ui = {
-            dynamicWindowTitle = false;
-            hideBanner = true;
-            showMemoryUsage = true;
-            showLineNumbers = false;
-            hideWindowTitle = true;
-            useBackgroundColor = false;
-            hideTips = true;
-            footer = {
-              showLabels = true;
-              items = [
-                "workspace"
-                "git-branch"
-                "model-name"
-                "context-used"
-                "quota"
-                "memory-usage"
-                "session-id"
-                "code-changes"
-                "token-count"
-              ];
-            };
-            showModelInfoInChat = true;
-            autoThemeSwitching = false;
-          };
-          tools.shell.showColor = true;
-          experimental.modelSteering = true;
-          model = {
-            compressionThreshold = 0.6;
-            name = "gemini-3.1-pro-preview-customtools";
-          };
-          agents.overrides = { };
-          mcpServers = {
-            rust-analyzer = {
-              command = "rust-analyzer-mcp";
-              args = [ ];
-            };
-            google-workspace = {
-              command = "node";
-              args = [
-                "${config.home.homeDirectory}/.gemini/extensions/google-workspace/workspace-server/dist/index.js"
-              ];
-            };
-          };
-          context.fileName = [
-            "AGENTS.md"
-            "GEMINI.md"
-          ];
-          skills = [ "~/.agents/skills" ];
-        };
-        ".claude/settings.json".text = builtins.toJSON {
-          agentPushNotifEnabled = true;
-          autoDreamEnabled = false;
-          effortLevel = "medium";
-          enabledPlugins = {
-            "claude-md-management@claude-plugins-official" = true;
-            "code-review@claude-plugins-official" = true;
-            "code-simplifier@claude-plugins-official" = true;
-            "commit-commands@claude-plugins-official" = true;
-            "feature-dev@claude-plugins-official" = true;
-            "frontend-design@claude-plugins-official" = true;
-            "lua-lsp@claude-plugins-official" = true;
-            "pyright-lsp@claude-plugins-official" = true;
-            "rust-analyzer-lsp@claude-plugins-official" = true;
-            "security-guidance@claude-plugins-official" = true;
-            "skill-creator@claude-plugins-official" = true;
-            "superpowers@claude-plugins-official" = true;
-          };
-          permissions.allow = [ "Bash(git push no-mistakes *)" ];
-          env =
-            if isCloudtop then
-              {
-                ANTHROPIC_BASE_URL = "http://localhost:4000";
-                ANTHROPIC_AUTH_TOKEN = "sk-dummy-key-for-proxy";
-                CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = "1";
-                CLAUDE_CODE_DISABLE_STREAMING = "1";
-                CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = "1";
-              }
-            else
-              {
-                CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = "1";
-              };
-          includeCoAuthoredBy = false;
-          inputNeededNotifEnabled = true;
-          model = if isCloudtop then "sonnet[1m]" else "sonnet";
-          remoteControlAtStartup = false;
-          skipAutoPermissionPrompt = true;
-          skipDangerousModePermissionPrompt = true;
-          statusLine = {
-            command = "bash ${config.home.homeDirectory}/.claude/statusline.sh";
-            type = "command";
-          };
-          tui = "fullscreen";
-          voice.enabled = false;
-          voice.mode = "hold";
-          voiceEnabled = false;
-          hooks.SessionStart = [
-            {
-              matcher = "";
-              hooks = [
-                {
-                  type = "command";
-                  command = "chrome-devtools-axi";
-                  timeout = 10;
-                }
-              ];
-            }
-            {
-              matcher = "";
-              hooks = [
-                {
-                  type = "command";
-                  command = "gh-axi";
-                  timeout = 10;
-                }
-              ];
-            }
-            {
-              matcher = "";
-              hooks = [
-                {
-                  type = "command";
-                  command = "lavish-axi";
-                  timeout = 10;
-                }
-              ];
-            }
-            {
-              matcher = "";
-              hooks = [
-                {
-                  type = "command";
-                  command = "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --once || true";
-                  timeout = 20;
-                }
-              ];
-            }
-          ];
-        };
       };
   };
 
@@ -458,7 +508,6 @@ in
       jq
       ripgrep
     ];
-    settings = piAgentSettings;
     keybindings = builtins.fromJSON (builtins.readFile ../../../dot_pi/private_agent/keybindings.json);
     models = piAgentModels;
     context = lib.mkIf (!isCloudtop) piAgentContext;

@@ -539,6 +539,19 @@ def _is_intentionally_omitted_from_hm(rel: str, profile: str) -> bool:
     # Home Manager activation (seedHerdrMachines) rather than symlinked read-only.
     if not PROFILES[profile]["is_server"] and rel == ".local/state/herdr/client/endpoints.json":
         return True
+    # Agent settings.json files are synced as writable regular files during
+    # activation (syncAgentSettings) so runtime /effort, /model, and UI edits
+    # do not hit EACCES against /nix/store.
+    if rel in {
+        ".pi/agent/settings.json",
+        ".claude/settings.json",
+        ".gemini/settings.json",
+    }:
+        return True
+    # Karabiner-Elements edits karabiner.json at runtime; macbook seeds it as
+    # a writable file during activation (initializeKarabinerConfig).
+    if profile == "macbook" and rel == ".config/karabiner/karabiner.json":
+        return True
     # Non-Arch hosts only receive an empty command_not_found_handler.zsh from
     # chezmoi and never source it in .zshrc; Home Manager omits it on non-Arch.
     return (
