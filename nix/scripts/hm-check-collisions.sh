@@ -22,7 +22,7 @@ for source in "$@"; do
   if [[ ! -e "$target" ]]; then
     continue
   fi
-  if cmp -s -- "$source" "$target"; then
+  if [[ ! -d "$source" && ! -d "$target" ]] && cmp -s -- "$source" "$target"; then
     continue
   fi
   if [[ -n ${HOME_MANAGER_BACKUP_COMMAND:-} ]]; then
