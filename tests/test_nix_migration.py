@@ -28,51 +28,6 @@ def _load_parity_module():
 parity = _load_parity_module()
 
 
-def render_block(
-    text: str,
-    *,
-    open_tag: str,
-    close_tag: str,
-    condition: bool,
-    else_tag: str | None = None,
-) -> str:
-    """Exact Python mirror of nix/lib/template.nix:renderBlock."""
-    trim_before_open = open_tag.startswith("{{-")
-    trim_after_open = open_tag.endswith("-}}")
-    trim_before_else = else_tag is not None and else_tag.startswith("{{-")
-    trim_after_else = else_tag is not None and else_tag.endswith("-}}")
-    trim_before_close = close_tag.startswith("{{-")
-    trim_after_close = close_tag.endswith("-}}")
-
-    chunks = text.split(open_tag)
-    assert len(chunks) >= 2, f"Missing open tag {open_tag!r}"
-    acc = chunks[0]
-    for chunk in chunks[1:]:
-        close_parts = chunk.split(close_tag)
-        assert len(close_parts) >= 2, f"Missing close tag {close_tag!r}"
-        body = close_parts[0]
-        after_raw = close_tag.join(close_parts[1:])
-        before = acc.rstrip(" \t\r\n") if trim_before_open else acc
-        after = after_raw.lstrip(" \t\r\n") if trim_after_close else after_raw
-        if else_tag is None:
-            then_branch = body.lstrip(" \t\r\n") if trim_after_open else body
-            if trim_before_close:
-                then_branch = then_branch.rstrip(" \t\r\n")
-            selected = then_branch if condition else ""
-        else:
-            else_parts = body.split(else_tag)
-            assert len(else_parts) == 2, f"Expected single else tag {else_tag!r}"
-            then_branch = else_parts[0].lstrip(" \t\r\n") if trim_after_open else else_parts[0]
-            if trim_before_else:
-                then_branch = then_branch.rstrip(" \t\r\n")
-            else_branch = else_parts[1].lstrip(" \t\r\n") if trim_after_else else else_parts[1]
-            if trim_before_close:
-                else_branch = else_branch.rstrip(" \t\r\n")
-            selected = then_branch if condition else else_branch
-        acc = before + selected + after
-    return acc
-
-
 def render_template(
     text: str,
     *,
@@ -514,12 +469,9 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
         )
 
     # bin/ scripts (matching legacy-static.nix + rendered-bin.nix)
-    rendered_volctl = render_block(
+    rendered_volctl = render_template(
         (REPO_ROOT / "bin/executable_volctl.sh.tmpl").read_text(),
-        open_tag="{{- if .is_macbook }}",
-        else_tag="{{- else }}",
-        close_tag="{{- end }}",
-        condition=is_macbook,
+        conditions={".is_macbook": is_macbook},
     )
     rendered_bins = {
         "executable_volctl.sh.tmpl": rendered_volctl,
@@ -608,11 +560,9 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
         if ext.is_file() and ext.name.endswith(".ts"):
             _write_file(dest, f".pi/agent/extensions/{ext.name}", ext.read_bytes())
 
-    agents_md = render_block(
+    agents_md = render_template(
         (REPO_ROOT / "dot_agents/AGENTS.md.tmpl").read_text(),
-        open_tag="{{- if .is_cloudtop }}",
-        close_tag="{{- end }}",
-        condition=False,
+        conditions={".is_cloudtop": False},
     )
     # Cloudtop assembles AGENTS.md at activation (decrypted private rules).
     if not is_cloudtop:
@@ -660,12 +610,9 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     _write_file(
         dest,
         ".pi/agent/APPEND_SYSTEM.md",
-        render_block(
+        render_template(
             (REPO_ROOT / "dot_pi/private_agent/APPEND_SYSTEM.md.tmpl").read_text(),
-            open_tag="{{ if .is_cloudtop -}}",
-            else_tag="{{ else -}}",
-            close_tag="{{ end -}}",
-            condition=is_cloudtop,
+            conditions={".is_cloudtop": is_cloudtop},
         ),
     )
 
@@ -678,32 +625,17 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     _write_file(
         dest,
         ".config/git/config",
-        render_block(
-            render_block(
-                (REPO_ROOT / "dot_config/git/config.tmpl").read_text(),
-                open_tag="{{ if .is_hetzner }}",
-                else_tag="{{ else }}",
-                close_tag="{{ end }}",
-                condition=is_server,
-            ),
-            open_tag="{{ if .is_cloudtop -}}",
-            close_tag="{{ end -}}",
-            condition=is_cloudtop,
+        render_template(
+            (REPO_ROOT / "dot_config/git/config.tmpl").read_text(),
+            conditions={".is_hetzner": is_server, ".is_cloudtop": is_cloudtop},
         ),
     )
     _write_file(
         dest,
         ".ssh/config.d/github.com",
-        render_block(
-            render_block(
-                (REPO_ROOT / "private_dot_ssh/config.d/github.com.tmpl").read_text(),
-                open_tag="{{- if .is_hetzner }}",
-                close_tag="{{- end }}",
-                condition=is_server,
-            ),
-            open_tag='{{- if eq .chezmoi.os "darwin" }}',
-            close_tag="{{- end }}",
-            condition=is_macbook,
+        render_template(
+            (REPO_ROOT / "private_dot_ssh/config.d/github.com.tmpl").read_text(),
+            conditions={".is_hetzner": is_server, 'eq .chezmoi.os "darwin"': is_macbook},
         ),
     )
     _write_file(
@@ -722,67 +654,49 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     _write_file(
         dest,
         ".config/tmux/tmux.conf",
-        render_block(
-            render_block(
-                (REPO_ROOT / "dot_config/tmux/tmux.conf.tmpl").read_text(),
-                open_tag="{{ if .has_battery -}}",
-                close_tag="{{ end -}}",
-                condition=has_battery,
-            ),
-            open_tag="{{ if .has_battery }}",
-            close_tag="{{ end }}",
-            condition=has_battery,
+        render_template(
+            (REPO_ROOT / "dot_config/tmux/tmux.conf.tmpl").read_text(),
+            conditions={".has_battery": has_battery},
         ),
     )
     _write_file(
         dest,
         ".config/nvim/lua/plugins/conform.lua",
-        render_block(
+        render_template(
             (REPO_ROOT / "dot_config/nvim/lua/plugins/conform.lua.tmpl").read_text(),
-            open_tag="{{ if .is_lenovo }}",
-            close_tag="{{ end }}",
-            condition=is_lenovo,
+            conditions={".is_lenovo": is_lenovo},
         ),
     )
     _write_file(
         dest,
         ".config/nvim/lua/plugins/lang.lua",
-        render_block(
+        render_template(
             (REPO_ROOT / "dot_config/nvim/lua/plugins/lang.lua.tmpl").read_text(),
-            open_tag="{{- if not .is_cloudtop }}",
-            close_tag="{{- end }}",
-            condition=not is_cloudtop,
+            conditions={"not .is_cloudtop": not is_cloudtop},
         ),
     )
     _write_file(
         dest,
         ".config/nvim/lua/plugins/lspconfig.lua",
-        render_block(
+        render_template(
             (REPO_ROOT / "dot_config/nvim/lua/plugins/lspconfig.lua.tmpl").read_text(),
-            open_tag="{{ if .is_cloudtop -}}",
-            close_tag="{{ end -}}",
-            condition=is_cloudtop,
+            conditions={".is_cloudtop": is_cloudtop},
         ),
     )
     _write_file(
         dest,
         ".config/nvim/lua/plugins/mason.lua",
-        render_block(
+        render_template(
             (REPO_ROOT / "dot_config/nvim/lua/plugins/mason.lua.tmpl").read_text(),
-            open_tag="{{- if .is_cloudtop }}",
-            else_tag="{{- else }}",
-            close_tag="{{- end }}",
-            condition=is_cloudtop,
+            conditions={".is_cloudtop": is_cloudtop},
         ),
     )
     _write_file(
         dest,
         ".config/pythonrc",
-        render_block(
+        render_template(
             (REPO_ROOT / "dot_config/pythonrc.tmpl").read_text(),
-            open_tag="{{ if or .is_lenovo .is_hp -}}",
-            close_tag="{{ end -}}",
-            condition=is_lenovo or profile == "hp",
+            conditions={"or .is_lenovo .is_hp": is_lenovo or profile == "hp"},
         ),
     )
 
@@ -818,12 +732,9 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
         _write_file(
             dest,
             ".config/X11/Xresources",
-            render_block(
+            render_template(
                 (REPO_ROOT / "dot_config/X11/Xresources.tmpl").read_text(),
-                open_tag="{{ if .is_lenovo }}",
-                else_tag="{{ else }}",
-                close_tag="{{ end }}",
-                condition=is_lenovo,
+                conditions={".is_lenovo": is_lenovo},
             ),
         )
         _write_file(
@@ -842,12 +753,9 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
         _write_file(
             dest,
             ".config/picom.conf",
-            render_block(
+            render_template(
                 (REPO_ROOT / "dot_config/picom.conf.tmpl").read_text(),
-                open_tag="{{- if .is_cloudtop }}",
-                else_tag="{{- else }}",
-                close_tag="{{- end }}",
-                condition=is_cloudtop,
+                conditions={".is_cloudtop": is_cloudtop},
             ),
         )
         _write_file(
@@ -892,23 +800,17 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
         _write_file(
             dest,
             ".config/rofi/config.rasi",
-            render_block(
+            render_template(
                 (REPO_ROOT / "dot_config/rofi/config.rasi.tmpl").read_text(),
-                open_tag="{{ if .is_cloudtop }}",
-                else_tag="{{ else }}",
-                close_tag="{{ end }}",
-                condition=is_cloudtop,
+                conditions={".is_cloudtop": is_cloudtop},
             ),
         )
         _write_file(
             dest,
             ".config/rofi/wallpapers.rasi",
-            render_block(
+            render_template(
                 (REPO_ROOT / "dot_config/rofi/wallpapers.rasi.tmpl").read_text(),
-                open_tag="{{ if .is_cloudtop }}",
-                else_tag="{{ else }}",
-                close_tag="{{ end }}",
-                condition=is_cloudtop,
+                conditions={".is_cloudtop": is_cloudtop},
             ),
         )
         _write_file(
@@ -1055,7 +957,6 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
         "Library/**",
         "models/**",
         "bin/llm",
-        "bin/bt-bat.sh",
         "bin/change_wallpaper.sh",
         "bin/dw-playground.sh",
         "bin/network-text.sh",
@@ -1252,11 +1153,10 @@ def test_cloudtop_agents_md_splice_matches_chezmoi(tmp_path: Path) -> None:
     include = '{{ include "dot_agents/cloudtop.md.age" | decrypt | trim }}'
     assert include in template
     marker = "@DOTS_CLOUDTOP_RULES@"
-    around = render_block(
-        template.replace(include, marker),
-        open_tag="{{- if .is_cloudtop }}",
-        close_tag="{{- end }}",
-        condition=True,
+    around = render_template(
+        template,
+        conditions={".is_cloudtop": True},
+        values={'include "dot_agents/cloudtop.md.age" | decrypt | trim': marker},
     ).split(marker)
     assert len(around) == 2
     private = "\n  ## Private rules\n\n- keep secrets out of the store\n\n"
