@@ -62,7 +62,7 @@ restore_record() {
     ;;
   esac
   case "$backup" in
-  "$target".*) ;;
+  "$target".* | "$session/files/${target#"$HOME"/}") ;;
   *)
     echo "Skipping invalid backup path for $target: $backup" >&2
     session_pending=1
