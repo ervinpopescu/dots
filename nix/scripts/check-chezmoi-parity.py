@@ -578,6 +578,8 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
         ".local/state/.keep",
         ".config/environment.d/10-home-manager.conf",
         ".config/fontconfig/conf.d/10-hm-fonts.conf",
+        # programs.direnv with nix-direnv enabled.
+        ".config/direnv/lib/hm-nix-direnv.sh",
         ".config/systemd/user/tray.target",
         "Library/Fonts/.home-manager-fonts-version",
     }:
