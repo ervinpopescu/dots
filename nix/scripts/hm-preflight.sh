@@ -154,6 +154,9 @@ if [[ -e "$state_home/nix/profiles/home-manager" ]]; then
   current_profile="$state_home/nix/profiles/home-manager"
 elif [[ -e "/nix/var/nix/profiles/per-user/$current_user/home-manager" ]]; then
   current_profile="/nix/var/nix/profiles/per-user/$current_user/home-manager"
+elif [[ -f "$state_home/home-manager/collision-backups/active-managed-generation" ]]; then
+  IFS= read -r -d '' current_profile \
+    <"$state_home/home-manager/collision-backups/active-managed-generation" || true
 fi
 
 if [[ -n "$current_profile" && -d "$current_profile/home-files" ]]; then

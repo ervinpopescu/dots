@@ -871,6 +871,18 @@ let
       exit 1
     fi
 
+    # Regression: hm-preflight falls back to active-managed-generation (macOS
+    # nix-darwin layout) to report REMOVE paths.
+    pf_prev_gen="$TMPDIR/pf-prev-gen"
+    mkdir -p "$pf_prev_gen/home-files" "$TMPDIR/pf-state-3/home-manager/collision-backups"
+    printf 'gone\n' > "$pf_prev_gen/home-files/removed-file"
+    printf '%s\0' "$pf_prev_gen" \
+      > "$TMPDIR/pf-state-3/home-manager/collision-backups/active-managed-generation"
+    pf_out3=$(HOME="$pf_home2" XDG_STATE_HOME="$TMPDIR/pf-state-3" \
+      NIX_BIN="$TMPDIR/pf-fake-nix-2" HM_STORE_DIR="$TMPDIR/pf-store" \
+      ${preflight}/bin/hm-preflight ervin@macbook-apple-silicon)
+    printf '%s\n' "$pf_out3" | grep -q "^REMOVE    $pf_home2/removed-file\$"
+
     # Regression: --help exits 2 instead of treating --help as a profile.
     if ${switchCommand}/bin/hm-switch --help >/dev/null 2>&1; then
       echo "hm-switch --help unexpectedly succeeded" >&2
