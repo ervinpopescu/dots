@@ -11,6 +11,7 @@ let
   runtimeConfigPaths = [
     "nvim/lua/plugins/colorscheme.lua"
     "VSCodium/User/settings.json"
+    "karabiner/karabiner.json"
   ]
   ++ lib.optionals (configEnabled "qtile") [
     "qtile/firefox_themes/firefox_theme.json"
@@ -243,6 +244,14 @@ let
   // lib.optionalAttrs (!capabilities.isServer) {
     ".ssh/config.d/hetzner".source = ../../../private_dot_ssh/config.d/hetzner;
   };
+  syncWritableJson = pkgs.writeShellApplication {
+    name = "sync-writable-json";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = builtins.readFile ../../scripts/sync-writable-json.sh;
+  };
 in
 {
   xdg.configFile =
@@ -258,28 +267,41 @@ in
       };
     };
 
-  home.activation.initializeVSCodiumSettings = lib.mkIf isDesktopLinux (
-    lib.hm.dag.entryBetween [ "protectLinkTargets" ] [ "writeBoundary" ] ''
-      settings_file=${lib.escapeShellArg "${config.xdg.configHome}/VSCodium/User/settings.json"}
-      if [[ ! -e "$settings_file" && ! -L "$settings_file" ]]; then
-        settings_dir=$(dirname -- "$settings_file")
-        $DRY_RUN_CMD mkdir -p -- "$settings_dir"
-        if [[ ! -v DRY_RUN ]]; then
-          settings_temporary=$(${pkgs.coreutils}/bin/mktemp \
-            "$settings_dir/.settings.json.XXXXXX")
-          ${pkgs.coreutils}/bin/install -m 0600 \
-            ${../defaults/vscodium-settings.jsonc} "$settings_temporary"
-          if ! ${pkgs.coreutils}/bin/ln -- "$settings_temporary" "$settings_file"; then
-            if [[ ! -e "$settings_file" && ! -L "$settings_file" ]]; then
-              ${pkgs.coreutils}/bin/rm -f -- "$settings_temporary"
-              exit 1
-            fi
-          fi
-          ${pkgs.coreutils}/bin/rm -f -- "$settings_temporary"
+  home.activation = {
+    initializeKarabinerConfig = lib.mkIf capabilities.isMacbook (
+      lib.hm.dag.entryAfter [ "restoreLinkCommand" ] ''
+        karabiner_file=${lib.escapeShellArg "${config.xdg.configHome}/karabiner/karabiner.json"}
+        if [[ -v DRY_RUN ]]; then
+          ${syncWritableJson}/bin/sync-writable-json --dry-run --seed-only "$karabiner_file" ${../../../dot_config/karabiner/karabiner.json}
+        else
+          ${syncWritableJson}/bin/sync-writable-json --seed-only "$karabiner_file" ${../../../dot_config/karabiner/karabiner.json}
         fi
-      fi
-    ''
-  );
+      ''
+    );
+
+    initializeVSCodiumSettings = lib.mkIf isDesktopLinux (
+      lib.hm.dag.entryBetween [ "protectLinkTargets" ] [ "writeBoundary" ] ''
+        settings_file=${lib.escapeShellArg "${config.xdg.configHome}/VSCodium/User/settings.json"}
+        if [[ ! -e "$settings_file" && ! -L "$settings_file" ]]; then
+          settings_dir=$(dirname -- "$settings_file")
+          $DRY_RUN_CMD mkdir -p -- "$settings_dir"
+          if [[ ! -v DRY_RUN ]]; then
+            settings_temporary=$(${pkgs.coreutils}/bin/mktemp \
+              "$settings_dir/.settings.json.XXXXXX")
+            ${pkgs.coreutils}/bin/install -m 0600 \
+              ${../defaults/vscodium-settings.jsonc} "$settings_temporary"
+            if ! ${pkgs.coreutils}/bin/ln -- "$settings_temporary" "$settings_file"; then
+              if [[ ! -e "$settings_file" && ! -L "$settings_file" ]]; then
+                ${pkgs.coreutils}/bin/rm -f -- "$settings_temporary"
+                exit 1
+              fi
+            fi
+            ${pkgs.coreutils}/bin/rm -f -- "$settings_temporary"
+          fi
+        fi
+      ''
+    );
+  };
 
   home.file =
     binFiles

@@ -449,6 +449,7 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     runtime_paths = {
         "nvim/lua/plugins/colorscheme.lua",
         "VSCodium/User/settings.json",
+        "karabiner/karabiner.json",
         "qtile/firefox_themes/firefox_theme.json",
         "qtile/json/config.json",
     }
@@ -587,16 +588,7 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
 
     # --- 2. agents.nix (evaluate actual Nix attrsets directly from agents.nix) ---
     agents_src = (REPO_ROOT / "nix/home/profiles/agents.nix").read_text()
-    pi_agent_settings = _eval_nix_binding(agents_src, r"piAgentSettings\s*=\s*", nix_env)
     pi_agent_models = _eval_nix_binding(agents_src, r"piAgentModels\s*=\s*", nix_env)
-    gemini_settings = _eval_nix_binding(
-        agents_src, r'"\.gemini/settings\.json"\.text\s*=\s*builtins\.toJSON\s*', nix_env
-    )
-    claude_settings_block = _eval_nix_binding(
-        agents_src,
-        r'"\.claude/settings\.json"\.text\s*=\s*builtins\.toJSON\s*',
-        nix_env,
-    )
 
     excluded_skills = {"author-swarm", "ship-swarm"} if is_cloudtop else set()
     for skill_dir in sorted((REPO_ROOT / "dot_agents/skills").iterdir()):
@@ -645,9 +637,6 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
         },
     )
     _write_file(dest, ".claude/statusline.sh", statusline_text, executable=True)
-    _write_file(dest, ".claude/settings.json", json.dumps(claude_settings_block))
-    _write_file(dest, ".gemini/settings.json", json.dumps(gemini_settings))
-    _write_file(dest, ".pi/agent/settings.json", json.dumps(pi_agent_settings))
     _write_file(dest, ".pi/agent/models.json", json.dumps(pi_agent_models))
     _write_file(
         dest,
@@ -1814,3 +1803,137 @@ def test_gemini_system_prefix_tracked_as_extension() -> None:
     gemini_ext = REPO_ROOT / "dot_pi/private_agent/extensions/gemini-system-prefix.ts"
     assert gemini_ext.is_file()
     assert "before_provider_request" in gemini_ext.read_text()
+
+
+def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
+    """Verify agents.nix and legacy-static.nix sync Pi, Claude, Gemini, and
+    Karabiner JSON configs as writable files and exercise sync-writable-json.sh."""
+    agents_src = (REPO_ROOT / "nix/home/profiles/agents.nix").read_text()
+    legacy_src = (REPO_ROOT / "nix/home/profiles/legacy-static.nix").read_text()
+    assert "settings = piAgentSettings;" not in agents_src
+    assert 'syncAgentSettings = lib.hm.dag.entryAfter [ "restoreLinkCommand" ]' in agents_src
+    assert "initializeKarabinerConfig = lib.mkIf capabilities.isMacbook" in legacy_src
+    assert '"karabiner/karabiner.json"' in legacy_src
+    assert "[[ -v DRY_RUN ]]" in agents_src
+
+    # Verify piAgentSettings, claudeSettings, and geminiSettings evaluate cleanly.
+    for profile in ("macbook", "cloudtop"):
+        is_cloudtop = profile == "cloudtop"
+        nix_env = {
+            "isCloudtop": is_cloudtop,
+            "isMacbook": profile == "macbook",
+            "homeDir": "/Users/ervin" if profile == "macbook" else "/home/ervinadrian",
+            "capabilities": {"isLinux": profile != "macbook", "isServer": False},
+        }
+        pi_settings = _eval_nix_binding(agents_src, r"piAgentSettings\s*=\s*", nix_env)
+        claude_settings = _eval_nix_binding(agents_src, r"claudeSettings\s*=\s*", nix_env)
+        gemini_settings = _eval_nix_binding(agents_src, r"geminiSettings\s*=\s*", nix_env)
+        assert pi_settings["defaultProvider"] == ("google" if is_cloudtop else "claude-bridge")
+        assert claude_settings["model"] == ("sonnet[1m]" if is_cloudtop else "sonnet")
+        assert gemini_settings["skills"] == ["~/.agents/skills"]
+
+    script = REPO_ROOT / "nix/scripts/sync-writable-json.sh"
+    assert os.access(script, os.X_OK)
+
+    defaults_v1 = {
+        "defaultModel": "claude-opus-5-5",
+        "defaultProvider": "claude-bridge",
+        "defaultThinkingLevel": "medium",
+        "packages": ["npm:pi-effort"],
+        "theme": "dark",
+    }
+    defaults_file = tmp_path / "defaults.json"
+    defaults_file.write_text(json.dumps(defaults_v1))
+
+    target = tmp_path / ".pi/agent/settings.json"
+    preserve_args = [
+        "--preserve",
+        "defaultThinkingLevel",
+        "--preserve",
+        "defaultModel",
+        "--preserve",
+        "defaultProvider",
+        "--preserve",
+        "lastChangelogVersion",
+        "--preserve",
+        "extensionChangelogVersions",
+    ]
+
+    # 1. Dry-run on missing file creates nothing.
+    dry = subprocess.run(
+        [str(script), "--dry-run", *preserve_args, str(target), str(defaults_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "Would sync writable JSON settings" in dry.stdout
+    assert not target.exists()
+
+    # 2. Initial activation writes a regular mode 0600 file.
+    subprocess.run([str(script), *preserve_args, str(target), str(defaults_file)], check=True)
+    assert target.is_file() and not target.is_symlink()
+    assert (target.stat().st_mode & 0o777) == 0o600
+    assert json.loads(target.read_text()) == defaults_v1
+
+    # 3. Runtime edits to preserved keys survive a Nix defaults update.
+    runtime_data = json.loads(target.read_text())
+    runtime_data["defaultThinkingLevel"] = "xhigh"
+    runtime_data["defaultModel"] = "gemini-4-neon"
+    runtime_data["defaultProvider"] = "antigravity"
+    runtime_data["lastChangelogVersion"] = "1.7.0"
+    runtime_data["extensionChangelogVersions"] = {"pi-effort": "1.0.0"}
+    runtime_data["theme"] = "light"
+    target.write_text(json.dumps(runtime_data))
+
+    defaults_v2 = {
+        **defaults_v1,
+        "packages": ["npm:pi-effort", "npm:pi-loop"],
+        "theme": "dark",
+    }
+    defaults_file.write_text(json.dumps(defaults_v2))
+    subprocess.run([str(script), *preserve_args, str(target), str(defaults_file)], check=True)
+    merged = json.loads(target.read_text())
+    assert merged["packages"] == ["npm:pi-effort", "npm:pi-loop"]
+    assert merged["theme"] == "dark"
+    assert merged["defaultThinkingLevel"] == "xhigh"
+    assert merged["defaultModel"] == "gemini-4-neon"
+    assert merged["defaultProvider"] == "antigravity"
+    assert merged["lastChangelogVersion"] == "1.7.0"
+    assert merged["extensionChangelogVersions"] == {"pi-effort": "1.0.0"}
+
+    # 4. Existing symlink (e.g. old Nix store symlink) is replaced with a regular file.
+    store_copy = tmp_path / "store-settings.json"
+    store_copy.write_text(json.dumps(merged))
+    target.unlink()
+    target.symlink_to(store_copy)
+    assert target.is_symlink()
+    subprocess.run([str(script), *preserve_args, str(target), str(defaults_file)], check=True)
+    assert target.is_file() and not target.is_symlink()
+    assert json.loads(target.read_text()) == merged
+
+    # 5. Seed-only mode replaces a symlink once, then never overwrites local edits.
+    karabiner = tmp_path / ".config/karabiner/karabiner.json"
+    karabiner.parent.mkdir(parents=True)
+    karabiner.symlink_to(defaults_file)
+    subprocess.run([str(script), "--seed-only", str(karabiner), str(defaults_file)], check=True)
+    assert karabiner.is_file() and not karabiner.is_symlink()
+    karabiner.write_text('{"custom": true}\n')
+    subprocess.run([str(script), "--seed-only", str(karabiner), str(defaults_file)], check=True)
+    assert json.loads(karabiner.read_text()) == {"custom": True}
+
+    # 6. Malformed existing JSON falls back cleanly to Nix defaults.
+    target.write_text("{not json")
+    subprocess.run([str(script), *preserve_args, str(target), str(defaults_file)], check=True)
+    assert json.loads(target.read_text()) == defaults_v2
+
+    # 7. Non-regular directory target is refused without destructive removal.
+    dir_target = tmp_path / "dir-target"
+    dir_target.mkdir()
+    refused = subprocess.run(
+        [str(script), str(dir_target), str(defaults_file)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "refusing" in refused.stderr
+    assert dir_target.is_dir()
