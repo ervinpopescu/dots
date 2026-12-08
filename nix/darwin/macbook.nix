@@ -58,7 +58,6 @@ _: {
     # removed automatically during activation.
     onActivation.cleanup = "none";
     taps = [
-      "harelba/q"
       "olets/tap"
     ];
     # Cross-platform CLI/dev tools (bat, claude-code, cmake, delta, eza, fd,
@@ -141,12 +140,9 @@ _: {
       "zplug"
     ];
     casks = [
-      "alacritty"
       "alt-tab"
-      "anydesk"
       "antigravity-cli"
       "codex"
-      "darktable"
       "docker-desktop"
       "flashspace"
       "font-caskaydia-mono-nerd-font"
