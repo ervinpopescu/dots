@@ -103,11 +103,13 @@ let
     runtimeInputs = [
       homeManagerPackage
       pkgs.coreutils
+      pkgs.nix
     ];
     text = ''
       export HOME_MANAGER_BIN="''${HOME_MANAGER_BIN:-${homeManagerPackage}/bin/home-manager}"
       export HM_BACKUP_COMMAND="''${HM_BACKUP_COMMAND:-${backupCollisionForActivation}/bin/hm-backup-collision-for-activation}"
       export HM_RESTORE_COMMAND="''${HM_RESTORE_COMMAND:-${restoreCollisions}/bin/hm-restore-backups}"
+      export NIX_BIN="''${NIX_BIN:-${pkgs.nix}/bin/nix}"
       ${builtins.readFile ../scripts/hm-switch.sh}
     '';
   };
@@ -952,6 +954,147 @@ let
       ${darwinSwitchCommand}/bin/darwin-switch -G 1
     mapfile -d "" -t gen_restore_args < "$TMPDIR/darwin-gen-restore-args"
     test "''${gen_restore_args[0]}" = --rollback
+
+    # Regression: hm-switch exposes nix, nix-env, nix-store, nix-build, and
+    # nix-instantiate on PATH even when the caller PATH lacks Nix binaries.
+    mkdir -p "$TMPDIR/empty-path" "$TMPDIR/nix-path-home" "$TMPDIR/nix-path-state" "$TMPDIR/nix-path-nix-state"
+    cat > "$TMPDIR/check-nix-path-hm" <<'EOF'
+    #!${pkgs.bash}/bin/bash
+    set -euo pipefail
+    for cmd in nix nix-env nix-store nix-build nix-instantiate; do
+      command -v "$cmd" >/dev/null
+    done
+    EOF
+    chmod +x "$TMPDIR/check-nix-path-hm"
+    env -i \
+      PATH="$TMPDIR/empty-path" \
+      HOME="$TMPDIR/nix-path-home" \
+      USER=test-user \
+      XDG_STATE_HOME="$TMPDIR/nix-path-state" \
+      NIX_STATE_DIR="$TMPDIR/nix-path-nix-state" \
+      HOME_MANAGER_BIN="$TMPDIR/check-nix-path-hm" \
+      HM_BACKUP_COMMAND=/test/backup \
+      HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
+      HM_FLAKE="$TMPDIR/flake" \
+      ${switchCommand}/bin/hm-switch ervin@aslan
+
+    # Regression: hm-switch creates $XDG_STATE_HOME/nix/profiles when neither
+    # $XDG_STATE_HOME/nix/profiles nor $NIX_STATE_DIR/profiles/per-user/$USER exists.
+    test -d "$TMPDIR/nix-path-state/nix/profiles"
+
+    # Regression: hm-switch does NOT create $XDG_STATE_HOME/nix/profiles when
+    # $NIX_STATE_DIR/profiles/per-user/$USER already exists.
+    mkdir -p "$TMPDIR/global-prof-home" "$TMPDIR/global-prof-state" \
+      "$TMPDIR/global-prof-nix-state/profiles/per-user/test-user"
+    HOME="$TMPDIR/global-prof-home" \
+      USER=test-user \
+      XDG_STATE_HOME="$TMPDIR/global-prof-state" \
+      NIX_STATE_DIR="$TMPDIR/global-prof-nix-state" \
+      HOME_MANAGER_BIN="$TMPDIR/fake-home-manager" \
+      HM_BACKUP_COMMAND=/test/backup \
+      HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
+      HM_FLAKE="$TMPDIR/flake" \
+      HM_TEST_ARGS="$TMPDIR/global-prof-args" \
+      ${switchCommand}/bin/hm-switch ervin@aslan
+    test ! -e "$TMPDIR/global-prof-state/nix/profiles"
+
+    # Regression: hm-switch refuses chroot store URIs before creating a backup
+    # session or invoking home-manager.
+    cat > "$TMPDIR/fake-store-nix" <<'EOF'
+    #!${pkgs.bash}/bin/bash
+    printf '%s\n' "$FAKE_NIX_STORE"
+    EOF
+    cat > "$TMPDIR/forbid-hm" <<'EOF'
+    #!${pkgs.bash}/bin/bash
+    touch "$HM_FORBID_MARKER"
+    exit 99
+    EOF
+    chmod +x "$TMPDIR/fake-store-nix" "$TMPDIR/forbid-hm"
+    for chroot_store in \
+      "local:///tmp/nix-root" \
+      "/tmp/nix-root" \
+      "local?root=/tmp/nix-root" \
+      "local://?root=/tmp/nix-root" \
+      "local:///?root=/tmp/nix-root"; do
+      rm -rf -- "$TMPDIR/chroot-state" "$TMPDIR/chroot-hm-invoked"
+      mkdir -p "$TMPDIR/chroot-home"
+      if HOME="$TMPDIR/chroot-home" \
+        USER=test-user \
+        XDG_STATE_HOME="$TMPDIR/chroot-state" \
+        NIX_STATE_DIR="$TMPDIR/chroot-nix-state" \
+        NIX_BIN="$TMPDIR/fake-store-nix" \
+        FAKE_NIX_STORE="$chroot_store" \
+        HOME_MANAGER_BIN="$TMPDIR/forbid-hm" \
+        HM_FORBID_MARKER="$TMPDIR/chroot-hm-invoked" \
+        HM_BACKUP_COMMAND=/test/backup \
+        HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
+        HM_FLAKE="$TMPDIR/flake" \
+        ${switchCommand}/bin/hm-switch ervin@aslan 2>"$TMPDIR/chroot.err"; then
+        echo "hm-switch unexpectedly allowed chroot store: $chroot_store" >&2
+        exit 1
+      fi
+      grep -q "refusing activation with Nix chroot store: $chroot_store" "$TMPDIR/chroot.err"
+      grep -q "HM_ALLOW_CHROOT_STORE=1" "$TMPDIR/chroot.err"
+      test ! -e "$TMPDIR/chroot-hm-invoked"
+      test ! -e "$TMPDIR/chroot-state/home-manager/collision-backups"
+      test ! -e "$TMPDIR/chroot-state/nix/profiles"
+    done
+
+    # Regression: hm-switch proceeds when HM_ALLOW_CHROOT_STORE=1 is set and
+    # for non-chroot stores.
+    mkdir -p "$TMPDIR/allow-chroot-home"
+    HOME="$TMPDIR/allow-chroot-home" \
+      USER=test-user \
+      XDG_STATE_HOME="$TMPDIR/allow-chroot-state" \
+      NIX_STATE_DIR="$TMPDIR/allow-chroot-nix-state" \
+      NIX_BIN="$TMPDIR/fake-store-nix" \
+      FAKE_NIX_STORE="local:///tmp/nix-root" \
+      HM_ALLOW_CHROOT_STORE=1 \
+      HOME_MANAGER_BIN="$TMPDIR/fake-home-manager" \
+      HM_BACKUP_COMMAND=/test/backup \
+      HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
+      HM_FLAKE="$TMPDIR/flake" \
+      HM_TEST_ARGS="$TMPDIR/allow-chroot-args" \
+      ${switchCommand}/bin/hm-switch ervin@aslan
+    test -s "$TMPDIR/allow-chroot-args"
+
+    for non_chroot_store in \
+      "auto" \
+      "daemon" \
+      "local" \
+      "local:///" \
+      "unix:///nix/var/nix/daemon-socket/socket" \
+      "local:///?store=/nix/store" \
+      "local:///?root=/" \
+      "local:///?root=%2F" \
+      "local:///?root=%2f"; do
+      rm -f -- "$TMPDIR/non-chroot-args"
+      HOME="$TMPDIR/allow-chroot-home" \
+        USER=test-user \
+        XDG_STATE_HOME="$TMPDIR/non-chroot-state" \
+        NIX_STATE_DIR="$TMPDIR/non-chroot-nix-state" \
+        NIX_BIN="$TMPDIR/fake-store-nix" \
+        FAKE_NIX_STORE="$non_chroot_store" \
+        HOME_MANAGER_BIN="$TMPDIR/fake-home-manager" \
+        HM_BACKUP_COMMAND=/test/backup \
+        HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
+        HM_FLAKE="$TMPDIR/flake" \
+        HM_TEST_ARGS="$TMPDIR/non-chroot-args" \
+        ${switchCommand}/bin/hm-switch ervin@aslan
+      test -s "$TMPDIR/non-chroot-args"
+    done
+
+    # Regression: hm-preflight respects NIX_STATE_DIR when detecting REMOVE
+    # paths from a per-user profile.
+    pf_per_user_gen="$TMPDIR/pf-nix-state/profiles/per-user/test-user/home-manager"
+    mkdir -p "$pf_per_user_gen/home-files" "$TMPDIR/pf-state-4"
+    printf 'gone\n' > "$pf_per_user_gen/home-files/removed-per-user"
+    pf_out4=$(HOME="$pf_home2" USER=test-user \
+      XDG_STATE_HOME="$TMPDIR/pf-state-4" \
+      NIX_STATE_DIR="$TMPDIR/pf-nix-state" \
+      NIX_BIN="$TMPDIR/pf-fake-nix-2" HM_STORE_DIR="$TMPDIR/pf-store" \
+      ${preflight}/bin/hm-preflight ervin@aslan)
+    printf '%s\n' "$pf_out4" | grep -q "^REMOVE    $pf_home2/removed-per-user\$"
 
     touch "$out"
   '';

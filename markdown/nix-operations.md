@@ -194,6 +194,12 @@ nix run .#hm-preflight -- ervinadrian@cloudtop
 nix run .#hm-switch -- ervinadrian@cloudtop
 ```
 
+If Nix uses a rootless chroot store (`store = ...` without a host `/nix`),
+`hm-preflight` and dry-run `bootstrap` work normally, whereas `hm-switch`
+refuses activation so symlinks in `$HOME` do not dangle once `nix` exits.
+Activation requires a persistent host `/nix` installation (or
+`HM_ALLOW_CHROOT_STORE=1` if `/nix/store` is persistently mounted on the host).
+
 After each successful Linux activation, verify the managed commands and agent
 files without changing authentication state:
 
