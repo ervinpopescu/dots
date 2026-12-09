@@ -25,18 +25,36 @@ in
         fzf
         git
         git-lfs
+        glow
+        herdr
         hmTools.preflight
         hmTools.restoreCollisions
         hmTools.switchCommand
+        htop
         jq
+        lf
         ripgrep
         tmux
         wget
         zsh
       ]
+      ++ lib.optionals capabilities.isLinux [
+        atool
+        ffmpegthumbnailer
+        file
+        gnupg
+        lynx
+        mediainfo
+        odt2txt
+        poppler-utils
+        ueberzugpp
+      ]
       ++ lib.optionals (capabilities.hasBattery && capabilities.isLinux) [ acpi ]
       ++ lib.optionals capabilities.isServer [ openssh ]
-      ++ lib.optionals capabilities.isMacbook [ hmTools.darwinSwitchCommand ];
+      ++ lib.optionals capabilities.isMacbook [
+        hmTools.darwinSwitchCommand
+        vim
+      ];
 
     activation = {
       checkLinkTargets = lib.mkForce (

@@ -62,9 +62,11 @@ _: {
     taps = [
       "olets/tap"
     ];
-    # Cross-platform CLI/dev tools (bat, claude-code, cmake, delta, eza, fd,
-    # fzf, gemini-cli, gh, go, just, lazygit, neovim, pi-coding-agent, python3,
-    # ripgrep, shellcheck, tmux, wget, yq, zsh-completions) are owned by Home Manager.
+    # Cross-platform CLI/dev tools and terminals (alacritty, bat, claude-code,
+    # cmake, codex, delta, eza, fd, fzf, gemini-cli, gh, ghostty-bin, glow, go,
+    # herdr, htop, just, lazygit, lf, neovim, nerd-fonts.caskaydia-mono,
+    # pi-coding-agent, python3, ripgrep, shellcheck, tmux, vim, wezterm, wget,
+    # yq, zplug, zsh-completions) are owned by Home Manager.
     brews = [
       "actionlint"
       "ada-url"
@@ -92,14 +94,11 @@ _: {
       "gnu-sed"
       "gnu-tar"
       "grep"
-      "herdr"
-      "htop"
       "hyperfine"
       "imagemagick"
       "iproute2mac"
       "libraw"
       "llama.cpp"
-      "lf"
       "markdownlint-cli2"
       "models"
       "ncdu"
@@ -139,15 +138,12 @@ _: {
       "xcodegen"
       "xdg-ninja"
       "zenity"
-      "zplug"
     ];
     casks = [
       "alt-tab"
       "antigravity-cli"
-      "codex"
       "docker-desktop"
       "flashspace"
-      "font-caskaydia-mono-nerd-font"
       "gcloud-cli"
       "gitify"
       "homebrew-app"
@@ -161,7 +157,6 @@ _: {
       "opensuperwhisper"
       "sshfs-mac"
       "vlc"
-      "wezterm"
     ];
   };
 }

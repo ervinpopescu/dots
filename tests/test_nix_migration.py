@@ -1837,3 +1837,44 @@ def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
     )
     assert "refusing" in refused.stderr
     assert dir_target.is_dir()
+
+
+def test_ghostty_and_config_backed_packages_declared() -> None:
+    desktop = (REPO_ROOT / "nix/home/profiles/desktop.nix").read_text()
+    common = (REPO_ROOT / "nix/home/profiles/common.nix").read_text()
+    agents = (REPO_ROOT / "nix/home/profiles/agents.nix").read_text()
+    zsh = (REPO_ROOT / "nix/home/profiles/zsh.nix").read_text()
+    darwin = (REPO_ROOT / "nix/darwin/macbook.nix").read_text()
+
+    assert '"ghostty/config".text = ghosttyConfig;' in desktop
+    assert "macos-option-as-alt = true" in desktop
+    assert "CaskaydiaMono Nerd Font Mono" in desktop
+    assert "CaskaydiaCove Nerd Font Mono" in desktop
+    for pkg in (
+        "alacritty",
+        "ghostty-bin",
+        "ghostty",
+        "wezterm",
+        "dunst",
+        "picom",
+        "python3Packages.qtile",
+        "rofi",
+        "spicetify-cli",
+        "vscodium",
+        "zathura",
+        "pkgs.conky",
+    ):
+        assert pkg in desktop
+
+    for pkg in ("glow", "herdr", "htop", "lf", "ueberzugpp", "vim"):
+        assert pkg in common
+
+    for pkg in ('"codex"', '"gemini-cli"'):
+        assert pkg in agents
+
+    assert "pkgs.zplug" in zsh
+
+    # Home Manager owns these on macOS now; Homebrew should not duplicate them.
+    for dup in ('"herdr"', '"htop"', '"lf"', '"zplug"', '"codex"', '"wezterm"'):
+        assert dup not in darwin
+
