@@ -538,6 +538,10 @@ def _is_intentionally_omitted_from_hm(rel: str, profile: str) -> bool:
     # Home Manager activation (seedHerdrMachines) rather than symlinked read-only.
     if not PROFILES[profile]["is_server"] and rel == ".local/state/herdr/client/endpoints.json":
         return True
+    # Herdr rewrites config.toml itself, so it is seeded once as a writable
+    # file during activation (seedHerdrConfig) rather than linked read-only.
+    if rel == ".config/herdr/config.toml":
+        return True
     # Agent settings.json files are synced as writable regular files during
     # activation (syncAgentSettings) so runtime /effort, /model, and UI edits
     # do not hit EACCES against /nix/store.
