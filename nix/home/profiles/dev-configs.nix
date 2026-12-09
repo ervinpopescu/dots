@@ -129,27 +129,24 @@ in
         ''
       );
 
-      # Do not enable plugin activation on aslan while its system apply hold is active.
-      syncHerdrPlugins = lib.mkIf (!capabilities.isServer) (
-        lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-          herdr_bin=${lib.escapeShellArg herdrBin}
-          if [[ -z $herdr_bin ]]; then
-            for candidate in "$HOME/.local/bin/herdr" /usr/local/bin/herdr /usr/bin/herdr; do
-              if [[ -x $candidate ]]; then
-                herdr_bin=$candidate
-                break
-              fi
-            done
-          fi
-          if [[ ! -x $herdr_bin ]]; then
-            echo "sync-herdr-plugins: herdr is unavailable; skipping plugin sync" >&2
-          elif [[ -v DRY_RUN ]]; then
-            HERDR_BIN="$herdr_bin" ${syncHerdrPlugins}/bin/sync-herdr-plugins --dry-run ${herdrPluginPins} || echo "sync-herdr-plugins: activation failed; continuing" >&2
-          else
-            HERDR_BIN="$herdr_bin" ${syncHerdrPlugins}/bin/sync-herdr-plugins ${herdrPluginPins} || echo "sync-herdr-plugins: activation failed; continuing" >&2
-          fi
-        ''
-      );
+      syncHerdrPlugins = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        herdr_bin=${lib.escapeShellArg herdrBin}
+        if [[ ! -x $herdr_bin ]]; then
+          for candidate in ${lib.escapeShellArg (lib.getExe pkgs.herdr)} "$HOME/.local/bin/herdr" /usr/local/bin/herdr /usr/bin/herdr; do
+            if [[ -x $candidate ]]; then
+              herdr_bin=$candidate
+              break
+            fi
+          done
+        fi
+        if [[ ! -x $herdr_bin ]]; then
+          echo "sync-herdr-plugins: herdr is unavailable; skipping plugin sync" >&2
+        elif [[ -v DRY_RUN ]]; then
+          HERDR_BIN="$herdr_bin" ${syncHerdrPlugins}/bin/sync-herdr-plugins --dry-run ${herdrPluginPins} || echo "sync-herdr-plugins: activation failed; continuing" >&2
+        else
+          HERDR_BIN="$herdr_bin" ${syncHerdrPlugins}/bin/sync-herdr-plugins ${herdrPluginPins} || echo "sync-herdr-plugins: activation failed; continuing" >&2
+        fi
+      '';
     };
 
     file.".ssh/config.d/github.com".text = sshGithubConfig;

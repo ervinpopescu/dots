@@ -1,12 +1,13 @@
 # Herdr plugins and companion tools
 
-`nix/data/herdr-plugins.json` pins plugin source commits. On non-server Home
-Manager profiles, `sync-herdr-plugins` compares each pin with Herdr's
-`plugins.json` and installs only missing or changed pins. It never uninstalls;
-missing Herdr, unavailable GitHub, and individual build failures are non-fatal.
-The activation script is deliberately excluded from `aslan` while its apply
-hold remains in force. It uses `XDG_CONFIG_HOME` (or `~/.config`) and can be
-previewed with `sync-herdr-plugins --dry-run nix/data/herdr-plugins.json`.
+`nix/data/herdr-plugins.json` pins plugin source commits. Home Manager activation
+compares each pin with Herdr's `plugins.json` and installs only missing or
+changed pins, including on `aslan`. It never uninstalls; missing Herdr,
+unavailable GitHub, and individual build failures are non-fatal. On `aslan`,
+sync runs at the first approved Home Manager activation after the `archnet-cfg`
+bootstrap is verified; it does not bypass the system apply hold. It uses
+`XDG_CONFIG_HOME` (or `~/.config`) and can be previewed with
+`sync-herdr-plugins --dry-run nix/data/herdr-plugins.json`.
 
 Bump a pin with `gh api repos/OWNER/REPO/commits/TAG --jq .sha`, then update
 that entry's `ref` (for path plugins, keep the same repository commit). Add a

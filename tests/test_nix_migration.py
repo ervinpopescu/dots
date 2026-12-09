@@ -1527,6 +1527,13 @@ def test_parity_cli_handles_readonly_store_and_detects_drift() -> None:
                         os.chmod(p, os.stat(p).st_mode | 0o200)
 
 
+def test_herdr_plugin_sync_is_enabled_on_server_profiles() -> None:
+    dev_configs = (REPO_ROOT / "nix/home/profiles/dev-configs.nix").read_text()
+    assert "syncHerdrPlugins = lib.hm.dag.entryAfter" in dev_configs
+    assert "syncHerdrPlugins = lib.mkIf (!capabilities.isServer)" not in dev_configs
+    assert "lib.getExe pkgs.herdr" in dev_configs
+
+
 def test_seed_herdr_machines_activation_and_script(tmp_path: Path) -> None:
     """Verify dev-configs.nix seeds hetzner/pilot on non-server profiles and
     exercise nix/scripts/seed-herdr-machines.sh across all merge and safety cases."""
