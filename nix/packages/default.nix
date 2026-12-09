@@ -77,7 +77,7 @@ in
     };
     dontBuild = true;
     installPhase = ''
-      install -Dm755 ../crabbox $out/bin/crabbox
+      install -Dm755 "$PWD/../crabbox" "$out/bin/crabbox"
     '';
     meta = {
       description = "Run coding agents in isolated containers";
