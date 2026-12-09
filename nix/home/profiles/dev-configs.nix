@@ -107,7 +107,6 @@ in
   xdg.configFile = {
     "git/allowed_signers".source = ../../../dot_config/git/allowed_signers;
     "git/config".text = gitConfig;
-    "herdr/config.toml".source = ../../../dot_config/herdr/config.toml;
     "lazygit/config.yml".text = lazygitConfig;
     "nvim/lua/plugins/conform.lua".text = nvimConform;
     "nvim/lua/plugins/lang.lua".text = nvimLang;
@@ -119,6 +118,18 @@ in
 
   home = {
     activation = {
+      # Herdr rewrites config.toml itself (settings UI, reset-keys), so seed a
+      # writable copy once instead of linking the read-only store file. An old
+      # store symlink is replaced; an existing regular file is left untouched.
+      seedHerdrConfig = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        herdr_config="''${XDG_CONFIG_HOME:-$HOME/.config}/herdr/config.toml"
+        if [[ -L $herdr_config || ! -e $herdr_config ]]; then
+          run mkdir -p "$(dirname "$herdr_config")"
+          run rm -f "$herdr_config"
+          run install -m 0644 ${../../../dot_config/herdr/config.toml} "$herdr_config"
+        fi
+      '';
+
       # Seed saved SSH machine profiles into Herdr's writable runtime catalog on
       # non-server hosts without clobbering existing entries or user edits.
       seedHerdrMachines = lib.mkIf (herdrMachines != [ ]) (
