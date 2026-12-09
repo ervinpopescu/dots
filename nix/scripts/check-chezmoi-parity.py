@@ -592,6 +592,8 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
         # Valid config/package files in git that chezmoi silently skips without
         # `dot_` or `empty_` prefixes; Home Manager intentionally preserves them.
         return True
+    if not PROFILES[profile]["is_server"] and rel == ".config/ghostty/config":
+        return True
     if rel == ".config/qtile/github_token":
         return True
     if rel == ".config/zsh/env/secrets.zsh":

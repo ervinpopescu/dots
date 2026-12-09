@@ -96,6 +96,8 @@ let
   );
 in
 {
+  home.packages = [ pkgs.zplug ];
+
   # Cloudtop's private shell helpers (sourced by .zshenv when present) are
   # decrypted from the chezmoi age file at activation, never via /nix/store.
   home.activation.decryptCloudtopZsh = lib.mkIf isCloudtop (

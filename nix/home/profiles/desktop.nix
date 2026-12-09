@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   profile,
   ...
 }:
@@ -21,6 +22,70 @@ let
       ".is_cloudtop" = isCloudtop;
     };
   } (builtins.readFile ../../../dot_config/alacritty/alacritty.toml.tmpl);
+
+  # Mirror dot_config/alacritty/alacritty.toml.tmpl as closely as Ghostty supports.
+  ghosttyFontSize =
+    if capabilities.isMacbook then
+      "14"
+    else if isCloudtop then
+      "18"
+    else
+      "12";
+  ghosttyFontFamily =
+    if capabilities.isMacbook then "CaskaydiaMono Nerd Font Mono" else "CaskaydiaCove Nerd Font Mono";
+  ghosttyConfig = ''
+    # Mirrors alacritty.toml: Catppuccin Mocha, frameless maximized window,
+    # non-blinking bar cursor, and matching font/keybindings.
+    scrollback-limit = 10000000
+    copy-on-select = clipboard
+    cursor-style = bar
+    cursor-style-blink = false
+    mouse-hide-while-typing = true
+    shell-integration-features = no-cursor,no-title
+
+    window-decoration = none
+    background-opacity = 0.95
+    maximize = true
+    window-padding-x = 10
+    window-padding-y = 10
+    ${lib.optionalString capabilities.isMacbook "macos-option-as-alt = true\n"}
+    font-size = ${ghosttyFontSize}
+    font-family = ${ghosttyFontFamily}
+
+    background = #1e1e2e
+    foreground = #cdd6f4
+    cursor-color = #f5e0dc
+    cursor-text = #1e1e2e
+    selection-background = #f5e0dc
+    selection-foreground = #1e1e2e
+
+    palette = 0=#45475a
+    palette = 1=#f38ba8
+    palette = 2=#a6e3a1
+    palette = 3=#f9e2af
+    palette = 4=#89b4fa
+    palette = 5=#f5c2e7
+    palette = 6=#94e2d5
+    palette = 7=#bac2de
+    palette = 8=#585b70
+    palette = 9=#f38ba8
+    palette = 10=#a6e3a1
+    palette = 11=#f9e2af
+    palette = 12=#89b4fa
+    palette = 13=#f5c2e7
+    palette = 14=#94e2d5
+    palette = 15=#a6adc8
+
+    keybind = ctrl+shift+v=paste_from_clipboard
+    keybind = ctrl+shift+c=copy_to_clipboard
+    keybind = ctrl+zero=reset_font_size
+    keybind = ctrl+equal=increase_font_size:1
+    keybind = ctrl+minus=decrease_font_size:1
+    keybind = kp_add=increase_font_size:1
+    keybind = kp_subtract=decrease_font_size:1
+    keybind = ctrl+n=new_window
+    ${lib.optionalString capabilities.isMacbook "keybind = alt+enter=text:\\x1b[13;3u\n"}
+  '';
 
   picomConfig = template.renderTemplate {
     conditions.".is_cloudtop" = isCloudtop;
@@ -74,16 +139,52 @@ in
     secrets."qtile/github-token".sopsFile = qtileSecretFile;
   };
 
-  home.file = lib.optionalAttrs isCloudtop {
-    ".chrome-remote-desktop-session".source = ../../../dot_chrome-remote-desktop-session;
+  fonts.fontconfig.enable = capabilities.isLinux;
+
+  home = {
+    packages =
+      lib.optionals capabilities.isDesktop (
+        with pkgs;
+        [
+          alacritty
+          (if capabilities.isMacbook then ghostty-bin else ghostty)
+          wezterm
+          (if capabilities.isMacbook then nerd-fonts.caskaydia-mono else nerd-fonts.caskaydia-cove)
+        ]
+      )
+      ++ lib.optionals isDesktopLinux (
+        with pkgs;
+        [
+          dunst
+          libinput-gestures
+          libnotify
+          nwg-launchers
+          picom
+          playerctl
+          python3Packages.qtile
+          rofi
+          spicetify-cli
+          spotify
+          vscodium
+          xclip
+          xdotool
+          xmodmap
+          xrdb
+          xsetroot
+          zathura
+        ]
+      )
+      ++ lib.optionals (isDesktopLinux && !isCloudtop) [ pkgs.conky ];
+
+    file = lib.optionalAttrs isCloudtop {
+      ".chrome-remote-desktop-session".source = ../../../dot_chrome-remote-desktop-session;
+    };
   };
 
-  # Desktop application packages remain native during the staged cutover to
-  # avoid pacman/Nix duplicate binaries, while their declarative config files
-  # are managed here by Home Manager.
   xdg.configFile =
     lib.optionalAttrs capabilities.isDesktop {
       "alacritty/alacritty.toml".text = alacrittyConfig;
+      "ghostty/config".text = ghosttyConfig;
     }
     // lib.optionalAttrs isDesktopLinux {
       "Code/User/settings.json".source = config.lib.file.mkOutOfStoreSymlink vscodiumSettingsPath;

@@ -1,21 +1,23 @@
 # plugins
-{{ if .is_cloudtop -}}
-export ZPLUG_HOME="$HOME/.local/share/zplug"
-{{ else if .is_macbook -}}
-export ZPLUG_HOME=/opt/homebrew/opt/zplug
-{{ else -}}
 export ZPLUG_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/zplug"
 export ZPLUG_BIN="$ZPLUG_HOME/bin"
 export ZPLUG_CACHE_DIR="$ZPLUG_HOME/cache"
 export ZPLUG_ERROR_LOG="$ZPLUG_HOME/.error_log"
 export ZPLUG_LOADFILE="$ZPLUG_HOME/packages.zsh"
 export ZPLUG_REPOS="$ZPLUG_HOME/repos"
-{{ end -}}
-{{ if and (not .is_cloudtop) (not .is_macbook) -}}
-source /usr/share/zsh/scripts/zplug/init.zsh
-{{ else -}}
-source "$ZPLUG_HOME/init.zsh"
-{{ end -}}
+for _zplug_init in \
+    "/etc/profiles/per-user/${USER}/share/zplug/init.zsh" \
+    "$HOME/.nix-profile/share/zplug/init.zsh" \
+    "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profile/share/zplug/init.zsh" \
+    "/opt/homebrew/opt/zplug/init.zsh" \
+    "/usr/share/zsh/scripts/zplug/init.zsh" \
+    "$ZPLUG_HOME/init.zsh"; do
+    if [[ -r "$_zplug_init" ]]; then
+        source "$_zplug_init"
+        break
+    fi
+done
+unset _zplug_init
 
 zstyle ":omz:alpha:lib:git" async-prompt no
 

@@ -16,6 +16,8 @@ let
     map (name: lib.attrByPath [ name ] null pkgs) [
       "claude-code"
       "antigravity-cli"
+      "codex"
+      "gemini-cli"
     ]
   );
 
