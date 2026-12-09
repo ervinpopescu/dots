@@ -60,14 +60,20 @@
 - Whenever a decision, choice between options, proposed next action,
   clarification, approval, or multi-item confirmation is needed from the user,
   **always surface it through the runtime's interactive question tool**
-  (`ask_question` in Jetski, `ask_user_question` in Claude Code,
-  `question` / `questionnaire` in Pi (use `questionnaire` for several related
-  questions), `plan_mode_question` in Pi plan mode, or the harness equivalent). Do not
-  bury the choice in plain-text prose or bullet lists.
+  (`ask_question` in Jetski, `question` / `questionnaire` in Pi, or the
+  runtime's available equivalent). In Pi, use `questionnaire` for several
+  related questions. Do not bury the choice in plain-text prose or bullet lists.
 - Give 2-4 mutually exclusive options with short descriptions, and put the
   recommended option first.
-- Use plain text only for status updates with no pending choice, or when the
-  runtime has no question tool available.
+- **Never ask the user a question in raw text.** This covers every question,
+  including clarifications, yes/no confirmations, "should I proceed?", and
+  open-ended questions (offer likely options; the tool's free-text "other"
+  entry covers the rest). Always use the runtime's tool, with `questionnaire`
+  for several related questions. A reply that ends with a question mark
+  aimed at the user is a violation.
+- Use plain text only for status updates with no pending question. If the
+  runtime has no interactive question tool, stop and report that you cannot
+  ask interactively. Do not ask in raw text or proceed on an assumption.
 - Do not proceed on an unanswered decision; if it goes unanswered, re-ask with
   full context restated.
 
