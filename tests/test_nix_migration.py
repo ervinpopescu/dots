@@ -640,11 +640,6 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     )
     _write_file(
         dest,
-        ".config/herdr/config.toml",
-        (REPO_ROOT / "dot_config/herdr/config.toml").read_bytes(),
-    )
-    _write_file(
-        dest,
         ".config/lazygit/config.yml",
         (REPO_ROOT / "dot_config/lazygit/config.yml.tmpl")
         .read_text()
