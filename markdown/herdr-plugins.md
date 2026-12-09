@@ -4,8 +4,7 @@
 compares each pin with Herdr's `plugins.json` and installs only missing or
 changed pins, including on `aslan`. It never uninstalls; missing Herdr,
 unavailable GitHub, and individual build failures are non-fatal. On `aslan`,
-sync runs at the first approved Home Manager activation after the `archnet-cfg`
-bootstrap is verified; it does not bypass the system apply hold. It uses
+sync runs at Home Manager activation like on other hosts. It uses
 `XDG_CONFIG_HOME` (or `~/.config`) and can be previewed with
 `sync-herdr-plugins --dry-run nix/data/herdr-plugins.json`.
 

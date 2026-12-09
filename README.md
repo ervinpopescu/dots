@@ -55,17 +55,7 @@ All `aslan` system-level `/etc` files, system systemd units, `/etc/nginx`, and
 [archnet-cfg repository](https://github.com/ervinpopescu/archnet-cfg), which is
 the single reviewed deployment owner for `aslan` system configuration. See
 [`markdown/host-config-ownership.md`](./markdown/host-config-ownership.md) for
-the ownership boundary, the Laura generated-CIDR exception, and the `aslan`
-apply hold.
-
-> **Aslan apply hold:** `archnet-cfg` has consolidated `aslan`'s system-level
-> `/etc` files and system units, and `dots` is user-only on `aslan`. However,
-> `aslan` has not yet run `sudo ./deploy.sh --bootstrap` in `archnet-cfg`.
-> Verify that `sudo ./deploy.sh --bootstrap` has completed on `aslan` before
-> applying `dots` (`hm-switch` or `chezmoi apply`) on `aslan`. Make changes in
-> a dedicated worktree, review them, and preview them with `hm-preflight`,
-> `chezmoi-dry-apply`, or `system-deploy.sh --dry-run` before an approved
-> deployment. Do not edit rendered files directly.
+the ownership boundary and the Laura generated-CIDR exception.
 
 On Linux, review and activate the matching standalone Home Manager profile with
 the repository's pinned, manifest-backed commands:

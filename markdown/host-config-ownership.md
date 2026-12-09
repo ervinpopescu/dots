@@ -41,12 +41,6 @@ system-level configuration under `/etc`, system systemd units under
 `aslan`, and application repositories must not install host Nginx or `/etc`
 policy as part of their normal Aslan deployment.
 
-> **Aslan apply hold:** `archnet-cfg` has consolidated `aslan`'s system-level
-> `/etc` files and system units, and `dots` is user-only on `aslan`. However,
-> `aslan` has not yet run `sudo ./deploy.sh --bootstrap` in `archnet-cfg`.
-> Verify that `sudo ./deploy.sh --bootstrap` has completed on `aslan`, and do
-> not apply `dots` (`hm-switch` or `chezmoi apply`) on `aslan` until it has.
-
 Application repositories may own application code, static artifact promotion,
 or service definitions when their own deployment contract and tests establish
 that ownership. Their Nginx examples and include fragments remain proposals or
