@@ -1877,4 +1877,3 @@ def test_ghostty_and_config_backed_packages_declared() -> None:
     # Home Manager owns these on macOS now; Homebrew should not duplicate them.
     for dup in ('"herdr"', '"htop"', '"lf"', '"zplug"', '"codex"', '"wezterm"'):
         assert dup not in darwin
-
