@@ -25,12 +25,6 @@ skips all system deployment because `archnet-cfg` owns all `aslan`
 system-level `/etc` files and system units. Transmission is Lenovo-only and
 runs as a Home Manager user service.
 
-> **Aslan apply hold:** `archnet-cfg` has consolidated `aslan`'s system-level
-> `/etc` files and system units, and `dots` is user-only on `aslan`. However,
-> `aslan` has not yet run `sudo ./deploy.sh --bootstrap` in `archnet-cfg`:
-> verify that `sudo ./deploy.sh --bootstrap` has completed on `aslan` before
-> applying `dots` (`hm-switch` or `chezmoi apply`) on `aslan`.
-
 ## Detection
 
 Flake outputs are named explicitly:

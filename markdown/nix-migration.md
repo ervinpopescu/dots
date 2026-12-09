@@ -97,8 +97,7 @@ they manage user dotfiles and user systemd units (`~/.config/systemd/user/*`),
 while `archnet-cfg` owns all root-owned `/etc` files, system systemd units
 (`/etc/systemd/system/*`), `/etc/nginx`, and `/www/data`. See
 [Host configuration ownership](./host-config-ownership.md) for the ownership
-boundary and the Aslan apply hold (do not apply `dots` on `aslan` until
-`archnet-cfg` completes `sudo ./deploy.sh --bootstrap`).
+boundary.
 
 ## Secrets
 
