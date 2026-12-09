@@ -1,0 +1,80 @@
+[
+  {
+    "id": "chmarax.herdr-nvim",
+    "notes": "Neovim sidebar and file link handler; arm64 macOS and Linux releases available.",
+    "ref": "3c0fe1281c4983d29c92aa6f0973f765da0cc13a",
+    "source": "ChmaraX/herdr-nvim"
+  },
+  {
+    "id": "persiyanov.reviewr",
+    "notes": "Diff review pane; checksum-verified releases include arm64 macOS and Linux.",
+    "ref": "bb71050caa5d3a0b1a414527783eb7a772447f9f",
+    "source": "persiyanov/herdr-reviewr"
+  },
+  {
+    "id": "annotate",
+    "notes": "v0.21.0 release; checksum-verified annotate and plannotator-tui binaries.",
+    "ref": "27484dd4b065a24fd21b3ee70d7ef9c949b0ef35",
+    "source": "plannotator/herdr-annotate"
+  },
+  {
+    "id": "annotate-links",
+    "notes": "Optional Ctrl-click Markdown file links, backed by the annotate plugin.",
+    "ref": "27484dd4b065a24fd21b3ee70d7ef9c949b0ef35",
+    "source": "plannotator/herdr-annotate/links"
+  },
+  {
+    "id": "nicosuave.memex",
+    "notes": "Search and resume agent sessions; standalone memex is installed separately.",
+    "ref": "e364e0899a66941d5657a4cdb333ff723a3099a1",
+    "source": "nicosuave/memex"
+  },
+  {
+    "id": "dutifuldev.ghzinga",
+    "notes": "GitHub issue and pull request link viewer; requires gzg.",
+    "ref": "6ed5266b20dd9eba362b84b982907a49111b519d",
+    "source": "osolmaz/ghzinga/plugins/herdr"
+  },
+  {
+    "id": "herdr-bar",
+    "notes": "Fuzzy command bar; checksum-verified releases with arm64 macOS and Linux binaries.",
+    "ref": "d642f7964231b86e82e1ac7f3a390fd5baa03e98",
+    "source": "jeffarese/herdr-bar"
+  },
+  {
+    "id": "heeler",
+    "notes": "Pairing and device status; plugin build uses npm and runs node hooks.",
+    "ref": "107d24ecc1a5c62619db3417fd0d8bc8cbfb30cb",
+    "source": "ZingerLittleBee/Heeler/plugin"
+  },
+  {
+    "id": "devswha.ovis",
+    "notes": "Ovis provides a Herdr plugin manifest, so it is managed as a plugin; Bun 1.4+ is required.",
+    "ref": "8556abc1dba265355fd9d83a0ea121e3a887c142",
+    "source": "ovis-sh/ovis"
+  },
+  {
+    "id": "herdr-lazygit",
+    "notes": "Plugin-private lazygit and fzf release binaries; lazygit is also installed standalone.",
+    "ref": "e085baf5fb1a474f93d2f989d058ee82fceb21b2",
+    "source": "Crokily/herdr-lazygit"
+  },
+  {
+    "id": "ray.plugin-manager",
+    "notes": "Plugin management popup.",
+    "ref": "8ed222ab7efe735b3ef5e037e7ee81d6d7650e4e",
+    "source": "speardragon/herdr-plugin-manager"
+  },
+  {
+    "id": "herdr-spreader",
+    "notes": "Apply project layouts; build hook compiles with Cargo.",
+    "ref": "161a7aaa7e0d20b43adaeac809b3f7f933b8a361",
+    "source": "yuk1ty/herdr-spreader"
+  },
+  {
+    "id": "herdr-plugin-quota",
+    "notes": "Own plugin: live agent quota popup and split, reads quota-axi.",
+    "ref": "9490739c15e3007095b43e493667260c72e8b474",
+    "source": "ervinpopescu/herdr-plugin-quota"
+  }
+]
