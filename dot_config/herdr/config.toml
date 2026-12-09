@@ -42,6 +42,63 @@ key = "prefix+o"
 type = "plugin_action"
 command = "sf1tzp.herdr-pane-orientation-switcher.toggle"
 
+[[keys.command]]
+key = "prefix+g"
+type = "plugin_action"
+command = "herdr-lazygit.open"
+
+[[keys.command]]
+key = "prefix+v"
+type = "plugin_action"
+command = "persiyanov.reviewr.toggle"
+
+[[keys.command]]
+key = "prefix+e"
+type = "plugin_action"
+command = "chmarax.herdr-nvim.toggle"
+
+[[keys.command]]
+key = "prefix+n"
+type = "plugin_action"
+command = "annotate.capture"
+
+[[keys.command]]
+key = "prefix+shift+n"
+type = "plugin_action"
+command = "annotate.copy-context"
+
+[[keys.command]]
+key = "prefix+/"
+type = "plugin_action"
+command = "nicosuave.memex.palette"
+
+[[keys.command]]
+key = "prefix+f"
+type = "plugin_action"
+command = "herdr-bar.open"
+
+[[keys.command]]
+key = "prefix+p"
+type = "plugin_action"
+command = "ray.plugin-manager.open"
+
+[[keys.command]]
+key = "prefix+shift+l"
+type = "plugin_action"
+command = "herdr-spreader.apply"
+
+[[keys.command]]
+key = "prefix+q"
+type = "plugin_action"
+command = "herdr-plugin-quota.open"
+description = "open agent quota popup"
+
+[[keys.command]]
+key = "prefix+shift+q"
+type = "plugin_action"
+command = "herdr-plugin-quota.split"
+description = "toggle agent quota split pane"
+
 [ui]
 tab_bar_position = "top"
 tab_bar_right = [
