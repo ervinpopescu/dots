@@ -101,6 +101,8 @@ _: {
       "llama.cpp"
       "lf"
       "markdownlint-cli2"
+      # Matches the Herdr plugin manifest, so plugin builds reuse this binary.
+      "memex"
       "models"
       "ncdu"
       {
