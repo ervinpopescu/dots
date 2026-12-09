@@ -91,10 +91,14 @@ let
       gnugrep
       gnutar
       gnused
+      gzip
       jq
       nodejs
       python3
       rustc
+      stdenv.cc
+      unzip
+      xz
     ];
     text = builtins.readFile ../../scripts/sync-herdr-plugins.sh;
   };
