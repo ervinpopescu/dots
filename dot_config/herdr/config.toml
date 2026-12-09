@@ -114,6 +114,3 @@ resume_agents_on_restore = true
 
 [ui.toast]
 delivery = "herdr"
-
-[ui.sound]
-enabled = true
