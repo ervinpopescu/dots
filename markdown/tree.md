@@ -5,7 +5,7 @@ dots/                              # Nix/Home Manager source directory
 ├── flake.nix                      # pinned Nix/Home Manager entrypoint
 ├── nix/                           # reusable Home Manager and Darwin modules
 │   ├── bootstrap.sh               # curl-able Nix installer + repo bootstrapper
-│   ├── completions/               # shell completions for hm-* and darwin-switch wrappers
+│   ├── completions/               # shell completions for hm-* and darwin-apply wrappers
 │   ├── home/profiles/             # shared and host-specific user profiles
 │   ├── lib/                       # profile flags, pure-Nix template renderer, age & HM safety tools
 │   ├── scripts/                   # executable Home Manager, bootstrap, and parity workflows

@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-usage: hm-preflight PROFILE [--content] [--yes] [--generation PATH] [NIX_BUILD_OPTION...]
+usage: hm-plan PROFILE [--flake PATH] [--content] [--yes] [--generation PATH] [NIX_BUILD_OPTION...]
 
 Shows path-level additions, changes, collisions, and removals without activation.
 --content prints unified text diffs and may reveal local secrets; it requires an
@@ -21,29 +21,35 @@ if ! declare -F is_chroot_store >/dev/null 2>&1; then
   . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-chroot-store.sh"
 fi
 
-[[ $# -ge 1 ]] || usage
-case "$1" in
-  -h | --help)
-    usage
-    ;;
-esac
-profile=$1
-shift
-
-case "$profile" in
-  -* | *[!A-Za-z0-9@._-]* | "")
-    echo "invalid Home Manager profile: $profile" >&2
-    exit 1
-    ;;
-esac
-
+flake=${HM_FLAKE:-.}
+profile=
 show_content=0
 assume_yes=0
 prebuilt_generation=
 has_generation=0
 nix_options=()
+
 while (($#)); do
   case "$1" in
+    -h | --help)
+      usage
+      ;;
+    --flake)
+      [[ $# -ge 2 && -n $2 ]] || {
+        echo "--flake requires a value" >&2
+        exit 2
+      }
+      flake=$2
+      shift 2
+      ;;
+    --flake=*)
+      flake=${1#--flake=}
+      [[ -n $flake ]] || {
+        echo "--flake requires a value" >&2
+        exit 2
+      }
+      shift
+      ;;
     --content)
       show_content=1
       shift
@@ -70,15 +76,29 @@ while (($#)); do
       has_generation=1
       shift
       ;;
-    -h | --help)
-      usage
+    --impure | --show-trace)
+      nix_options+=("$1")
+      shift
       ;;
     *)
-      nix_options+=("$1")
+      if [[ -z $profile ]]; then
+        profile=$1
+      else
+        nix_options+=("$1")
+      fi
       shift
       ;;
   esac
 done
+
+[[ -n $profile ]] || usage
+
+case "$profile" in
+  -* | *[!A-Za-z0-9@._-]* | "")
+    echo "invalid Home Manager profile: $profile" >&2
+    exit 1
+    ;;
+esac
 
 if ((has_generation && ${#nix_options[@]} > 0)); then
   echo "--generation cannot be combined with extra nix build options: ${nix_options[*]}" >&2
@@ -101,9 +121,8 @@ if ((show_content && !assume_yes)); then
   esac
 fi
 
-if [[ ${HM_PREFLIGHT_HOST:-0} == 1 ]]; then
+if [[ ${HM_PLAN_HOST:-0} == 1 ]]; then
   nix_bin=${NIX_BIN:-nix}
-  flake=${HM_FLAKE:-.}
   forward_flags=()
   if ((show_content)); then
     forward_flags+=(--content --yes)
@@ -111,7 +130,7 @@ if [[ ${HM_PREFLIGHT_HOST:-0} == 1 ]]; then
     forward_flags+=(--yes)
   fi
   if ((has_generation)); then
-    exec env -u HM_PREFLIGHT_HOST "$nix_bin" run "$flake#hm-preflight" -- \
+    exec env -u HM_PLAN_HOST "$nix_bin" run "$flake#hm-plan" -- \
       "$profile" --generation "$prebuilt_generation" \
       ${forward_flags[@]+"${forward_flags[@]}"}
   fi
@@ -126,7 +145,7 @@ if [[ ${HM_PREFLIGHT_HOST:-0} == 1 ]]; then
     echo "expected a single activation package path from nix build, got: ${generation:-<empty>}" >&2
     exit 1
   fi
-  exec env -u HM_PREFLIGHT_HOST "$nix_bin" run "$flake#hm-preflight" -- \
+  exec env -u HM_PLAN_HOST "$nix_bin" run "$flake#hm-plan" -- \
     "$profile" --generation "$generation" \
     ${forward_flags[@]+"${forward_flags[@]}"}
 fi
@@ -138,7 +157,6 @@ if ((has_generation)); then
   generation=$prebuilt_generation
 else
   : "${NIX_BIN:?NIX_BIN must be set by the Nix wrapper}"
-  flake=${HM_FLAKE:-.}
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   generation="$work/generation"
@@ -159,13 +177,13 @@ else
         *@cloudtop) impure_flag=' --impure' ;;
       esac
       cat >&2 <<EOF
-hm-preflight: hint: if nix build failed with a diverted-store kernel namespace error
+hm-plan: hint: if nix build failed with a diverted-store kernel namespace error
 for chroot store ($nix_store), pre-build outside nix run instead:
-  just preflight $profile
-  just bootstrap
+  just plan $profile
+  just plan
 Or build in the outer namespace and pass --generation:
   gen=\$(nix build --no-link --print-out-paths$impure_flag '$attribute')
-  nix run '$flake#hm-preflight' -- '$profile' --generation "\$gen"
+  nix run '$flake#hm-plan' -- '$profile' --generation "\$gen"
 EOF
     fi
     exit "$rc"

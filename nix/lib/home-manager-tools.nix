@@ -98,8 +98,8 @@ let
     '';
   };
 
-  switchCommand = pkgs.writeShellApplication {
-    name = "hm-switch";
+  applyCommand = pkgs.writeShellApplication {
+    name = "hm-apply";
     runtimeInputs = [
       homeManagerPackage
       pkgs.coreutils
@@ -111,12 +111,12 @@ let
       export HM_RESTORE_COMMAND="''${HM_RESTORE_COMMAND:-${restoreCollisions}/bin/hm-restore-backups}"
       export NIX_BIN="''${NIX_BIN:-${pkgs.nix}/bin/nix}"
       ${builtins.readFile ../scripts/lib-chroot-store.sh}
-      ${builtins.readFile ../scripts/hm-switch.sh}
+      ${builtins.readFile ../scripts/hm-apply.sh}
     '';
   };
 
-  darwinSwitchCommand = pkgs.writeShellApplication {
-    name = "darwin-switch";
+  darwinApplyCommand = pkgs.writeShellApplication {
+    name = "darwin-apply";
     runtimeInputs = [
       pkgs.coreutils
       pkgs.nix
@@ -127,12 +127,12 @@ let
       export HM_RESTORE_COMMAND="''${HM_RESTORE_COMMAND:-${restoreCollisions}/bin/hm-restore-backups}"
       export NIX_STORE_BIN="''${NIX_STORE_BIN:-${pkgs.nix}/bin/nix-store}"
       export SUDO_BIN="''${SUDO_BIN:-/usr/bin/sudo}"
-      ${builtins.readFile ../scripts/darwin-switch.sh}
+      ${builtins.readFile ../scripts/darwin-apply.sh}
     '';
   };
 
-  preflight = pkgs.writeShellApplication {
-    name = "hm-preflight";
+  planCommand = pkgs.writeShellApplication {
+    name = "hm-plan";
     runtimeInputs = [
       pkgs.coreutils
       pkgs.diffutils
@@ -144,7 +144,7 @@ let
       export NIX_BIN="''${NIX_BIN:-${pkgs.nix}/bin/nix}"
       export HM_STORE_DIR="''${HM_STORE_DIR:-${builtins.storeDir}}"
       ${builtins.readFile ../scripts/lib-chroot-store.sh}
-      ${builtins.readFile ../scripts/hm-preflight.sh}
+      ${builtins.readFile ../scripts/hm-plan.sh}
     '';
   };
 
@@ -495,10 +495,11 @@ let
     printf 'generated\n' > "$collision_files/regular"
     if HOME="$collision_home" \
       ${checkCollisions}/bin/hm-check-collisions \
-      "$collision_files" "$collision_files/regular"; then
+      "$collision_files" "$collision_files/regular" 2>"$TMPDIR/regular-collision.err"; then
       echo "collision check accepted an unprotected regular file" >&2
       exit 1
     fi
+    grep -q "Run activation through hm-apply so collisions are backed up." "$TMPDIR/regular-collision.err"
     HOME="$collision_home" HOME_MANAGER_BACKUP_COMMAND=/test/backup \
       ${checkCollisions}/bin/hm-check-collisions \
       "$collision_files" "$collision_files/regular"
@@ -551,19 +552,19 @@ let
       NIX_BIN="$TMPDIR/fake-nix" \
       HM_STORE_DIR=/nix/store \
       PREFLIGHT_GENERATED_SKILLS="$TMPDIR/generated-skills" \
-      ${preflight}/bin/hm-preflight test-profile
+      ${planCommand}/bin/hm-plan test-profile
     )
     case "$preflight_output" in
       *"COLLISION $preflight_home/.agents/skills"*) ;;
       *)
-        printf 'preflight omitted directory collision:\n%s\n' "$preflight_output" >&2
+        printf 'hm-plan omitted directory collision:\n%s\n' "$preflight_output" >&2
         exit 1
         ;;
     esac
     case "$preflight_output" in
       *"COLLISION $preflight_home/identical"*) ;;
       *)
-        printf 'preflight omitted equal-content regular collision:\n%s\n' \
+        printf 'hm-plan omitted equal-content regular collision:\n%s\n' \
           "$preflight_output" >&2
         exit 1
         ;;
@@ -571,7 +572,7 @@ let
     case "$preflight_output" in
       *"COLLISION $preflight_home/foreign-link"*) ;;
       *)
-        printf 'preflight omitted equal-content symlink collision:\n%s\n' \
+        printf 'hm-plan omitted equal-content symlink collision:\n%s\n' \
           "$preflight_output" >&2
         exit 1
         ;;
@@ -586,12 +587,12 @@ let
       NIX_BIN="$TMPDIR/fake-nix" \
       HM_STORE_DIR=/nix/store \
       PREFLIGHT_GENERATED_SKILLS="$TMPDIR/generated-skills" \
-      ${preflight}/bin/hm-preflight ervinadrian@cloudtop
+      ${planCommand}/bin/hm-plan ervinadrian@cloudtop
     )
     case "$cloudtop_preflight_output" in
       *"INITIALIZE $preflight_home/.config/VSCodium/User/settings.json"*) ;;
       *)
-        printf 'Cloudtop preflight omitted writable VSCodium initialization:\n%s\n' \
+        printf 'Cloudtop hm-plan omitted writable VSCodium initialization:\n%s\n' \
           "$cloudtop_preflight_output" >&2
         exit 1
         ;;
@@ -602,7 +603,7 @@ let
       NIX_BIN="$TMPDIR/fake-nix" \
       HM_STORE_DIR=/nix/store \
       PREFLIGHT_GENERATED_SKILLS="$TMPDIR/generated-skills" \
-      ${preflight}/bin/hm-preflight ervin@lenovo
+      ${planCommand}/bin/hm-plan ervin@lenovo
     )
     case "$lenovo_preflight_output" in
       *"INITIALIZE $preflight_home/.config/VSCodium/User/settings.json"*) ;;
@@ -691,7 +692,7 @@ let
       HM_BACKUP_COMMAND=/test/backup-command \
       HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
       HM_FLAKE="$TMPDIR/flake" \
-      ${switchCommand}/bin/hm-switch ervin@lenovo --rollback
+      ${applyCommand}/bin/hm-apply ervin@lenovo --rollback
     mapfile -d "" -t switch_args < "$TMPDIR/lenovo-args"
     test "''${switch_args[0]}" = -B
     test "''${switch_args[1]}" = /test/backup-command
@@ -712,22 +713,23 @@ let
       HM_BACKUP_COMMAND=/test/backup-command \
       HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
       HM_FLAKE="$TMPDIR/flake" \
-      ${switchCommand}/bin/hm-switch ervinadrian@cloudtop
+      ${applyCommand}/bin/hm-apply ervinadrian@cloudtop --flake "$TMPDIR/override-flake"
     mapfile -d "" -t switch_args < "$TMPDIR/cloudtop-args"
     test "''${switch_args[0]}" = -B
     test "''${switch_args[1]}" = /test/backup-command
     test "''${switch_args[2]}" = switch
     test "''${switch_args[3]}" = --impure
     test "''${switch_args[4]}" = --flake
-    test "''${switch_args[5]}" = "$TMPDIR/flake#ervinadrian@cloudtop"
+    test "''${switch_args[5]}" = "$TMPDIR/override-flake#ervinadrian@cloudtop"
+    test "''${#switch_args[@]}" -eq 6
 
     mkdir -p \
       "$TMPDIR/darwin-generation-1" \
       "$TMPDIR/darwin-generation-2" \
       "$TMPDIR/darwin-home-generation/home-files" \
-      "$TMPDIR/darwin-switch-state/home-manager/collision-backups"
+      "$TMPDIR/darwin-apply-state/home-manager/collision-backups"
     printf '%s\0' "$TMPDIR/old-darwin-home-generation" \
-      >"$TMPDIR/darwin-switch-state/home-manager/collision-backups/active-managed-generation"
+      >"$TMPDIR/darwin-apply-state/home-manager/collision-backups/active-managed-generation"
     ln -s "$TMPDIR/darwin-generation-2" "$TMPDIR/darwin-current-system"
     cat > "$TMPDIR/fake-sudo" <<'EOF'
     #!${pkgs.bash}/bin/bash
@@ -744,17 +746,17 @@ let
     chmod +x "$TMPDIR/fake-sudo" "$TMPDIR/fake-darwin-rebuild"
     DARWIN_CURRENT_SYSTEM="$TMPDIR/darwin-current-system" \
       DARWIN_REBUILD_BIN="$TMPDIR/fake-darwin-rebuild" \
-      DARWIN_TEST_ARGS="$TMPDIR/darwin-switch-args" \
+      DARWIN_TEST_ARGS="$TMPDIR/darwin-apply-args" \
       DARWIN_TEST_NEW_GENERATION="$TMPDIR/darwin-generation-1" \
-      DARWIN_TEST_MANAGED_STATE="$TMPDIR/darwin-switch-state/home-manager/collision-backups/active-managed-generation" \
+      DARWIN_TEST_MANAGED_STATE="$TMPDIR/darwin-apply-state/home-manager/collision-backups/active-managed-generation" \
       DARWIN_TEST_HOME_GENERATION="$TMPDIR/darwin-home-generation" \
       HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
       HM_TEST_RESTORE_ARGS="$TMPDIR/darwin-restore-args" \
-      XDG_STATE_HOME="$TMPDIR/darwin-switch-state" \
-      HOME="$TMPDIR/darwin-switch-home" \
+      XDG_STATE_HOME="$TMPDIR/darwin-apply-state" \
+      HOME="$TMPDIR/darwin-apply-home" \
       SUDO_BIN="$TMPDIR/fake-sudo" \
-      ${darwinSwitchCommand}/bin/darwin-switch --rollback
-    mapfile -d "" -t darwin_args < "$TMPDIR/darwin-switch-args"
+      ${darwinApplyCommand}/bin/darwin-apply --rollback
+    mapfile -d "" -t darwin_args < "$TMPDIR/darwin-apply-args"
     test "''${darwin_args[0]}" = switch
     test "''${darwin_args[1]}" = --rollback
     mapfile -d "" -t restore_args < "$TMPDIR/darwin-restore-args"
@@ -833,7 +835,7 @@ let
     grep -qx legacy "$reloc_home/.agents/skills/demo/SKILL.md"
     grep -qx restored "$reloc_dir/status"
 
-    # Regression: hm-preflight ignores unchanged symlinks (resolves generation
+    # Regression: hm-plan ignores unchanged symlinks (resolves generation
     # symlink) and works when USER is unset.
     pf_home="$TMPDIR/pf-home"
     pf_store="$TMPDIR/pf-store/abc-home-manager-files"
@@ -855,10 +857,10 @@ let
     chmod +x "$TMPDIR/pf-fake-nix"
     pf_out=$(env -u USER HOME="$pf_home" XDG_STATE_HOME="$TMPDIR/pf-state" \
       NIX_BIN="$TMPDIR/pf-fake-nix" HM_STORE_DIR="$TMPDIR/pf-store" \
-      ${preflight}/bin/hm-preflight ervin@aslan)
+      ${planCommand}/bin/hm-plan ervin@aslan)
     printf '%s\n' "$pf_out" | grep -q '0 managed path change(s)'
 
-    # Regression: hm-preflight skips managed links whose resolved store target
+    # Regression: hm-plan skips managed links whose resolved store target
     # is unchanged across different *-home-manager-files hashes, while still
     # reporting genuinely changed files.
     pf_store_old="$TMPDIR/pf-store/old-home-manager-files"
@@ -890,15 +892,15 @@ let
     chmod +x "$TMPDIR/pf-fake-nix-2"
     pf_out2=$(HOME="$pf_home2" XDG_STATE_HOME="$TMPDIR/pf-state-2" \
       NIX_BIN="$TMPDIR/pf-fake-nix-2" HM_STORE_DIR="$TMPDIR/pf-store" \
-      ${preflight}/bin/hm-preflight ervin@aslan)
+      ${planCommand}/bin/hm-plan ervin@aslan)
     printf '%s\n' "$pf_out2" | grep -q '1 managed path change(s)'
     printf '%s\n' "$pf_out2" | grep -q "^CHANGE    $pf_home2/changed\$"
     if printf '%s\n' "$pf_out2" | grep -q "$pf_home2/unchanged"; then
-      echo "hm-preflight falsely flagged unchanged 2-hop managed link" >&2
+      echo "hm-plan falsely flagged unchanged 2-hop managed link" >&2
       exit 1
     fi
 
-    # Regression: hm-preflight falls back to active-managed-generation (macOS
+    # Regression: hm-plan falls back to active-managed-generation (macOS
     # nix-darwin layout) to report REMOVE paths.
     pf_prev_gen="$TMPDIR/pf-prev-gen"
     mkdir -p "$pf_prev_gen/home-files" "$TMPDIR/pf-state-3/home-manager/collision-backups"
@@ -907,24 +909,24 @@ let
       > "$TMPDIR/pf-state-3/home-manager/collision-backups/active-managed-generation"
     pf_out3=$(HOME="$pf_home2" XDG_STATE_HOME="$TMPDIR/pf-state-3" \
       NIX_BIN="$TMPDIR/pf-fake-nix-2" HM_STORE_DIR="$TMPDIR/pf-store" \
-      ${preflight}/bin/hm-preflight ervin@macbook-apple-silicon)
+      ${planCommand}/bin/hm-plan ervin@macbook-apple-silicon)
     printf '%s\n' "$pf_out3" | grep -q "^REMOVE    $pf_home2/removed-file\$"
 
     # Regression: --help exits 2 instead of treating --help as a profile.
-    if ${switchCommand}/bin/hm-switch --help >/dev/null 2>&1; then
-      echo "hm-switch --help unexpectedly succeeded" >&2
+    if ${applyCommand}/bin/hm-apply --help >/dev/null 2>&1; then
+      echo "hm-apply --help unexpectedly succeeded" >&2
       exit 1
     else
       test $? -eq 2
     fi
-    if ${preflight}/bin/hm-preflight --help >/dev/null 2>&1; then
-      echo "hm-preflight --help unexpectedly succeeded" >&2
+    if ${planCommand}/bin/hm-plan --help >/dev/null 2>&1; then
+      echo "hm-plan --help unexpectedly succeeded" >&2
       exit 1
     else
       test $? -eq 2
     fi
 
-    # Regression: hm-switch restores caller umask before running home-manager.
+    # Regression: hm-apply restores caller umask before running home-manager.
     cat > "$TMPDIR/umask-hm" <<EOF
     #!${pkgs.bash}/bin/bash
     umask > "$TMPDIR/observed-umask"
@@ -937,27 +939,27 @@ let
         HM_BACKUP_COMMAND=/test/backup \
         HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
         HM_FLAKE="$TMPDIR/flake" \
-        ${switchCommand}/bin/hm-switch ervin@aslan
+        ${applyCommand}/bin/hm-apply ervin@aslan
     )
     grep -qx '0022' "$TMPDIR/observed-umask"
 
-    # Regression: darwin-switch -G <gen> triggers --rollback restoration.
+    # Regression: darwin-apply -G <gen> triggers --rollback restoration.
     DARWIN_CURRENT_SYSTEM="$TMPDIR/darwin-current-system" \
       DARWIN_REBUILD_BIN="$TMPDIR/fake-darwin-rebuild" \
       DARWIN_TEST_ARGS="$TMPDIR/darwin-gen-args" \
       DARWIN_TEST_NEW_GENERATION="$TMPDIR/darwin-generation-1" \
-      DARWIN_TEST_MANAGED_STATE="$TMPDIR/darwin-switch-state/home-manager/collision-backups/active-managed-generation" \
+      DARWIN_TEST_MANAGED_STATE="$TMPDIR/darwin-apply-state/home-manager/collision-backups/active-managed-generation" \
       DARWIN_TEST_HOME_GENERATION="$TMPDIR/darwin-home-generation" \
       HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
       HM_TEST_RESTORE_ARGS="$TMPDIR/darwin-gen-restore-args" \
-      XDG_STATE_HOME="$TMPDIR/darwin-switch-state" \
-      HOME="$TMPDIR/darwin-switch-home" \
+      XDG_STATE_HOME="$TMPDIR/darwin-apply-state" \
+      HOME="$TMPDIR/darwin-apply-home" \
       SUDO_BIN="$TMPDIR/fake-sudo" \
-      ${darwinSwitchCommand}/bin/darwin-switch -G 1
+      ${darwinApplyCommand}/bin/darwin-apply -G 1
     mapfile -d "" -t gen_restore_args < "$TMPDIR/darwin-gen-restore-args"
     test "''${gen_restore_args[0]}" = --rollback
 
-    # Regression: hm-switch exposes nix, nix-env, nix-store, nix-build, and
+    # Regression: hm-apply exposes nix, nix-env, nix-store, nix-build, and
     # nix-instantiate on PATH even when the caller PATH lacks Nix binaries.
     mkdir -p "$TMPDIR/empty-path" "$TMPDIR/nix-path-home" "$TMPDIR/nix-path-state" "$TMPDIR/nix-path-nix-state"
     cat > "$TMPDIR/check-nix-path-hm" <<'EOF'
@@ -978,13 +980,13 @@ let
       HM_BACKUP_COMMAND=/test/backup \
       HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
       HM_FLAKE="$TMPDIR/flake" \
-      ${switchCommand}/bin/hm-switch ervin@aslan
+      ${applyCommand}/bin/hm-apply ervin@aslan
 
-    # Regression: hm-switch creates $XDG_STATE_HOME/nix/profiles when neither
+    # Regression: hm-apply creates $XDG_STATE_HOME/nix/profiles when neither
     # $XDG_STATE_HOME/nix/profiles nor $NIX_STATE_DIR/profiles/per-user/$USER exists.
     test -d "$TMPDIR/nix-path-state/nix/profiles"
 
-    # Regression: hm-switch does NOT create $XDG_STATE_HOME/nix/profiles when
+    # Regression: hm-apply does NOT create $XDG_STATE_HOME/nix/profiles when
     # $NIX_STATE_DIR/profiles/per-user/$USER already exists.
     mkdir -p "$TMPDIR/global-prof-home" "$TMPDIR/global-prof-state" \
       "$TMPDIR/global-prof-nix-state/profiles/per-user/test-user"
@@ -997,10 +999,10 @@ let
       HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
       HM_FLAKE="$TMPDIR/flake" \
       HM_TEST_ARGS="$TMPDIR/global-prof-args" \
-      ${switchCommand}/bin/hm-switch ervin@aslan
+      ${applyCommand}/bin/hm-apply ervin@aslan
     test ! -e "$TMPDIR/global-prof-state/nix/profiles"
 
-    # Regression: hm-switch refuses chroot store URIs before creating a backup
+    # Regression: hm-apply refuses chroot store URIs before creating a backup
     # session or invoking home-manager.
     cat > "$TMPDIR/fake-store-nix" <<'EOF'
     #!${pkgs.bash}/bin/bash
@@ -1031,8 +1033,8 @@ let
         HM_BACKUP_COMMAND=/test/backup \
         HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
         HM_FLAKE="$TMPDIR/flake" \
-        ${switchCommand}/bin/hm-switch ervin@aslan 2>"$TMPDIR/chroot.err"; then
-        echo "hm-switch unexpectedly allowed chroot store: $chroot_store" >&2
+        ${applyCommand}/bin/hm-apply ervin@aslan 2>"$TMPDIR/chroot.err"; then
+        echo "hm-apply unexpectedly allowed chroot store: $chroot_store" >&2
         exit 1
       fi
       grep -q "refusing activation with Nix chroot store: $chroot_store" "$TMPDIR/chroot.err"
@@ -1042,7 +1044,7 @@ let
       test ! -e "$TMPDIR/chroot-state/nix/profiles"
     done
 
-    # Regression: hm-switch proceeds when HM_ALLOW_CHROOT_STORE=1 is set and
+    # Regression: hm-apply proceeds when HM_ALLOW_CHROOT_STORE=1 is set and
     # for non-chroot stores.
     mkdir -p "$TMPDIR/allow-chroot-home"
     HOME="$TMPDIR/allow-chroot-home" \
@@ -1057,7 +1059,7 @@ let
       HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
       HM_FLAKE="$TMPDIR/flake" \
       HM_TEST_ARGS="$TMPDIR/allow-chroot-args" \
-      ${switchCommand}/bin/hm-switch ervin@aslan
+      ${applyCommand}/bin/hm-apply ervin@aslan
     test -s "$TMPDIR/allow-chroot-args"
 
     for non_chroot_store in \
@@ -1082,38 +1084,57 @@ let
         HM_RESTORE_COMMAND="$TMPDIR/fake-restore" \
         HM_FLAKE="$TMPDIR/flake" \
         HM_TEST_ARGS="$TMPDIR/non-chroot-args" \
-        ${switchCommand}/bin/hm-switch ervin@aslan
+        ${applyCommand}/bin/hm-apply ervin@aslan
       test -s "$TMPDIR/non-chroot-args"
     done
 
-    # Regression: hm-preflight respects NIX_STATE_DIR when detecting REMOVE
-    # paths from a per-user profile.
+    # Regression: hm-plan respects NIX_STATE_DIR when detecting REMOVE
+    # paths from a per-user profile, and accepts --flake without forwarding it.
     pf_per_user_gen="$TMPDIR/pf-nix-state/profiles/per-user/test-user/home-manager"
     mkdir -p "$pf_per_user_gen/home-files" "$TMPDIR/pf-state-4"
     printf 'gone\n' > "$pf_per_user_gen/home-files/removed-per-user"
+    cat > "$TMPDIR/pf-fake-nix-flake" <<EOF
+    #!${pkgs.bash}/bin/bash
+    printf '%s\0' "\$@" > "$TMPDIR/pf-nix-args"
+    while ((\$#)); do
+      if [[ \$1 == --out-link ]]; then
+        ln -sfn "$pf_gen_new" "\$2"
+        exit 0
+      fi
+      shift
+    done
+    EOF
+    chmod +x "$TMPDIR/pf-fake-nix-flake"
     pf_out4=$(HOME="$pf_home2" USER=test-user \
       XDG_STATE_HOME="$TMPDIR/pf-state-4" \
       NIX_STATE_DIR="$TMPDIR/pf-nix-state" \
-      NIX_BIN="$TMPDIR/pf-fake-nix-2" HM_STORE_DIR="$TMPDIR/pf-store" \
-      ${preflight}/bin/hm-preflight ervin@aslan)
+      NIX_BIN="$TMPDIR/pf-fake-nix-flake" HM_STORE_DIR="$TMPDIR/pf-store" \
+      HM_FLAKE="$TMPDIR/ignored-flake" \
+      ${planCommand}/bin/hm-plan ervin@aslan --flake "$TMPDIR/override-flake")
     printf '%s\n' "$pf_out4" | grep -q "^REMOVE    $pf_home2/removed-per-user\$"
+    mapfile -d "" -t pf_nix_args < "$TMPDIR/pf-nix-args"
+    test "''${pf_nix_args[0]}" = build
+    test "''${pf_nix_args[1]}" = "$TMPDIR/override-flake#homeConfigurations.\"ervin@aslan\".activationPackage"
+    for arg in "''${pf_nix_args[@]}"; do
+      test "$arg" != --flake
+    done
 
     touch "$out"
   '';
 in
 {
   inherit
+    applyCommand
     backupCollision
-    checkCollisions
     backupCollisionForActivation
-    darwinSwitchCommand
+    checkCollisions
+    darwinApplyCommand
     homeManagerPackage
-    preflight
+    planCommand
     renameNoReplace
     restoreCollisions
     safeLink
     safeRemove
-    switchCommand
     test
     ;
 }

@@ -62,8 +62,8 @@ case "$1" in
 esac
 EOF
 chmod +x "$stubs/uname"
-write_stub hm-preflight
-write_stub hm-switch
+write_stub hm-plan
+write_stub hm-apply
 write_stub nix '
 if [[ " $* " == *" config show store "* ]]; then
   printf "%s\n" "${FAKE_NIX_STORE:-}"
@@ -84,8 +84,8 @@ run_app() {
   env -i PATH="$stubs:/usr/bin:/bin" HOME="$home" XDG_CONFIG_HOME="$home/.config" \
     USER="${FAKE_USER:-ervin}" \
     NIX_STATE_DIR="$home/nix-state" \
-    DOTS_FLAKE="$work/flake" DOTS_BOOTSTRAP_HOST="${DOTS_BOOTSTRAP_HOST:-0}" \
-    DOTS_BOOTSTRAP_CMD="${DOTS_BOOTSTRAP_CMD:-}" \
+    DOTS_FLAKE="${DOTS_FLAKE:-$work/flake}" DOTS_BOOTSTRAP_HOST="${DOTS_BOOTSTRAP_HOST:-0}" \
+    DOTS_APPLY_CMD="${DOTS_APPLY_CMD:-}" DOTS_BOOTSTRAP_CMD="${DOTS_BOOTSTRAP_CMD:-}" \
     FAKE_NIX_STORE="${FAKE_NIX_STORE:-}" \
     FAKE_NIX_OUT_PATH="${FAKE_NIX_OUT_PATH:-/nix/store/fake-generation}" \
     FAKE_UNAME_S="${FAKE_UNAME_S:-Linux}" \
@@ -172,14 +172,14 @@ echo "Test 2: chezmoi machine=hetzner maps to aslan dry run"
 out=$(CHEZMOI_MACHINE=hetzner run_app) || fail "dry run succeeds" "$out"
 log=$(cat "$calls")
 assert_contains "detects aslan" "Profile: aslan" "$out"
-assert_contains "preflights ervin@aslan with flake" "hm-preflight ervin@aslan [HM_FLAKE=$work/flake]" "$log"
-assert_not_contains "dry run does not switch" "hm-switch" "$log"
-assert_contains "dry run prints activation hint" "--profile aslan --switch" "$out"
+assert_contains "plans ervin@aslan with flake" "hm-plan ervin@aslan [HM_FLAKE=$work/flake]" "$log"
+assert_not_contains "dry run does not apply" "hm-apply" "$log"
+assert_contains "dry run prints activation hint" "--profile aslan --apply" "$out"
 assert_not_contains "aslan dry run does not mention --system" "--system" "$out"
 
 echo "Test 3: Cloudtop hostname detection"
 out=$(FAKE_UNAME_N=cloudtop.example.test run_app) || fail "cloudtop dry run" "$out"
-assert_contains "detects cloudtop" "hm-preflight ervinadrian@cloudtop" "$(cat "$calls")"
+assert_contains "detects cloudtop" "hm-plan ervinadrian@cloudtop" "$(cat "$calls")"
 
 echo "Test 3b: Cloudtop USER=ervinadrian fallback detection"
 if [[ -f /etc/arch-release ]]; then
@@ -188,14 +188,14 @@ else
   out=$(FAKE_USER=ervinadrian FAKE_UNAME_N=workstation.internal run_app) ||
     fail "cloudtop USER=ervinadrian fallback" "$out"
   assert_contains "USER=ervinadrian resolves cloudtop profile" "Profile: cloudtop" "$out"
-  assert_contains "USER=ervinadrian preflights ervinadrian@cloudtop" \
-    "hm-preflight ervinadrian@cloudtop" "$(cat "$calls")"
+  assert_contains "USER=ervinadrian plans ervinadrian@cloudtop" \
+    "hm-plan ervinadrian@cloudtop" "$(cat "$calls")"
 fi
 
 echo "Test 4: Apple Silicon detection builds nix-darwin"
 out=$(FAKE_UNAME_S=Darwin FAKE_UNAME_M=arm64 run_app) || fail "macbook dry run" "$out"
 log=$(cat "$calls")
-assert_contains "preflights macbook HM output" "hm-preflight ervin@macbook-apple-silicon" "$log"
+assert_contains "plans macbook HM output" "hm-plan ervin@macbook-apple-silicon" "$log"
 assert_contains "builds darwin system" "nix build --no-link $work/flake#darwinConfigurations.macbook-apple-silicon.system" "$log"
 
 echo "Test 5: Intel Mac and unknown hosts are rejected"
@@ -203,13 +203,13 @@ if out=$(FAKE_UNAME_S=Darwin FAKE_UNAME_M=x86_64 run_app); then fail "intel mac 
 if out=$(run_app); then fail "unknown host rejected" "$out"; else pass "unknown host rejected"; fi
 assert_contains "unknown host asks for --profile" "pass --profile" "$out"
 
-echo "Test 6: --switch requires a terminal or --yes"
-if out=$(run_app --profile lenovo --switch); then fail "non-tty switch refused" "$out"; else pass "non-tty switch refused"; fi
-assert_not_contains "no hm-switch without confirmation" "hm-switch" "$(cat "$calls")"
+echo "Test 6: --apply requires a terminal or --yes"
+if out=$(run_app --profile lenovo --apply); then fail "non-tty apply refused" "$out"; else pass "non-tty apply refused"; fi
+assert_not_contains "no hm-apply without confirmation" "hm-apply" "$(cat "$calls")"
 
-echo "Test 7: --switch --yes activates Home Manager"
-out=$(run_app --profile lenovo --switch --yes) || fail "lenovo switch" "$out"
-assert_contains "runs hm-switch for lenovo" "hm-switch ervin@lenovo [HM_FLAKE=$work/flake]" "$(cat "$calls")"
+echo "Test 7: --apply --yes activates Home Manager"
+out=$(run_app --profile lenovo --apply --yes) || fail "lenovo apply" "$out"
+assert_contains "runs hm-apply for lenovo" "hm-apply ervin@lenovo [HM_FLAKE=$work/flake]" "$(cat "$calls")"
 
 echo "Test 8: --system is rejected as an unknown option"
 if out=$(run_app --profile aslan --system --yes); then
@@ -218,15 +218,133 @@ else
   pass "--system rejected as unknown option"
 fi
 assert_contains "reports unknown option --system" "unknown option: --system" "$out"
-assert_not_contains "--system rejection does not switch" "hm-switch" "$(cat "$calls")"
+assert_not_contains "--system rejection does not apply" "hm-apply" "$(cat "$calls")"
 
-echo "Test 9: MacBook first switch uses pinned darwin-rebuild with explicit nix + flakes, then darwin-switch"
-out=$(run_app --profile macbook --switch --yes) || fail "macbook first switch" "$out"
-assert_contains "first switch via pinned darwin-rebuild" "sudo $stubs/nix --extra-experimental-features nix-command flakes run --inputs-from $work/flake nix-darwin#darwin-rebuild -- switch --flake $work/flake#macbook-apple-silicon" "$(cat "$calls")"
-write_stub darwin-switch
-out=$(run_app --profile macbook --switch --yes) || fail "macbook later switch" "$out"
-assert_contains "later switch via darwin-switch" "darwin-switch --flake $work/flake#macbook-apple-silicon" "$(cat "$calls")"
-rm -f "$stubs/darwin-switch"
+echo "Test 9: MacBook first apply uses pinned darwin-rebuild with explicit nix + flakes, then darwin-apply"
+out=$(run_app --profile macbook --apply --yes) || fail "macbook first apply" "$out"
+assert_contains "first apply via pinned darwin-rebuild" "sudo $stubs/nix --extra-experimental-features nix-command flakes run --inputs-from $work/flake nix-darwin#darwin-rebuild -- switch --flake $work/flake#macbook-apple-silicon" "$(cat "$calls")"
+write_stub darwin-apply
+out=$(run_app --profile macbook --apply --yes) || fail "macbook later apply" "$out"
+assert_contains "later apply via darwin-apply" "darwin-apply --flake $work/flake#macbook-apple-silicon" "$(cat "$calls")"
+rm -f "$stubs/darwin-apply"
+
+echo "Test 9b: unified flag forwarding and --rollback/-v guard"
+out=$(run_app --profile lenovo --content --yes --impure --show-trace) || fail "plan flags succeed" "$out"
+log=$(cat "$calls")
+assert_contains "plan forwards --content --yes --impure --show-trace" "hm-plan ervin@lenovo --content --yes --impure --show-trace [HM_FLAKE=$work/flake]" "$log"
+assert_not_contains "plan with --content --yes does not apply" "hm-apply" "$log"
+
+out=$(run_app --profile lenovo --apply --yes --impure --show-trace -v) || fail "apply flags succeed" "$out"
+log=$(cat "$calls")
+assert_contains "apply forwards --impure --show-trace to hm-plan" "hm-plan ervin@lenovo --impure --show-trace" "$log"
+assert_contains "apply forwards --impure --show-trace -v to hm-apply" "hm-apply ervin@lenovo --impure --show-trace -v" "$log"
+
+out=$(run_app --profile macbook --apply --yes --impure --show-trace) || fail "macbook flags succeed" "$out"
+log=$(cat "$calls")
+assert_contains "macbook forwards --impure --show-trace to nix build" "nix build --no-link --impure --show-trace $work/flake#darwinConfigurations.macbook-apple-silicon.system" "$log"
+assert_contains "macbook forwards --impure --show-trace to darwin-rebuild" "switch --flake $work/flake#macbook-apple-silicon --impure --show-trace" "$log"
+
+write_stub darwin-apply
+out=$(run_app --profile macbook --apply --yes --impure --show-trace) || fail "macbook darwin-apply flags succeed" "$out"
+assert_contains "macbook forwards flags to darwin-apply" "darwin-apply --flake $work/flake#macbook-apple-silicon --impure --show-trace" "$(cat "$calls")"
+rm -f "$stubs/darwin-apply"
+
+echo "Test 9c: --apply --rollback skips hm-plan/nix build and uses rollback prompt"
+out=$(run_app --profile lenovo --apply --yes --rollback --impure --show-trace -v) || fail "hm rollback succeeds" "$out"
+log=$(cat "$calls")
+assert_not_contains "hm rollback skips hm-plan" "hm-plan" "$log"
+assert_contains "hm rollback forwards flags to hm-apply" "hm-apply ervin@lenovo --rollback --impure --show-trace -v" "$log"
+
+out=$(run_app --profile macbook --apply --yes --rollback --impure --show-trace) || fail "macbook rollback succeeds" "$out"
+log=$(cat "$calls")
+assert_not_contains "macbook rollback skips hm-plan" "hm-plan" "$log"
+assert_not_contains "macbook rollback skips nix build" "nix build" "$log"
+assert_contains "macbook rollback forwards flags to darwin-rebuild" "switch --flake $work/flake#macbook-apple-silicon --rollback --impure --show-trace" "$log"
+
+write_stub darwin-apply
+out=$(run_app --profile macbook --apply --yes --rollback --impure --show-trace) || fail "macbook rollback darwin-apply succeeds" "$out"
+assert_not_contains "macbook darwin-apply rollback skips hm-plan" "hm-plan" "$(cat "$calls")"
+assert_not_contains "macbook darwin-apply rollback skips nix build" "nix build" "$(cat "$calls")"
+assert_contains "macbook darwin-apply rollback forwards flags" "darwin-apply --flake $work/flake#macbook-apple-silicon --rollback --impure --show-trace" "$(cat "$calls")"
+rm -f "$stubs/darwin-apply"
+
+if out=$(run_app --profile lenovo --apply --rollback); then
+  fail "hm rollback non-tty refuses without --yes" "$out"
+else
+  assert_contains "hm rollback uses rollback prompt" "Roll back Home Manager ervin@lenovo?" "$out"
+fi
+
+if out=$(run_app --profile macbook --apply --rollback); then
+  fail "macbook rollback non-tty refuses without --yes" "$out"
+else
+  assert_contains "macbook rollback uses rollback prompt" "Roll back nix-darwin macbook-apple-silicon?" "$out"
+fi
+
+if out=$(run_app --profile lenovo --apply --yes --rollback --content); then
+  fail "--apply --rollback --content rejected" "$out"
+else
+  rc=$?
+  if ((rc == 2)); then
+    pass "--apply --rollback --content exits 2"
+  else
+    fail "--apply --rollback --content exits 2" "rc=$rc $out"
+  fi
+fi
+assert_contains "rejects --content with --rollback" "--content cannot be used with --rollback" "$out"
+
+echo "Test 9d: --apply --yes without --content does not pass --yes to hm-plan"
+out=$(run_app --profile lenovo --apply --yes) || fail "apply --yes succeeds" "$out"
+log=$(cat "$calls")
+assert_contains "hm-plan omits --yes when --content is not set" "hm-plan ervin@lenovo [HM_FLAKE=$work/flake]" "$log"
+assert_contains "hm-apply runs for apply --yes" "hm-apply ervin@lenovo [HM_FLAKE=$work/flake]" "$log"
+
+echo "Test 9e: -v on macbook and empty --flake/--profile values exit 2"
+if out=$(run_app --profile macbook --apply --yes -v); then
+  fail "-v on macbook rejected" "$out"
+else
+  rc=$?
+  if ((rc == 2)); then
+    pass "-v on macbook exits 2"
+  else
+    fail "-v on macbook exits 2" "rc=$rc $out"
+  fi
+fi
+assert_contains "-v on macbook error message" "-v is only supported for Home Manager profiles, not macbook" "$out"
+
+for flag_name in --flake --profile; do
+  for empty_style in space equals; do
+    if [[ $empty_style == space ]]; then
+      set -- "$flag_name" ""
+    else
+      set -- "$flag_name="
+    fi
+    if out=$(run_app "$@"); then
+      fail "empty $flag_name ($empty_style) rejected" "$out"
+    else
+      rc=$?
+      if ((rc == 2)); then
+        pass "empty $flag_name ($empty_style) exits 2"
+      else
+        fail "empty $flag_name ($empty_style) exits 2" "rc=$rc $out"
+      fi
+    fi
+    assert_contains "empty $flag_name ($empty_style) error message" "$flag_name requires a value" "$out"
+  done
+done
+
+for guard_flag in --rollback -v; do
+  if out=$(run_app --profile lenovo "$guard_flag"); then
+    fail "$guard_flag rejected without --apply" "$out"
+  else
+    rc=$?
+    if ((rc == 2)); then
+      pass "$guard_flag exits 2 without --apply"
+    else
+      fail "$guard_flag exits 2 without --apply" "rc=$rc $out"
+    fi
+  fi
+  assert_contains "$guard_flag error mentions --apply" "requires --apply" "$out"
+done
 
 echo "Test 10: installer enables flakes without clobbering existing config and handles relative --dir"
 inst_home=$(make_home)
@@ -235,11 +353,11 @@ touch "$work/rel-parent/rel-dots/flake.nix"
 printf 'experimental-features = ca-derivations\n' >"$inst_home/.config/nix/nix.conf"
 : >"$calls"
 out=$(cd "$work/rel-parent" && env -i PATH="$stubs:/usr/bin:/bin" HOME="$inst_home" XDG_CONFIG_HOME="$inst_home/.config" \
-  NIX_STATE_DIR="$inst_home/nix-state" FAKE_UNAME_N=lenovo bash "$INSTALLER" --dir ./rel-dots --switch --profile lenovo 2>&1) ||
+  NIX_STATE_DIR="$inst_home/nix-state" FAKE_UNAME_N=lenovo bash "$INSTALLER" --dir ./rel-dots --apply --profile lenovo 2>&1) ||
   fail "installer handoff" "$out"
 log=$(cat "$calls")
 assert_not_contains "existing store is not re-initialized" "nix-store --init" "$log"
-assert_contains "canonicalizes relative --dir before handoff" "nix run $work/rel-parent/rel-dots#bootstrap -- --switch --profile lenovo" "$log"
+assert_contains "canonicalizes relative --dir before handoff" "nix run $work/rel-parent/rel-dots#bootstrap -- --apply --profile lenovo" "$log"
 assert_contains "preserves existing experimental-features" "experimental-features = ca-derivations" \
   "$(cat "$inst_home/.config/nix/nix.conf" 2>/dev/null)"
 assert_contains "appends extra-experimental-features" "extra-experimental-features = nix-command flakes" \
@@ -252,8 +370,8 @@ touch "$out_home/src/dots/flake.nix"
 : >"$calls"
 out=$(cd "$work/empty-cwd" && env -i PATH="$stubs:/usr/bin:/bin" HOME="$out_home" \
   NIX_STATE_DIR="$out_home/nix-state" FAKE_UNAME_N=lenovo bash "$APP" </dev/null 2>&1) || fail "fallback to ~/src/dots" "$out"
-assert_contains "falls back to ~/src/dots" "hm-preflight ervin@lenovo [HM_FLAKE=$out_home/src/dots]" "$(cat "$calls")"
-assert_contains "hint includes --flake" "--flake $out_home/src/dots --profile lenovo --switch" "$out"
+assert_contains "falls back to ~/src/dots" "hm-plan ervin@lenovo [HM_FLAKE=$out_home/src/dots]" "$(cat "$calls")"
+assert_contains "hint includes --flake" "--flake $out_home/src/dots --profile lenovo --apply" "$out"
 
 echo "Test 10c: piped stdin (curl | bash) uses ~/src/dots even without a controlling tty"
 piped_home=$(make_home)
@@ -275,7 +393,7 @@ if PATH="/usr/bin:/bin" command -v nix >/dev/null 2>&1; then
 else
   no_nix_stubs="$work/stubs-no-nix"
   mkdir -p "$no_nix_stubs"
-  for bin in uname sudo hm-preflight hm-switch; do
+  for bin in uname sudo hm-plan hm-apply; do
     cp "$stubs/$bin" "$no_nix_stubs/$bin"
   done
   rootless_stub_bin="$work/rootless_nix_stub.sh"
@@ -393,7 +511,7 @@ EOF
   mkdir -p "$inst_checkout/nix/scripts"
   touch "$inst_checkout/flake.nix"
   cp "$APP" "$inst_checkout/nix/scripts/dots-bootstrap.sh"
-  cp "$REPO_ROOT/nix/scripts/hm-preflight.sh" "$inst_checkout/nix/scripts/hm-preflight.sh"
+  cp "$REPO_ROOT/nix/scripts/hm-plan.sh" "$inst_checkout/nix/scripts/hm-plan.sh"
   cp "$REPO_ROOT/nix/scripts/lib-chroot-store.sh" "$inst_checkout/nix/scripts/lib-chroot-store.sh"
 
   run_installer_no_nix() {
@@ -508,8 +626,8 @@ EOF
   assert_not_contains "--rootless never calls --daemon installer" "nix-installer" "$log"
   assert_contains "--rootless runs host-mode pre-build" \
     "rootless-nix build --no-link --print-out-paths $inst_checkout#homeConfigurations.\"ervin@lenovo\".activationPackage" "$log"
-  assert_contains "--rootless runs hm-preflight with --generation" \
-    "rootless-nix run $inst_checkout#hm-preflight -- ervin@lenovo --generation /nix/store/fake-rootless-gen [HM_FLAKE=$inst_checkout]" "$log"
+  assert_contains "--rootless runs hm-plan with --generation" \
+    "rootless-nix run $inst_checkout#hm-plan -- ervin@lenovo --generation /nix/store/fake-rootless-gen [HM_FLAKE=$inst_checkout]" "$log"
   assert_not_contains "--rootless skips nix run #bootstrap" "#bootstrap" "$log"
   if [[ -x $rootless_inst_home/.local/share/nix-rootless/bin/nix && -r $rootless_inst_home/.local/share/nix-rootless/env.sh ]]; then
     pass "--rootless creates nix binary and env.sh"
@@ -563,8 +681,8 @@ EOF
   assert_contains "downloads exact pinned Hydra build artifact" \
     "curl https://hydra.nixos.org/build/356895578/download/1/nix" "$log"
   assert_not_contains "does not use unpinned master Hydra URL" "/job/nix/master/" "$log"
-  assert_contains "Hydra rootless install runs hm-preflight" \
-    "rootless-nix run $inst_checkout#hm-preflight -- ervin@lenovo --generation /nix/store/fake-rootless-gen" "$log"
+  assert_contains "Hydra rootless install runs hm-plan" \
+    "rootless-nix run $inst_checkout#hm-plan -- ervin@lenovo --generation /nix/store/fake-rootless-gen" "$log"
 
   # 11d3b. Multi-line Hydra JSON with sha256hash before name and nested id after top-level id
   if command -v sha256sum >/dev/null 2>&1; then
@@ -607,8 +725,8 @@ JSON
   assert_contains "multi-line Hydra JSON selects top-level build id" \
     "curl https://hydra.nixos.org/build/444555666/download/1/nix" "$log"
   assert_not_contains "multi-line Hydra JSON ignores nested id" "999888777" "$log"
-  assert_contains "multi-line Hydra JSON completes hm-preflight" \
-    "rootless-nix run $inst_checkout#hm-preflight -- ervin@lenovo --generation /nix/store/fake-rootless-gen" "$log"
+  assert_contains "multi-line Hydra JSON completes hm-plan" \
+    "rootless-nix run $inst_checkout#hm-plan -- ervin@lenovo --generation /nix/store/fake-rootless-gen" "$log"
 
   # 11d4. SHA-256 mismatch via Hydra JSON fails BEFORE executing downloaded binary
   hydra_bad_home=$(make_home)
@@ -665,46 +783,46 @@ JSON
       "$(ls -la "$custom_bad_home/.local/share/nix-rootless" "$custom_bad_home/.local/share/nix-rootless/bin" 2>&1 || true)"
   fi
 
-  # 11d6. --rootless --switch fails fast BEFORE curl or creating ~/.local/share/nix-rootless
-  rootless_switch_fast_home=$(make_home)
+  # 11d6. --rootless --apply fails fast BEFORE curl or creating ~/.local/share/nix-rootless
+  rootless_apply_fast_home=$(make_home)
   : >"$calls"
-  if out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_switch_fast_home" USER=ervin \
-    XDG_CONFIG_HOME="$rootless_switch_fast_home/.config" XDG_DATA_HOME="$rootless_switch_fast_home/.local/share" \
-    NIX_STATE_DIR="$rootless_switch_fast_home/nix-state" \
+  if out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_apply_fast_home" USER=ervin \
+    XDG_CONFIG_HOME="$rootless_apply_fast_home/.config" XDG_DATA_HOME="$rootless_apply_fast_home/.local/share" \
+    NIX_STATE_DIR="$rootless_apply_fast_home/nix-state" \
     TEST_ROOTLESS_STUB_BIN="$rootless_stub_bin" \
     TEST_UNTRUSTED_STUB_BIN="$untrusted_stub_bin" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_S=Linux FAKE_UNAME_M=x86_64 FAKE_UNAME_N=lenovo \
-    bash "$INSTALLER" --dir "$inst_checkout" --rootless --switch </dev/null 2>&1); then
-    fail "--rootless --switch fails fast" "$out"
+    bash "$INSTALLER" --dir "$inst_checkout" --rootless --apply </dev/null 2>&1); then
+    fail "--rootless --apply fails fast" "$out"
   else
-    pass "--rootless --switch fails fast"
+    pass "--rootless --apply fails fast"
   fi
-  assert_contains "--rootless --switch error explains incompatibility" "--rootless cannot be combined with --switch" "$out"
-  assert_not_contains "--rootless --switch never invokes curl" "curl" "$(cat "$calls")"
-  if [[ ! -e $rootless_switch_fast_home/.local/share/nix-rootless ]]; then
-    pass "--rootless --switch does not create ~/.local/share/nix-rootless"
+  assert_contains "--rootless --apply error explains incompatibility" "--rootless cannot be combined with --apply" "$out"
+  assert_not_contains "--rootless --apply never invokes curl" "curl" "$(cat "$calls")"
+  if [[ ! -e $rootless_apply_fast_home/.local/share/nix-rootless ]]; then
+    pass "--rootless --apply does not create ~/.local/share/nix-rootless"
   else
-    fail "--rootless --switch does not create ~/.local/share/nix-rootless"
+    fail "--rootless --apply does not create ~/.local/share/nix-rootless"
   fi
 
-  # 11d7. HM_ALLOW_CHROOT_STORE=1 --rootless --switch is NOT rejected early
-  allow_rootless_switch_home=$(make_home)
+  # 11d7. HM_ALLOW_CHROOT_STORE=1 --rootless --apply is NOT rejected early
+  allow_rootless_apply_home=$(make_home)
   : >"$calls"
-  out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$allow_rootless_switch_home" USER=ervin \
-    XDG_CONFIG_HOME="$allow_rootless_switch_home/.config" XDG_DATA_HOME="$allow_rootless_switch_home/.local/share" \
-    NIX_STATE_DIR="$allow_rootless_switch_home/nix-state" \
+  out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$allow_rootless_apply_home" USER=ervin \
+    XDG_CONFIG_HOME="$allow_rootless_apply_home/.config" XDG_DATA_HOME="$allow_rootless_apply_home/.local/share" \
+    NIX_STATE_DIR="$allow_rootless_apply_home/nix-state" \
     HM_ALLOW_CHROOT_STORE=1 \
     NIX_ROOTLESS_URL="https://example.invalid/static-nix" \
     TEST_ROOTLESS_STUB_BIN="$rootless_stub_bin" \
     TEST_UNTRUSTED_STUB_BIN="$untrusted_stub_bin" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_S=Linux FAKE_UNAME_M=x86_64 FAKE_UNAME_N=lenovo \
-    bash "$INSTALLER" --dir "$inst_checkout" --rootless --switch --yes </dev/null 2>&1) ||
-    fail "HM_ALLOW_CHROOT_STORE=1 --rootless --switch proceeds" "$out"
+    bash "$INSTALLER" --dir "$inst_checkout" --rootless --apply --yes </dev/null 2>&1) ||
+    fail "HM_ALLOW_CHROOT_STORE=1 --rootless --apply proceeds" "$out"
   log=$(cat "$calls")
-  assert_contains "HM_ALLOW_CHROOT_STORE=1 --rootless --switch downloads rootless nix" \
+  assert_contains "HM_ALLOW_CHROOT_STORE=1 --rootless --apply downloads rootless nix" \
     "curl https://example.invalid/static-nix" "$log"
-  assert_contains "HM_ALLOW_CHROOT_STORE=1 --rootless --switch runs hm-switch" \
-    "rootless-nix run $inst_checkout#hm-switch -- ervin@lenovo [HM_FLAKE=$inst_checkout]" "$log"
+  assert_contains "HM_ALLOW_CHROOT_STORE=1 --rootless --apply runs hm-apply" \
+    "rootless-nix run $inst_checkout#hm-apply -- ervin@lenovo [HM_FLAKE=$inst_checkout]" "$log"
 
   # 11e. --rootless on macOS fails clearly
   : >"$calls"
@@ -740,7 +858,7 @@ JSON
     bash "$INSTALLER" --dir "$inst_checkout" 2>&1) || fail "PTY choice 2 installs rootless" "$out"
   assert_contains "PTY choice 2 downloads rootless nix" "curl https://example.invalid/static-nix-pty" "$(cat "$calls")"
   assert_not_contains "PTY choice 2 skips --daemon" "nix-installer" "$(cat "$calls")"
-  assert_contains "PTY choice 2 runs hm-preflight" "rootless-nix run $inst_checkout#hm-preflight" "$(cat "$calls")"
+  assert_contains "PTY choice 2 runs hm-plan" "rootless-nix run $inst_checkout#hm-plan" "$(cat "$calls")"
 
   pty_bad_home=$(make_home)
   : >"$calls"
@@ -762,59 +880,95 @@ out=$(DOTS_BOOTSTRAP_HOST=1 FAKE_UNAME_N=cloudtop.example.test run_app) ||
 log=$(cat "$calls")
 assert_contains "cloudtop host mode builds with --impure" \
   "nix build --no-link --print-out-paths --impure $work/flake#homeConfigurations.\"ervinadrian@cloudtop\".activationPackage" "$log"
-assert_contains "cloudtop host mode passes --generation to nix run hm-preflight" \
-  "nix run $work/flake#hm-preflight -- ervinadrian@cloudtop --generation /nix/store/fake-generation [HM_FLAKE=$work/flake]" "$log"
-assert_not_contains "cloudtop host mode dry run does not switch" "#hm-switch" "$log"
+assert_contains "cloudtop host mode passes --generation to nix run hm-plan" \
+  "nix run $work/flake#hm-plan -- ervinadrian@cloudtop --generation /nix/store/fake-generation [HM_FLAKE=$work/flake]" "$log"
+assert_not_contains "cloudtop host mode dry run does not apply" "#hm-apply" "$log"
 assert_contains "host mode non-dot flake prints bootstrap.sh hint" \
-  "Activate with: bash $work/flake/nix/bootstrap.sh --profile cloudtop --switch" "$out"
+  "Activate with: bash $work/flake/nix/bootstrap.sh --profile cloudtop --apply" "$out"
 
 out=$(DOTS_BOOTSTRAP_HOST=1 DOTS_BOOTSTRAP_CMD="just bootstrap" FAKE_UNAME_N=cloudtop.example.test run_app) ||
   fail "host-mode cloudtop dry run with DOTS_BOOTSTRAP_CMD" "$out"
 assert_contains "host mode with DOTS_BOOTSTRAP_CMD prints DOTS_BOOTSTRAP_CMD hint" \
-  "Activate with: just bootstrap --profile cloudtop --switch" "$out"
+  "Activate with: just bootstrap --profile cloudtop --apply" "$out"
 
 out=$(DOTS_BOOTSTRAP_HOST=1 DOTS_BOOTSTRAP_CMD="curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s --" \
   FAKE_UNAME_N=cloudtop.example.test run_app) ||
   fail "host-mode cloudtop dry run with piped DOTS_BOOTSTRAP_CMD" "$out"
 assert_contains "host mode skips piped DOTS_BOOTSTRAP_CMD and prints bootstrap.sh hint" \
-  "Activate with: bash $work/flake/nix/bootstrap.sh --profile cloudtop --switch" "$out"
+  "Activate with: bash $work/flake/nix/bootstrap.sh --profile cloudtop --apply" "$out"
 assert_not_contains "host mode does not print piped curl command as activation hint" \
   "curl -fsSL" "$out"
 
-echo "Test 12b: DOTS_BOOTSTRAP_HOST=1 with flake=. prints just bootstrap hint"
+echo "Test 12b: DOTS_BOOTSTRAP_HOST=1 with flake=. prints just apply hint"
 : >"$calls"
 dot_home=$(make_home)
 out=$(cd "$work/flake" && env -i PATH="$stubs:/usr/bin:/bin" HOME="$dot_home" XDG_CONFIG_HOME="$dot_home/.config" \
   NIX_STATE_DIR="$dot_home/nix-state" DOTS_BOOTSTRAP_HOST=1 FAKE_UNAME_N=cloudtop.example.test FAKE_NIX_OUT_PATH=/nix/store/fake-generation \
   bash "$APP" </dev/null 2>&1) || fail "host-mode dot flake dry run" "$out"
-assert_contains "host mode dot flake prints just bootstrap hint" \
-  "Activate with: just bootstrap --profile cloudtop --switch" "$out"
+assert_contains "host mode dot flake prints just apply hint" \
+  "Activate with: just apply cloudtop" "$out"
 
 out=$(cd "$work/flake" && env -i PATH="$stubs:/usr/bin:/bin" HOME="$dot_home" XDG_CONFIG_HOME="$dot_home/.config" \
   NIX_STATE_DIR="$dot_home/nix-state" DOTS_BOOTSTRAP_HOST=1 DOTS_BOOTSTRAP_CMD="bash nix/bootstrap.sh" \
   FAKE_UNAME_N=cloudtop.example.test FAKE_NIX_OUT_PATH=/nix/store/fake-generation \
   bash "$APP" </dev/null 2>&1) || fail "host-mode dot flake dry run with DOTS_BOOTSTRAP_CMD" "$out"
 assert_contains "host mode dot flake with DOTS_BOOTSTRAP_CMD prints DOTS_BOOTSTRAP_CMD hint" \
-  "Activate with: bash nix/bootstrap.sh --profile cloudtop --switch" "$out"
+  "Activate with: bash nix/bootstrap.sh --profile cloudtop --apply" "$out"
 
-echo "Test 13: DOTS_BOOTSTRAP_HOST=1 --profile lenovo --switch --yes"
-out=$(DOTS_BOOTSTRAP_HOST=1 run_app --profile lenovo --switch --yes) ||
-  fail "host-mode lenovo switch" "$out"
+echo "Test 12c: activation hints under both DOTS_BOOTSTRAP_HOST=0 and DOTS_BOOTSTRAP_HOST=1"
+for host_mode in 0 1; do
+  out=$(cd "$work/flake" && DOTS_BOOTSTRAP_HOST="$host_mode" DOTS_APPLY_CMD="just apply" \
+    DOTS_BOOTSTRAP_CMD="just bootstrap" DOTS_FLAKE=. FAKE_UNAME_N=cloudtop.example.test run_app) ||
+    fail "DOTS_APPLY_CMD dot flake (host=$host_mode)" "$out"
+  assert_contains "DOTS_APPLY_CMD with flake=. omits --flake (host=$host_mode)" \
+    "Activate with: just apply cloudtop" "$out"
+  assert_not_contains "DOTS_APPLY_CMD with flake=. does not include --flake (host=$host_mode)" \
+    "--flake" "$out"
+
+  out=$(cd "$work/flake" && DOTS_BOOTSTRAP_HOST="$host_mode" DOTS_APPLY_CMD="just apply" \
+    DOTS_BOOTSTRAP_CMD="just bootstrap" DOTS_FLAKE="$work/flake" FAKE_UNAME_N=cloudtop.example.test run_app) ||
+    fail "DOTS_APPLY_CMD PWD flake (host=$host_mode)" "$out"
+  assert_contains "DOTS_APPLY_CMD with flake=\$PWD omits --flake (host=$host_mode)" \
+    "Activate with: just apply cloudtop" "$out"
+  assert_not_contains "DOTS_APPLY_CMD with flake=\$PWD does not include --flake (host=$host_mode)" \
+    "--flake" "$out"
+
+  out=$(cd "$work" && DOTS_BOOTSTRAP_HOST="$host_mode" DOTS_APPLY_CMD="just apply" \
+    DOTS_BOOTSTRAP_CMD="just bootstrap" DOTS_FLAKE="$work/flake" FAKE_UNAME_N=cloudtop.example.test run_app) ||
+    fail "DOTS_APPLY_CMD external flake (host=$host_mode)" "$out"
+  assert_contains "DOTS_APPLY_CMD with external flake prints --flake (host=$host_mode)" \
+    "Activate with: just apply cloudtop --flake $work/flake" "$out"
+
+  out=$(DOTS_BOOTSTRAP_HOST="$host_mode" DOTS_BOOTSTRAP_CMD="just bootstrap" \
+    FAKE_UNAME_N=cloudtop.example.test run_app) ||
+    fail "DOTS_BOOTSTRAP_CMD just bootstrap (host=$host_mode)" "$out"
+  assert_contains "DOTS_BOOTSTRAP_CMD=just bootstrap prints bootstrap hint (host=$host_mode)" \
+    "Activate with: just bootstrap --profile cloudtop --apply" "$out"
+done
+
+out=$(DOTS_BOOTSTRAP_HOST=0 FAKE_UNAME_N=cloudtop.example.test run_app) ||
+  fail "direct dots-bootstrap.sh dry run (host=0)" "$out"
+assert_contains "direct dots-bootstrap.sh prints nix run hint" \
+  "Activate with: nix run $work/flake#bootstrap -- --flake $work/flake --profile cloudtop --apply" "$out"
+
+echo "Test 13: DOTS_BOOTSTRAP_HOST=1 --profile lenovo --apply --yes"
+out=$(DOTS_BOOTSTRAP_HOST=1 run_app --profile lenovo --apply --yes) ||
+  fail "host-mode lenovo apply" "$out"
 log=$(cat "$calls")
 assert_contains "lenovo host mode builds without --impure" \
   "nix build --no-link --print-out-paths $work/flake#homeConfigurations.\"ervin@lenovo\".activationPackage" "$log"
 assert_not_contains "lenovo host mode build omits --impure" "--impure" "$log"
-assert_contains "lenovo host mode runs hm-preflight with --generation" \
-  "nix run $work/flake#hm-preflight -- ervin@lenovo --generation /nix/store/fake-generation [HM_FLAKE=$work/flake]" "$log"
-assert_contains "lenovo host mode runs hm-switch via nix run" \
-  "nix run $work/flake#hm-switch -- ervin@lenovo [HM_FLAKE=$work/flake]" "$log"
+assert_contains "lenovo host mode runs hm-plan with --generation" \
+  "nix run $work/flake#hm-plan -- ervin@lenovo --generation /nix/store/fake-generation [HM_FLAKE=$work/flake]" "$log"
+assert_contains "lenovo host mode runs hm-apply via nix run" \
+  "nix run $work/flake#hm-apply -- ervin@lenovo [HM_FLAKE=$work/flake]" "$log"
 
 echo "Test 14: installer with chroot store hands off to dots-bootstrap.sh in host mode"
 chroot_checkout="$work/chroot-dots"
 mkdir -p "$chroot_checkout/nix/scripts"
 touch "$chroot_checkout/flake.nix"
 cp "$APP" "$chroot_checkout/nix/scripts/dots-bootstrap.sh"
-cp "$REPO_ROOT/nix/scripts/hm-preflight.sh" "$chroot_checkout/nix/scripts/hm-preflight.sh"
+cp "$REPO_ROOT/nix/scripts/hm-plan.sh" "$chroot_checkout/nix/scripts/hm-plan.sh"
 cp "$REPO_ROOT/nix/scripts/lib-chroot-store.sh" "$chroot_checkout/nix/scripts/lib-chroot-store.sh"
 chroot_home=$(make_home)
 : >"$calls"
@@ -825,16 +979,16 @@ out=$(env -i PATH="$stubs:/usr/bin:/bin" HOME="$chroot_home" XDG_CONFIG_HOME="$c
 log=$(cat "$calls")
 assert_contains "chroot installer hands off via host-mode pre-build" \
   "nix build --no-link --print-out-paths $chroot_checkout#homeConfigurations.\"ervin@lenovo\".activationPackage" "$log"
-assert_contains "chroot installer runs hm-preflight with --generation" \
-  "nix run $chroot_checkout#hm-preflight -- ervin@lenovo --generation /nix/store/fake-generation [HM_FLAKE=$chroot_checkout]" "$log"
+assert_contains "chroot installer runs hm-plan with --generation" \
+  "nix run $chroot_checkout#hm-plan -- ervin@lenovo --generation /nix/store/fake-generation [HM_FLAKE=$chroot_checkout]" "$log"
 assert_not_contains "chroot installer skips nix run #bootstrap" "#bootstrap" "$log"
-assert_contains "chroot installer prints host-mode switch hint" \
-  "Activate with: bash $INSTALLER --profile lenovo --switch" "$out"
+assert_contains "chroot installer prints host-mode apply hint" \
+  "Activate with: bash $INSTALLER --profile lenovo --apply" "$out"
 
-echo "Test 14b: persistent nix.conf chroot store fails fast on --switch without reinstalling"
+echo "Test 14b: persistent nix.conf chroot store fails fast on --apply without reinstalling"
 persist_stubs="$work/stubs-persist-nix"
 mkdir -p "$persist_stubs"
-for bin in uname sudo hm-preflight hm-switch; do
+for bin in uname sudo hm-plan hm-apply; do
   cp "$stubs/$bin" "$persist_stubs/$bin"
 done
 cat >"$persist_stubs/curl" <<'EOF'
@@ -870,15 +1024,15 @@ printf 'store = local:///tmp/nix-root\n' >"$persist_home/.config/nix/nix.conf"
 if out=$(env -i PATH="$persist_stubs:/usr/bin:/bin" HOME="$persist_home" \
   XDG_CONFIG_HOME="$persist_home/.config" XDG_DATA_HOME="$persist_home/.local/share" \
   NIX_STATE_DIR="$persist_home/nix-state" TEST_CALLS_FILE="$calls" FAKE_UNAME_N=lenovo \
-  bash "$INSTALLER" --dir "$chroot_checkout" --profile lenovo --switch 2>&1); then
-  fail "persistent nix.conf chroot store fails fast on --switch" "$out"
+  bash "$INSTALLER" --dir "$chroot_checkout" --profile lenovo --apply 2>&1); then
+  fail "persistent nix.conf chroot store fails fast on --apply" "$out"
 else
-  pass "persistent nix.conf chroot store fails fast on --switch"
+  pass "persistent nix.conf chroot store fails fast on --apply"
 fi
 log=$(cat "$calls")
 assert_not_contains "persistent nix.conf does not invoke curl installer" "nix-installer" "$log"
 assert_not_contains "persistent nix.conf fails before #bootstrap handoff" "#bootstrap" "$log"
-assert_not_contains "persistent nix.conf fails before hm-switch" "hm-switch" "$log"
+assert_not_contains "persistent nix.conf fails before hm-apply" "hm-apply" "$log"
 assert_contains "persistent nix.conf explains chroot store error" \
   "Nix is still configured to use a chroot store (local:///tmp/nix-root)" "$out"
 assert_contains "persistent nix.conf mentions nix.conf" "nix.conf" "$out"
@@ -892,8 +1046,8 @@ out=$(cd "$REPO_ROOT" && env -i PATH="$stubs:/usr/bin:/bin" HOME="$dashdash_home
   bash ./nix/bootstrap.sh -- --profile cloudtop </dev/null 2>&1) ||
   fail "./nix/bootstrap.sh -- --profile cloudtop succeeds" "$out"
 log=$(cat "$calls")
-assert_contains "-- --profile cloudtop runs hm-preflight for ervinadrian@cloudtop" \
-  "nix run $REPO_ROOT#hm-preflight -- ervinadrian@cloudtop --generation /nix/store/fake-generation [HM_FLAKE=$REPO_ROOT]" "$log"
+assert_contains "-- --profile cloudtop runs hm-plan for ervinadrian@cloudtop" \
+  "nix run $REPO_ROOT#hm-plan -- ervinadrian@cloudtop --generation /nix/store/fake-generation [HM_FLAKE=$REPO_ROOT]" "$log"
 
 dashdash_root_home=$(make_home)
 : >"$calls"
@@ -907,17 +1061,17 @@ else
 fi
 assert_contains "dots-bootstrap.sh rejects forwarded --root" "unknown option: --root" "$out"
 
-dashdash_switch_home=$(make_home)
+dashdash_apply_home=$(make_home)
 : >"$calls"
-out=$(env -i PATH="$stubs:/usr/bin:/bin" HOME="$dashdash_switch_home" \
-  XDG_CONFIG_HOME="$dashdash_switch_home/.config" NIX_STATE_DIR="$dashdash_switch_home/nix-state" \
+out=$(env -i PATH="$stubs:/usr/bin:/bin" HOME="$dashdash_apply_home" \
+  XDG_CONFIG_HOME="$dashdash_apply_home/.config" NIX_STATE_DIR="$dashdash_apply_home/nix-state" \
   FAKE_UNAME_N=lenovo \
-  bash "$INSTALLER" --dir "$work/rel-parent/rel-dots" --root -- --switch </dev/null 2>&1) ||
-  fail "--root -- --switch hands off without passing --" "$out"
+  bash "$INSTALLER" --dir "$work/rel-parent/rel-dots" --root -- --apply </dev/null 2>&1) ||
+  fail "--root -- --apply hands off without passing --" "$out"
 log=$(cat "$calls")
-assert_contains "--root -- --switch forwards --switch cleanly" \
-  "nix run $work/rel-parent/rel-dots#bootstrap -- --switch" "$log"
-assert_not_contains "--root -- --switch does not pass extra --" "bootstrap -- -- " "$log"
+assert_contains "--root -- --apply forwards --apply cleanly" \
+  "nix run $work/rel-parent/rel-dots#bootstrap -- --apply" "$log"
+assert_not_contains "--root -- --apply does not pass extra --" "bootstrap -- -- " "$log"
 
 if PATH="/usr/bin:/bin" command -v nix >/dev/null 2>&1; then
   echo "  SKIP: host already has Nix on /usr/bin:/bin (skipping rootless/profile fallthrough installer tests)"
@@ -945,7 +1099,7 @@ export NIX_CONFIG="store = local:///tmp/nix-root"
 EOF
   }
 
-  echo "Test 15: rootless-only store reuses rootless Nix on preview, guards --switch, upgrades with --root --switch"
+  echo "Test 15: rootless-only store reuses rootless Nix on preview, guards --apply, upgrades with --root --apply"
   rootless_preview_home=$(make_home)
   setup_rootless_home "$rootless_preview_home"
   : >"$calls"
@@ -959,91 +1113,91 @@ EOF
   assert_not_contains "rootless dry-run skips installer" "nix-installer" "$log"
   assert_contains "rootless dry-run uses rootless nix build" \
     "rootless-nix build --no-link --print-out-paths --impure $inst_checkout#homeConfigurations.\"ervinadrian@cloudtop\".activationPackage" "$log"
-  assert_contains "rootless dry-run runs hm-preflight in host mode" \
-    "rootless-nix run $inst_checkout#hm-preflight -- ervinadrian@cloudtop --generation /nix/store/fake-rootless-gen [HM_FLAKE=$inst_checkout]" "$log"
+  assert_contains "rootless dry-run runs hm-plan in host mode" \
+    "rootless-nix run $inst_checkout#hm-plan -- ervinadrian@cloudtop --generation /nix/store/fake-rootless-gen [HM_FLAKE=$inst_checkout]" "$log"
   assert_not_contains "rootless dry-run does not run #bootstrap" "#bootstrap" "$log"
 
-  # Non-interactive --switch without --root on rootless-only MUST refuse without running installer
-  rootless_switch_refuse_home=$(make_home)
-  setup_rootless_home "$rootless_switch_refuse_home"
+  # Non-interactive --apply without --root on rootless-only MUST refuse without running installer
+  rootless_apply_refuse_home=$(make_home)
+  setup_rootless_home "$rootless_apply_refuse_home"
   : >"$calls"
-  if out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_switch_refuse_home" USER=ervin \
-    XDG_CONFIG_HOME="$rootless_switch_refuse_home/.config" XDG_DATA_HOME="$rootless_switch_refuse_home/.local/share" \
-    NIX_STATE_DIR="$rootless_switch_refuse_home/nix-state" \
+  if out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_apply_refuse_home" USER=ervin \
+    XDG_CONFIG_HOME="$rootless_apply_refuse_home/.config" XDG_DATA_HOME="$rootless_apply_refuse_home/.local/share" \
+    NIX_STATE_DIR="$rootless_apply_refuse_home/nix-state" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
-    bash "$INSTALLER" --dir "$inst_checkout" --switch </dev/null 2>&1); then
-    fail "rootless non-interactive --switch without --root refuses" "$out"
+    bash "$INSTALLER" --dir "$inst_checkout" --apply </dev/null 2>&1); then
+    fail "rootless non-interactive --apply without --root refuses" "$out"
   else
-    pass "rootless non-interactive --switch without --root refuses"
+    pass "rootless non-interactive --apply without --root refuses"
   fi
   log=$(cat "$calls")
-  assert_not_contains "refused --switch never calls installer" "nix-installer" "$log"
-  assert_not_contains "refused --switch never runs hm-switch" "hm-switch" "$log"
-  assert_contains "refused --switch mentions --root --switch" "--root --switch" "$out"
+  assert_not_contains "refused --apply never calls installer" "nix-installer" "$log"
+  assert_not_contains "refused --apply never runs hm-apply" "hm-apply" "$log"
+  assert_contains "refused --apply mentions --root --apply" "--root --apply" "$out"
 
-  # --root --switch upgrades cleanly
-  rootless_switch_home=$(make_home)
-  setup_rootless_home "$rootless_switch_home"
+  # --root --apply upgrades cleanly
+  rootless_apply_home=$(make_home)
+  setup_rootless_home "$rootless_apply_home"
   : >"$calls"
-  out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_switch_home" USER=ervin \
-    XDG_CONFIG_HOME="$rootless_switch_home/.config" XDG_DATA_HOME="$rootless_switch_home/.local/share" \
-    NIX_STATE_DIR="$rootless_switch_home/nix-state" \
+  out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_apply_home" USER=ervin \
+    XDG_CONFIG_HOME="$rootless_apply_home/.config" XDG_DATA_HOME="$rootless_apply_home/.local/share" \
+    NIX_STATE_DIR="$rootless_apply_home/nix-state" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
-    bash "$INSTALLER" --dir "$inst_checkout" --root --switch </dev/null 2>&1) ||
-    fail "rootless --root --switch installs host Nix" "$out"
+    bash "$INSTALLER" --dir "$inst_checkout" --root --apply </dev/null 2>&1) ||
+    fail "rootless --root --apply installs host Nix" "$out"
   log=$(cat "$calls")
-  assert_contains "rootless --root --switch runs --daemon installer" "nix-installer --daemon" "$log"
-  assert_not_contains "rootless --root --switch does not run #bootstrap with rootless-nix" "rootless-nix run $inst_checkout#bootstrap" "$log"
-  assert_contains "rootless --root --switch hands off to nix run #bootstrap -- --switch" \
-    "nix run $inst_checkout#bootstrap -- --switch" "$log"
+  assert_contains "rootless --root --apply runs --daemon installer" "nix-installer --daemon" "$log"
+  assert_not_contains "rootless --root --apply does not run #bootstrap with rootless-nix" "rootless-nix run $inst_checkout#bootstrap" "$log"
+  assert_contains "rootless --root --apply hands off to nix run #bootstrap -- --apply" \
+    "nix run $inst_checkout#bootstrap -- --apply" "$log"
 
-  # --root -- --switch also triggers chroot upgrade (want_switch=1 after --) and drops --
-  rootless_dashdash_switch_home=$(make_home)
-  setup_rootless_home "$rootless_dashdash_switch_home"
+  # --root -- --apply also triggers chroot upgrade (want_apply=1 after --) and drops --
+  rootless_dashdash_apply_home=$(make_home)
+  setup_rootless_home "$rootless_dashdash_apply_home"
   : >"$calls"
-  out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_dashdash_switch_home" USER=ervin \
-    XDG_CONFIG_HOME="$rootless_dashdash_switch_home/.config" XDG_DATA_HOME="$rootless_dashdash_switch_home/.local/share" \
-    NIX_STATE_DIR="$rootless_dashdash_switch_home/nix-state" \
+  out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_dashdash_apply_home" USER=ervin \
+    XDG_CONFIG_HOME="$rootless_dashdash_apply_home/.config" XDG_DATA_HOME="$rootless_dashdash_apply_home/.local/share" \
+    NIX_STATE_DIR="$rootless_dashdash_apply_home/nix-state" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
-    bash "$INSTALLER" --dir "$inst_checkout" --root -- --switch </dev/null 2>&1) ||
-    fail "rootless --root -- --switch installs host Nix" "$out"
+    bash "$INSTALLER" --dir "$inst_checkout" --root -- --apply </dev/null 2>&1) ||
+    fail "rootless --root -- --apply installs host Nix" "$out"
   log=$(cat "$calls")
-  assert_contains "rootless --root -- --switch runs --daemon installer" "nix-installer --daemon" "$log"
-  assert_contains "rootless --root -- --switch hands off without --" \
-    "nix run $inst_checkout#bootstrap -- --switch" "$log"
-  assert_not_contains "rootless --root -- --switch drops --" "bootstrap -- -- " "$log"
+  assert_contains "rootless --root -- --apply runs --daemon installer" "nix-installer --daemon" "$log"
+  assert_contains "rootless --root -- --apply hands off without --" \
+    "nix run $inst_checkout#bootstrap -- --apply" "$log"
+  assert_not_contains "rootless --root -- --apply drops --" "bootstrap -- -- " "$log"
 
-  # Interactive PTY --switch answering n refuses without installer; answering y installs root and switches
-  pty_switch_no_home=$(make_home)
-  setup_rootless_home "$pty_switch_no_home"
+  # Interactive PTY --apply answering n refuses without installer; answering y installs root and applies
+  pty_apply_no_home=$(make_home)
+  setup_rootless_home "$pty_apply_no_home"
   : >"$calls"
-  if out=$(run_pty $'n\n' env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$pty_switch_no_home" USER=ervin \
-    XDG_CONFIG_HOME="$pty_switch_no_home/.config" XDG_DATA_HOME="$pty_switch_no_home/.local/share" \
-    NIX_STATE_DIR="$pty_switch_no_home/nix-state" \
+  if out=$(run_pty $'n\n' env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$pty_apply_no_home" USER=ervin \
+    XDG_CONFIG_HOME="$pty_apply_no_home/.config" XDG_DATA_HOME="$pty_apply_no_home/.local/share" \
+    NIX_STATE_DIR="$pty_apply_no_home/nix-state" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
-    bash "$INSTALLER" --dir "$inst_checkout" --switch 2>&1); then
-    fail "PTY --switch answering n refuses" "$out"
+    bash "$INSTALLER" --dir "$inst_checkout" --apply 2>&1); then
+    fail "PTY --apply answering n refuses" "$out"
   else
-    pass "PTY --switch answering n refuses"
+    pass "PTY --apply answering n refuses"
   fi
-  assert_not_contains "PTY --switch answering n skips installer" "nix-installer" "$(cat "$calls")"
-  assert_contains "PTY --switch mentions HM_ALLOW_CHROOT_STORE=1" "HM_ALLOW_CHROOT_STORE=1" "$out"
+  assert_not_contains "PTY --apply answering n skips installer" "nix-installer" "$(cat "$calls")"
+  assert_contains "PTY --apply mentions HM_ALLOW_CHROOT_STORE=1" "HM_ALLOW_CHROOT_STORE=1" "$out"
 
-  pty_switch_yes_home=$(make_home)
-  setup_rootless_home "$pty_switch_yes_home"
+  pty_apply_yes_home=$(make_home)
+  setup_rootless_home "$pty_apply_yes_home"
   : >"$calls"
-  out=$(run_pty $'y\n' env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$pty_switch_yes_home" USER=ervin \
-    XDG_CONFIG_HOME="$pty_switch_yes_home/.config" XDG_DATA_HOME="$pty_switch_yes_home/.local/share" \
-    NIX_STATE_DIR="$pty_switch_yes_home/nix-state" \
+  out=$(run_pty $'y\n' env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$pty_apply_yes_home" USER=ervin \
+    XDG_CONFIG_HOME="$pty_apply_yes_home/.config" XDG_DATA_HOME="$pty_apply_yes_home/.local/share" \
+    NIX_STATE_DIR="$pty_apply_yes_home/nix-state" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
-    bash "$INSTALLER" --dir "$inst_checkout" --switch --yes 2>&1) ||
-    fail "PTY --switch answering y installs root and switches" "$out"
+    bash "$INSTALLER" --dir "$inst_checkout" --apply --yes 2>&1) ||
+    fail "PTY --apply answering y installs root and applies" "$out"
   log=$(cat "$calls")
-  assert_contains "PTY --switch answering y runs --daemon installer" "nix-installer --daemon" "$log"
-  assert_contains "PTY --switch answering y hands off to #bootstrap -- --switch --yes" \
-    "nix run $inst_checkout#bootstrap -- --switch --yes" "$log"
+  assert_contains "PTY --apply answering y runs --daemon installer" "nix-installer --daemon" "$log"
+  assert_contains "PTY --apply answering y hands off to #bootstrap -- --apply --yes" \
+    "nix run $inst_checkout#bootstrap -- --apply --yes" "$log"
 
-  # HM_ALLOW_CHROOT_STORE=1 + --switch proceeds seamlessly with zero prompts
+  # HM_ALLOW_CHROOT_STORE=1 + --apply proceeds seamlessly with zero prompts
   allow_chroot_home=$(make_home)
   setup_rootless_home "$allow_chroot_home"
   : >"$calls"
@@ -1052,14 +1206,14 @@ EOF
     NIX_STATE_DIR="$allow_chroot_home/nix-state" \
     HM_ALLOW_CHROOT_STORE=1 \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=lenovo \
-    bash "$INSTALLER" --dir "$inst_checkout" --switch --yes </dev/null 2>&1) ||
-    fail "HM_ALLOW_CHROOT_STORE=1 --switch proceeds" "$out"
+    bash "$INSTALLER" --dir "$inst_checkout" --apply --yes </dev/null 2>&1) ||
+    fail "HM_ALLOW_CHROOT_STORE=1 --apply proceeds" "$out"
   log=$(cat "$calls")
   assert_not_contains "HM_ALLOW_CHROOT_STORE=1 skips installer" "nix-installer" "$log"
-  assert_contains "HM_ALLOW_CHROOT_STORE=1 runs host-mode hm-switch" \
-    "rootless-nix run $inst_checkout#hm-switch -- ervin@lenovo [HM_FLAKE=$inst_checkout]" "$log"
+  assert_contains "HM_ALLOW_CHROOT_STORE=1 runs host-mode hm-apply" \
+    "rootless-nix run $inst_checkout#hm-apply -- ervin@lenovo [HM_FLAKE=$inst_checkout]" "$log"
 
-  echo "Test 16: pre-sourced rootless env on --root --switch clears rootless PATH/NIX_CONFIG and installs host Nix"
+  echo "Test 16: pre-sourced rootless env on --root --apply clears rootless PATH/NIX_CONFIG and installs host Nix"
   presourced_home=$(make_home)
   setup_rootless_home "$presourced_home"
   : >"$calls"
@@ -1069,17 +1223,17 @@ EOF
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
     bash -c '
       . "$XDG_DATA_HOME/nix-rootless/env.sh"
-      exec bash "$0" --dir "$1" --root --switch
+      exec bash "$0" --dir "$1" --root --apply
     ' "$INSTALLER" "$inst_checkout" </dev/null 2>&1) ||
-    fail "pre-sourced rootless --root --switch installs host Nix" "$out"
+    fail "pre-sourced rootless --root --apply installs host Nix" "$out"
   log=$(cat "$calls")
-  assert_contains "pre-sourced rootless --root --switch logs upgrade" \
+  assert_contains "pre-sourced rootless --root --apply logs upgrade" \
     "Upgrading from rootless chroot store (local:///tmp/nix-root)" "$out"
-  assert_contains "pre-sourced rootless --root --switch unsets NIX_CONFIG for installer" \
+  assert_contains "pre-sourced rootless --root --apply unsets NIX_CONFIG for installer" \
     "nix-installer --daemon [NIX_CONFIG=<unset>]" "$log"
-  assert_contains "pre-sourced rootless --root --switch hands off with newly installed nix" \
-    "nix run $inst_checkout#bootstrap -- --switch" "$log"
-  assert_not_contains "pre-sourced rootless --root --switch does not run #bootstrap with rootless-nix" \
+  assert_contains "pre-sourced rootless --root --apply hands off with newly installed nix" \
+    "nix run $inst_checkout#bootstrap -- --apply" "$log"
+  assert_not_contains "pre-sourced rootless --root --apply does not run #bootstrap with rootless-nix" \
     "rootless-nix run $inst_checkout#bootstrap" "$log"
 
   echo "Test 17: load_nix_profile skips readable profiles without nix and falls through"
@@ -1100,10 +1254,10 @@ EOF
     log=$(cat "$calls")
     assert_not_contains "fallthrough skips installer ($bad_profile)" "nix-installer" "$log"
     assert_contains "fallthrough loads next candidate ($bad_profile)" \
-      "rootless-nix run $inst_checkout#hm-preflight" "$log"
+      "rootless-nix run $inst_checkout#hm-plan" "$log"
   done
 
-  echo "Test 18: post-clone chroot --switch upgrades to existing host Nix without reinstalling"
+  echo "Test 18: post-clone chroot --apply upgrades to existing host Nix without reinstalling"
   existing_host_home=$(make_home)
   setup_rootless_home "$existing_host_home"
   mkdir -p "$existing_host_home/host-nix-bin" \
@@ -1132,18 +1286,18 @@ EOF
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
     bash -c '
       . "$XDG_DATA_HOME/nix-rootless/env.sh"
-      exec bash "$0" --dir "$1" --switch
+      exec bash "$0" --dir "$1" --apply
     ' "$INSTALLER" "$inst_checkout" </dev/null 2>&1) ||
-    fail "post-clone chroot --switch reuses existing host Nix" "$out"
+    fail "post-clone chroot --apply reuses existing host Nix" "$out"
   log=$(cat "$calls")
   assert_not_contains "existing host Nix is not reinstalled over" "nix-installer" "$log"
   assert_contains "reports switching to host Nix" "Switched to existing host Nix" "$out"
   assert_contains "hands off using existing host Nix" \
-    "host-nix run $inst_checkout#bootstrap -- --switch" "$log"
+    "host-nix run $inst_checkout#bootstrap -- --apply" "$log"
   assert_not_contains "does not hand off with rootless-nix" \
     "rootless-nix run $inst_checkout#bootstrap" "$log"
 
-  echo "Test 19: DOTS_BOOTSTRAP_CMD adapts missing-Nix and rootless --switch error hints"
+  echo "Test 19: DOTS_BOOTSTRAP_CMD adapts missing-Nix and rootless --apply error hints"
   # 19a. DOTS_BOOTSTRAP_CMD="just bootstrap" on missing-Nix non-TTY
   if out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$(make_home)" USER=ervin \
     DOTS_BOOTSTRAP_CMD="just bootstrap" NIX_STATE_DIR="$work/empty-state" \
@@ -1190,56 +1344,56 @@ EOF
   assert_contains "PTY invalid choice prints just bootstrap hint" \
     "re-run with 'just bootstrap --root' or 'just bootstrap --rootless'" "$out"
 
-  # 19e. Rootless --switch refusal (non-TTY and PTY) under all 3 invocation styles
+  # 19e. Rootless --apply refusal (non-TTY and PTY) under all 3 invocation styles
   rootless_hint_home=$(make_home)
   setup_rootless_home "$rootless_hint_home"
   if out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_hint_home" USER=ervin \
     XDG_CONFIG_HOME="$rootless_hint_home/.config" XDG_DATA_HOME="$rootless_hint_home/.local/share" \
     NIX_STATE_DIR="$rootless_hint_home/nix-state" DOTS_BOOTSTRAP_CMD="just bootstrap" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
-    bash "$INSTALLER" --dir "$inst_checkout" --switch </dev/null 2>&1); then
-    fail "just bootstrap rootless --switch refuses" "$out"
+    bash "$INSTALLER" --dir "$inst_checkout" --apply </dev/null 2>&1); then
+    fail "just bootstrap rootless --apply refuses" "$out"
   else
-    pass "just bootstrap rootless --switch refuses"
+    pass "just bootstrap rootless --apply refuses"
   fi
-  assert_contains "just bootstrap rootless --switch suggests just bootstrap preview and --root --switch" \
-    "Run 'just bootstrap' for dry-run preview, 'just bootstrap --root --switch' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot." "$out"
+  assert_contains "just bootstrap rootless --apply suggests just bootstrap preview and --root --apply" \
+    "Run 'just bootstrap' for dry-run preview, 'just bootstrap --root --apply' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot." "$out"
 
   if out=$(run_pty $'n\n' env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_hint_home" USER=ervin \
     XDG_CONFIG_HOME="$rootless_hint_home/.config" XDG_DATA_HOME="$rootless_hint_home/.local/share" \
     NIX_STATE_DIR="$rootless_hint_home/nix-state" DOTS_BOOTSTRAP_CMD="just bootstrap" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
-    bash "$INSTALLER" --dir "$inst_checkout" --switch 2>&1); then
-    fail "PTY just bootstrap rootless --switch decline fails" "$out"
+    bash "$INSTALLER" --dir "$inst_checkout" --apply 2>&1); then
+    fail "PTY just bootstrap rootless --apply decline fails" "$out"
   else
-    pass "PTY just bootstrap rootless --switch decline fails"
+    pass "PTY just bootstrap rootless --apply decline fails"
   fi
-  assert_contains "PTY just bootstrap rootless --switch decline suggests just bootstrap" \
-    "Aborted --switch on chroot store (local:///tmp/nix-root). Run 'just bootstrap' for dry-run preview, 'just bootstrap --root --switch' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot." "$out"
+  assert_contains "PTY just bootstrap rootless --apply decline suggests just bootstrap" \
+    "Aborted --apply on chroot store (local:///tmp/nix-root). Run 'just bootstrap' for dry-run preview, 'just bootstrap --root --apply' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot." "$out"
 
   if out=$(cd "$REPO_ROOT" && env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_hint_home" USER=ervin \
     XDG_CONFIG_HOME="$rootless_hint_home/.config" XDG_DATA_HOME="$rootless_hint_home/.local/share" \
     NIX_STATE_DIR="$rootless_hint_home/nix-state" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
-    bash nix/bootstrap.sh --dir "$inst_checkout" --switch </dev/null 2>&1); then
-    fail "direct bash nix/bootstrap.sh rootless --switch refuses" "$out"
+    bash nix/bootstrap.sh --dir "$inst_checkout" --apply </dev/null 2>&1); then
+    fail "direct bash nix/bootstrap.sh rootless --apply refuses" "$out"
   else
-    pass "direct bash nix/bootstrap.sh rootless --switch refuses"
+    pass "direct bash nix/bootstrap.sh rootless --apply refuses"
   fi
-  assert_contains "direct bash nix/bootstrap.sh rootless --switch prints bash nix/bootstrap.sh hints" \
-    "Run 'bash nix/bootstrap.sh' for dry-run preview, 'bash nix/bootstrap.sh --root --switch' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot." "$out"
+  assert_contains "direct bash nix/bootstrap.sh rootless --apply prints bash nix/bootstrap.sh hints" \
+    "Run 'bash nix/bootstrap.sh' for dry-run preview, 'bash nix/bootstrap.sh --root --apply' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot." "$out"
 
   if out=$(env -i PATH="$no_nix_stubs:/usr/bin:/bin" HOME="$rootless_hint_home" USER=ervin \
     XDG_CONFIG_HOME="$rootless_hint_home/.config" XDG_DATA_HOME="$rootless_hint_home/.local/share" \
     NIX_STATE_DIR="$rootless_hint_home/nix-state" \
     TEST_CALLS_FILE="$calls" FAKE_UNAME_N=cloudtop.example.test \
-    bash -s -- --dir "$inst_checkout" --switch <"$INSTALLER" 2>&1); then
-    fail "piped stdin rootless --switch refuses" "$out"
+    bash -s -- --dir "$inst_checkout" --apply <"$INSTALLER" 2>&1); then
+    fail "piped stdin rootless --apply refuses" "$out"
   else
-    pass "piped stdin rootless --switch refuses"
+    pass "piped stdin rootless --apply refuses"
   fi
-  assert_contains "piped stdin rootless --switch prints curl | bash hints" \
-    "Run 'curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s --' for dry-run preview, 'curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- --root --switch' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot." "$out"
+  assert_contains "piped stdin rootless --apply prints curl | bash hints" \
+    "Run 'curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s --' for dry-run preview, 'curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- --root --apply' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot." "$out"
 fi
 
 echo "Test 20: bootstrap.sh --help adapts Usage line to DOTS_BOOTSTRAP_CMD, direct script, and piped stdin"

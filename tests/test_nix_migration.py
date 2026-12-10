@@ -1296,7 +1296,7 @@ def test_cloudtop_uses_ervinadrian_and_env_home() -> None:
 
 
 COMPLETIONS_DIR = REPO_ROOT / "nix/completions"
-OWN_COMPLETION_COMMANDS = ("hm-switch", "hm-preflight", "hm-restore-backups", "darwin-switch")
+OWN_COMPLETION_COMMANDS = ("hm-apply", "hm-plan", "hm-restore-backups", "darwin-apply")
 
 
 def test_completions_module_covers_nix_and_home_manager_for_every_shell() -> None:
@@ -1324,7 +1324,7 @@ def test_own_completion_profiles_match_flake_outputs() -> None:
     outputs = set(re.findall(r'"([A-Za-z0-9_-]+@[A-Za-z0-9-]+)" = mkHome', flake))
     assert outputs
     sources = [COMPLETIONS_DIR / "_hm-tools", COMPLETIONS_DIR / "hm-tools.bash"] + [
-        COMPLETIONS_DIR / "fish" / f"{c}.fish" for c in ("hm-switch", "hm-preflight")
+        COMPLETIONS_DIR / "fish" / f"{c}.fish" for c in ("hm-apply", "hm-plan")
     ]
     for source in sources:
         found = set(re.findall(r"[A-Za-z0-9_-]+@[A-Za-z0-9-]+", source.read_text()))
@@ -1338,15 +1338,19 @@ def test_own_bash_completion_suggests_profiles_and_flags() -> None:
     probe = f"""
 set -euo pipefail
 source {shlex_quote(str(script))}
-complete -p hm-switch hm-preflight hm-restore-backups darwin-switch >/dev/null
-COMP_WORDS=(hm-switch ervin@l); COMP_CWORD=1; _dots_hm_switch; echo "1:${{COMPREPLY[*]}}"
-COMP_WORDS=(hm-preflight ervin@lenovo --c); COMP_CWORD=2; _dots_hm_preflight; echo "2:${{COMPREPLY[*]}}"
-COMP_WORDS=(darwin-switch --flake ''); COMP_CWORD=2; _dots_darwin_switch; echo "3:${{COMPREPLY[*]}}"
+complete -p hm-apply hm-plan hm-restore-backups darwin-apply >/dev/null
+COMP_WORDS=(hm-apply ervin@l); COMP_CWORD=1; _dots_hm_apply; echo "1:${{COMPREPLY[*]}}"
+COMP_WORDS=(hm-plan ervin@lenovo --c); COMP_CWORD=2; _dots_hm_plan; echo "2:${{COMPREPLY[*]}}"
+COMP_WORDS=(darwin-apply --flake ''); COMP_CWORD=2; _dots_darwin_apply; echo "3:${{COMPREPLY[*]}}"
+COMP_WORDS=(hm-plan ervin@lenovo --fl); COMP_CWORD=2; _dots_hm_plan; echo "4:${{COMPREPLY[*]}}"
+COMP_WORDS=(darwin-apply --sw); COMP_CWORD=1; _dots_darwin_apply; echo "5:${{COMPREPLY[*]}}"
 """
     out = subprocess.run(["bash", "-c", probe], check=True, capture_output=True, text=True).stdout
     assert "1:ervin@lenovo" in out
     assert "2:--content" in out
     assert "3:.#macbook-apple-silicon" in out
+    assert "4:--flake" in out
+    assert "5:--switch-generation" in out
 
 
 def test_own_zsh_and_fish_completions_parse() -> None:
@@ -1358,11 +1362,11 @@ def test_own_zsh_and_fish_completions_parse() -> None:
     zsh = shutil.which("zsh")
     if zsh:
         subprocess.run([zsh, "-n", str(zsh_comp)], check=True)
-        # Exercise darwin-switch under EXTENDED_GLOB (active in _main_complete) and
+        # Exercise darwin-apply under EXTENDED_GLOB (active in _main_complete) and
         # evaluate the --flake action list the same way zsh _arguments does.
         probe = f"""
 setopt EXTENDED_GLOB
-service=darwin-switch
+service=darwin-apply
 _arguments() {{
   local spec action
   for spec in "$@"; do
@@ -1389,8 +1393,8 @@ source {shlex_quote(str(zsh_comp))}
             "--no-config",
             "-c",
             (
-                f"source {shlex_quote(str(COMPLETIONS_DIR / 'fish' / 'hm-switch.fish'))}; "
-                "complete -C 'hm-switch '"
+                f"source {shlex_quote(str(COMPLETIONS_DIR / 'fish' / 'hm-apply.fish'))}; "
+                "complete -C 'hm-apply '"
             ),
         ],
         check=True,

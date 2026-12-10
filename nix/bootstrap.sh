@@ -5,10 +5,10 @@
 # (or host-mode dots-bootstrap.sh on a rootless chroot store).
 #
 #   curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- --root
-#   curl -fsSL .../nix/bootstrap.sh | bash -s -- --root --switch
+#   curl -fsSL .../nix/bootstrap.sh | bash -s -- --root --apply
 #
 # Every option not listed below is forwarded to `nix run .#bootstrap`
-# (--profile NAME, --switch, --yes). Without --switch the handoff
+# (--profile NAME, --apply, --yes). Without --apply the handoff
 # only builds and previews; nothing is activated.
 set -euo pipefail
 
@@ -30,7 +30,7 @@ Options:
   --branch NAME          Branch to clone (default: main)
   --repo URL             Repository URL (default: GitHub HTTPS)
   --root                 Install persistent multi-user /nix via the official
-                         installer when Nix is missing (or upgrade for --switch)
+                         installer when Nix is missing (or upgrade for --apply)
   --rootless             Install rootless Nix CLI into
                          ~/.local/share/nix-rootless when Nix is missing
                          (Linux only; no sudo)
@@ -43,12 +43,12 @@ Environment:
 When Nix (root or rootless) is already present, bootstrap proceeds without
 prompts. When Nix is missing, an interactive terminal prompts for root vs
 rootless; non-interactive runs require --root, --rootless, --install-mode, or
-NIX_INSTALL_MODE. With --switch on a rootless chroot store, upgrading to
+NIX_INSTALL_MODE. With --apply on a rootless chroot store, upgrading to
 persistent multi-user /nix requires --root or interactive confirmation (unless
 HM_ALLOW_CHROOT_STORE=1).
 
 Bootstrap options forwarded to `nix run .#bootstrap`:
-  --profile NAME, --switch, --yes
+  --profile NAME, --apply, --yes
 USAGE
 }
 
@@ -62,7 +62,7 @@ repo_url=${DOTS_REPO_URL:-https://github.com/ervinpopescu/dots.git}
 branch=${DOTS_BRANCH:-main}
 branch_given=0
 dots_dir=${DOTS_DIR:-}
-want_switch=0
+want_apply=0
 cli_install_mode=
 forward=()
 
@@ -120,16 +120,16 @@ while (($#)); do
     --)
       shift
       while (($#)); do
-        if [[ $1 == --switch ]]; then
-          want_switch=1
+        if [[ $1 == --apply ]]; then
+          want_apply=1
         fi
         forward+=("$1")
         shift
       done
       ;;
     *)
-      if [[ $1 == --switch ]]; then
-        want_switch=1
+      if [[ $1 == --apply ]]; then
+        want_apply=1
       fi
       forward+=("$1")
       shift
@@ -141,8 +141,8 @@ install_mode=${cli_install_mode:-${NIX_INSTALL_MODE:-}}
 if [[ -n $install_mode && $install_mode != root && $install_mode != rootless ]]; then
   die "invalid NIX_INSTALL_MODE '$install_mode' (expected 'root' or 'rootless')"
 fi
-if [[ $install_mode == rootless ]] && ((want_switch)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]]; then
-  die "--rootless cannot be combined with --switch (Home Manager activation requires persistent /nix; run '$invoke_cmd --root --switch', omit --switch for a rootless preview, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot)"
+if [[ $install_mode == rootless ]] && ((want_apply)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]]; then
+  die "--rootless cannot be combined with --apply (Home Manager activation requires persistent /nix; run '$invoke_cmd --root --apply', omit --apply for a rootless preview, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot)"
 fi
 
 : "${HOME:?HOME must be set}"
@@ -333,7 +333,7 @@ install_nix() {
     if [[ -t 0 ]]; then
       printf '%s\n' \
         "Nix is not installed. Choose an install mode:" \
-        "  1) Root (multi-user /nix via official installer; requires sudo, supports --switch)" \
+        "  1) Root (multi-user /nix via official installer; requires sudo, supports --apply)" \
         "  2) Rootless (~/.local/share/nix-rootless; no sudo, Linux previews/CLI)" >&2
       printf 'Selection [1/2]: ' >&2
       choice=
@@ -421,7 +421,7 @@ if [[ -r $dots_dir/nix/scripts/lib-chroot-store.sh ]]; then
 fi
 
 store=$(nix --extra-experimental-features nix-command config show store 2>/dev/null || true)
-if ((want_switch)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]] &&
+if ((want_apply)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]] &&
   declare -F is_chroot_store >/dev/null 2>&1 && is_chroot_store "$store"; then
   rootless_bin=${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/bin
   strip_path_dir "$rootless_bin"
@@ -430,8 +430,8 @@ if ((want_switch)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]] &&
   if command -v nix >/dev/null 2>&1 || load_nix_profile --host-only; then
     switched_existing=1
   else
-    chroot_actions="Run '$invoke_cmd' for dry-run preview, '$invoke_cmd --root --switch' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot."
-    chroot_msg="Home Manager --switch requires persistent /nix: on a bare chroot store ($store), symlinks created in \$HOME pointing to /nix/store/... dangle outside Nix's mount namespace. $chroot_actions"
+    chroot_actions="Run '$invoke_cmd' for dry-run preview, '$invoke_cmd --root --apply' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot."
+    chroot_msg="Home Manager --apply requires persistent /nix: on a bare chroot store ($store), symlinks created in \$HOME pointing to /nix/store/... dangle outside Nix's mount namespace. $chroot_actions"
     if [[ $install_mode == root ]]; then
       log "Upgrading from rootless chroot store ($store) to persistent multi-user Nix"
       run_multiuser_installer
@@ -445,7 +445,7 @@ if ((want_switch)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]] &&
           run_multiuser_installer
           ;;
         *)
-          die "Aborted --switch on chroot store ($store). $chroot_actions"
+          die "Aborted --apply on chroot store ($store). $chroot_actions"
           ;;
       esac
     else

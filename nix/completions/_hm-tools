@@ -1,21 +1,23 @@
-#compdef hm-switch hm-preflight hm-restore-backups darwin-switch
+#compdef hm-apply hm-plan hm-restore-backups darwin-apply
 # zsh completion for the dots Home Manager / nix-darwin wrappers.
 
 local -a profiles
 profiles=(ervin@lenovo ervinadrian@cloudtop ervin@hp ervin@aslan ervin@macbook-apple-silicon)
 
 case $service in
-hm-switch)
+hm-apply)
   _arguments \
     "1:profile:(${profiles[*]})" \
+    '--flake[flake checkout directory]:path:_directories' \
     '--rollback[roll back to the previous generation]' \
     '--impure[allow impure evaluation]' \
     '--show-trace[show evaluation traces]' \
     '-v[verbose output]'
   ;;
-hm-preflight)
+hm-plan)
   _arguments \
     "1:profile:(${profiles[*]})" \
+    '--flake[flake checkout directory]:path:_directories' \
     '--content[print unified text diffs (may reveal secrets)]' \
     '--yes[skip the --content confirmation]' \
     '--impure[allow impure evaluation]' \
@@ -28,10 +30,11 @@ hm-restore-backups)
     '3:new generation:_files -/' \
     '4:managed generation:_files -/'
   ;;
-darwin-switch)
+darwin-apply)
   _arguments \
     '--flake[flake reference]:flake:(".#macbook-apple-silicon")' \
     '--rollback[roll back to the previous generation]' \
+    '(-G --switch-generation)'{-G,--switch-generation}'[switch to a specific generation]:generation:' \
     '--impure[allow impure evaluation]' \
     '--show-trace[show evaluation traces]'
   ;;

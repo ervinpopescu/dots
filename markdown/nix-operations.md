@@ -42,14 +42,15 @@ There is no Intel MacBook output.
 
 ### One-command bootstrap
 
-`nix/bootstrap.sh` (and `just bootstrap`) automates the manual steps below:
+`nix/bootstrap.sh` (and `just plan` / `just apply`) automates the manual steps
+below:
 
 - When Nix (root or rootless) is already installed, it proceeds seamlessly with
   zero prompts (preferring host `/nix` over rootless `~/.local/share/nix-rootless`
   when both exist).
 - When Nix is missing on an interactive terminal, it prompts to choose between:
   - `1) Root`: multi-user `/nix` via the official installer (requires `sudo`,
-    supports `--switch`).
+    supports `--apply`).
   - `2) Rootless`: static Nix CLI into `~/.local/share/nix-rootless` with
     `store = local://~/.local/share/nix-root` (Linux only, no `sudo`, suitable
     for dry-run previews and CLI tools).
@@ -59,9 +60,10 @@ There is no Intel MacBook output.
   repository to `~/src/dots` (or reuses the checkout it runs from), and hands
   off to `nix run .#bootstrap` (or host-mode `dots-bootstrap.sh` on a rootless
   chroot store).
-- Passing `--switch` on a host with only rootless Nix never invokes `sudo`
-  silently: it prompts for confirmation on a TTY, or requires `--root --switch`
-  (or `HM_ALLOW_CHROOT_STORE=1` when `/nix/store` is persistently mounted).
+- Passing `--apply` (or running `just apply`) on a host with only rootless Nix
+  never invokes `sudo` silently: it prompts for confirmation on a TTY, or
+  requires `--root --apply` (or `HM_ALLOW_CHROOT_STORE=1` when `/nix/store` is
+  persistently mounted).
 
 ```bash
 # Interactive terminal: prompts for root vs rootless when Nix is missing
@@ -76,17 +78,17 @@ curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstra
 From an existing checkout, run the host-aware step directly:
 
 ```bash
-nix run .#bootstrap                    # detect profile, build, preflight only
-nix run .#bootstrap -- --switch        # then activate Home Manager / nix-darwin
+nix run .#bootstrap                    # detect profile, build, plan only
+nix run .#bootstrap -- --apply         # then activate Home Manager / nix-darwin
 nix run .#bootstrap -- --profile hp    # override detection
 ```
 
 The profile comes from `--profile`, the existing chezmoi `machine` setting, the
 host (`lenovo`, `hp`, `aslan`, `cloudtop`, or Apple Silicon for the MacBook), or
 the Linux `USER=ervinadrian` Cloudtop fallback (pass `--profile` when none of
-those match). Without `--switch` nothing is activated. Activation asks for
+those match). Without `--apply` nothing is activated. Activation asks for
 confirmation unless `--yes` is given. The first MacBook switch uses the
-`darwin-rebuild` pinned in `flake.lock`; later switches use `darwin-switch`.
+`darwin-rebuild` pinned in `flake.lock`; later applies use `darwin-apply`.
 Take backups first as described in the steps below.
 
 ### Manual steps
@@ -155,16 +157,16 @@ not activate it:
 ```bash
 nix flake check --all-systems --no-build
 nix build '.#homeConfigurations."ervin@lenovo".activationPackage'
-nix run .#hm-preflight -- ervin@lenovo
+nix run .#hm-plan -- ervin@lenovo
 ```
 
-`hm-preflight` reports path-level `ADD`, `CHANGE`, `COLLISION`, and `REMOVE`
+`hm-plan` reports path-level `ADD`, `CHANGE`, `COLLISION`, and `REMOVE`
 operations without activation. It intentionally does not print file contents by
 default. To request unified text diffs, acknowledge that existing local files
 may contain secrets:
 
 ```bash
-nix run .#hm-preflight -- ervin@lenovo --content
+nix run .#hm-plan -- ervin@lenovo --content
 ```
 
 Substitute `lenovo` with `hp` or `aslan` for those Linux hosts. On Cloudtop,
@@ -184,16 +186,16 @@ On the Apple Silicon MacBook, build without activation:
 nix build --no-link .#darwinConfigurations.macbook-apple-silicon.system
 ```
 
-After the first successful switch, use `darwin-switch` from the installed profile.
+After the first successful switch, use `darwin-apply` from the installed profile.
 
 ## First Home Manager activation
 
 Home Manager stops before changing anything when a managed file already exists.
 The preferred response is to inspect that file and migrate any wanted settings.
-After reviewing `hm-preflight`, use the repository's pinned switch wrapper:
+After reviewing `hm-plan`, use the repository's pinned apply wrapper:
 
 ```bash
-nix run .#hm-switch -- ervin@lenovo
+nix run .#hm-apply -- ervin@lenovo
 ```
 
 The wrapper uses Home Manager's custom backup command rather than an unmanaged
@@ -208,23 +210,22 @@ Cloudtop must run the same operation as its intended account. The wrapper adds
 
 ```bash
 test -n "$HOME" && test -d "$HOME"
-nix run .#hm-preflight -- ervinadrian@cloudtop
-nix run .#hm-switch -- ervinadrian@cloudtop
+nix run .#hm-plan -- ervinadrian@cloudtop
+nix run .#hm-apply -- ervinadrian@cloudtop
 ```
 
 If Nix uses a rootless chroot store (`store = ...` without a host `/nix`),
-`just bootstrap` (dry-run) and `just preflight <profile>` pre-build the
-activation package in the outer host namespace before entering `nix run`,
-avoiding Linux's nested-namespace build restriction. Direct `nix run
-.#hm-preflight` cannot run an inner `nix build` inside a diverted/chroot store
-and requires `--generation <path>` from an outer `nix build --no-link
---print-out-paths`. Passing `--switch` to `just bootstrap` or `nix/bootstrap.sh`
-on a rootless chroot store never runs `sudo` silently: it prompts on an
-interactive TTY to install persistent multi-user `/nix`, or requires
-`--root --switch` (or `HM_ALLOW_CHROOT_STORE=1` when `/nix/store` is
-persistently mounted via `nix-user-chroot`); `hm-switch` itself refuses
-activation on chroot stores so symlinks in `$HOME` do not dangle once `nix`
-exits.
+`just plan` (host dry-run) and `just plan <profile>` pre-build the activation
+package in the outer host namespace before entering `nix run`, avoiding Linux's
+nested-namespace build restriction. Direct `nix run .#hm-plan` cannot run an
+inner `nix build` inside a diverted/chroot store and requires `--generation
+<path>` from an outer `nix build --no-link --print-out-paths`. Passing `--apply`
+to `just apply` or `nix/bootstrap.sh` on a rootless chroot store never runs
+`sudo` silently: it prompts on an interactive TTY to install persistent
+multi-user `/nix`, or requires `--root --apply` (or `HM_ALLOW_CHROOT_STORE=1`
+when `/nix/store` is persistently mounted via `nix-user-chroot`); `hm-apply`
+itself refuses activation on chroot stores so symlinks in `$HOME` do not dangle
+once `nix` exits.
 
 After each successful Linux activation, verify the managed commands and agent
 files without changing authentication state:
@@ -235,7 +236,7 @@ systemctl --user status --no-pager
 ```
 
 Every generation created by this repository defers collision restoration during
-forward activation. The `hm-switch` process remains available across the
+forward activation. The `hm-apply` process remains available across the
 activation and explicitly requests restoration after a rollback, including when
 rolling back to a generation that predates the hook. Restoration reads every
 backup manifest and restores a backup only when its original path is absent. If
@@ -244,7 +245,7 @@ there—the backup is retained and never overwrites it.
 
 ```bash
 home-manager generations
-nix run .#hm-switch -- ervin@lenovo --rollback
+nix run .#hm-apply -- ervin@lenovo --rollback
 ```
 
 The first-ever Home Manager generation has no preceding generation, so it
@@ -258,7 +259,7 @@ hm-restore-backups
 
 ## Apple Silicon MacBook activation and rollback
 
-First build and run `hm-preflight` as above. The nix-darwin Home Manager module
+First build and run `hm-plan` as above. The nix-darwin Home Manager module
 uses the same manifest-recording backup command automatically; it does not use
 the standalone `-b` option.
 
@@ -268,16 +269,16 @@ sudo nix --extra-experimental-features "nix-command flakes" run \
   switch --flake .#macbook-apple-silicon
 ```
 
-After bootstrap, use the installed wrapper for every switch and rollback:
+After bootstrap, use the installed wrapper for every apply and rollback:
 
 ```bash
-darwin-switch --flake .#macbook-apple-silicon
+darwin-apply --flake .#macbook-apple-silicon
 sudo darwin-rebuild --list-generations
-darwin-switch --rollback
+darwin-apply --rollback
 ```
 
 The nix-darwin activation records the actual old and new Darwin system paths,
-and `darwin-switch` runs restoration after the rebuild returns. The wrapper
+and `darwin-apply` runs restoration after the rebuild returns. The wrapper
 therefore remains able to restore an eligible backup when the target generation
 predates the restore hook. As on Linux, the first-ever generation has no earlier
 generation to roll back to.
@@ -308,16 +309,16 @@ transmission:
 ```
 
 Home Manager treats the Transmission settings symlink as a normal managed path,
-so `hm-preflight` reports any existing file before activation and the manifest
+so `hm-plan` reports any existing file before activation and the manifest
 backup mechanism preserves a collision. The rendered secret remains in the
 runtime sops directory rather than the Nix store. To deliberately adopt the
-Nix-generated settings, stop Transmission, inspect the preflight, and activate
+Nix-generated settings, stop Transmission, inspect the plan, and activate
 with the repository wrapper:
 
 ```bash
 systemctl --user stop transmission
-nix run .#hm-preflight -- ervin@lenovo
-nix run .#hm-switch -- ervin@lenovo
+nix run .#hm-plan -- ervin@lenovo
+nix run .#hm-apply -- ervin@lenovo
 ```
 
 Then validate:
@@ -441,7 +442,7 @@ which includes the `chezmoi-parity`, `rendered-shells`, and
 
 | Symptom                                        | Safe response                                                                                                          |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Existing file blocks Home Manager              | Inspect it with `hm-preflight`, then use `hm-switch` so any collision is recorded in the manifest.                     |
+| Existing file blocks Home Manager              | Inspect it with `hm-plan`, then use `hm-apply` so any collision is recorded in the manifest.                           |
 | Cloudtop resolves `/nonexistent/cloudtop-home` | You omitted `--impure`, or `$HOME` is unset. Stop and fix the invoking account/environment.                            |
 | `sops` cannot decrypt Lenovo secrets           | Confirm the identity path, permissions, recipient in `.sops.yaml`, and encrypted file before switching.                |
 | A package collision occurs                     | Do not force activation. Remove the duplicate ownership intentionally; pacman/Nix overlap is not an automatic handoff. |

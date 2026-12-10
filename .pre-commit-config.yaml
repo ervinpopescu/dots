@@ -42,7 +42,7 @@ repos:
           builtins.currentSystem); nix build
           ".#checks.${system}.home-manager-backup-restore" --no-link'
         pass_filenames: false
-        files: ^(\.pre-commit-config\.yaml|flake\.(nix|lock)|nix/home/profiles/(common|legacy-static)\.nix|nix/lib/home-manager-tools\.nix|nix/scripts/(darwin-switch|hm-(backup-collision|check-collisions|link-no-clobber|preflight|restore-collisions|rm-no-clobber|switch))\.sh|nix/scripts/hm-rename-no-replace\.c)$
+        files: ^(\.pre-commit-config\.yaml|flake\.(nix|lock)|nix/home/profiles/(common|legacy-static)\.nix|nix/lib/home-manager-tools\.nix|nix/scripts/(darwin-apply|hm-(apply|backup-collision|check-collisions|link-no-clobber|plan|restore-collisions|rm-no-clobber))\.sh|nix/scripts/hm-rename-no-replace\.c)$
       - id: rendered-shellcheck
         name: ShellCheck rendered executable templates
         language: system

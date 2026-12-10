@@ -8,7 +8,7 @@ make package defaults, runtime state, or an unverified duplicate authoritative.
 
 1. Make a change in a dedicated dots worktree and feature branch.
 2. Review the source diff and run the relevant repository checks.
-3. Preview Home Manager changes with `nix run .#hm-preflight -- <profile>`, or
+3. Preview Home Manager changes with `nix run .#hm-plan -- <profile>`, or
    preview legacy chezmoi and system changes with `chezmoi-dry-apply` or
    `system-deploy.sh --dry-run`.
 4. Deploy only the reviewed source through the approved Home Manager /

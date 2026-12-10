@@ -34,6 +34,6 @@ for source in "$@"; do
 done
 
 if ((collision_count > 0)); then
-  echo "Run activation through hm-switch so collisions are backed up." >&2
+  echo "Run activation through hm-apply so collisions are backed up." >&2
   exit 1
 fi
