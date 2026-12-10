@@ -1,3 +1,17 @@
+{{ if .is_linux -}}
+if [ -r /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then
+  . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+elif [ -r "$HOME/.nix-profile/etc/profile.d/nix.sh" ]; then
+  . "$HOME/.nix-profile/etc/profile.d/nix.sh"
+elif [ -r "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh" ]; then
+  . "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh"
+fi
+if [ -r "$HOME/.nix-profile/etc/profile.d/hm-session-vars.sh" ]; then
+  . "$HOME/.nix-profile/etc/profile.d/hm-session-vars.sh"
+elif [ -r "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profile/etc/profile.d/hm-session-vars.sh" ]; then
+  . "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profile/etc/profile.d/hm-session-vars.sh"
+fi
+{{ end -}}
 typeset -U path PATH
 path=(
 {{ if .is_cloudtop -}}
