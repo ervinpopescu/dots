@@ -39,6 +39,8 @@ Options:
 Environment:
   NIX_INSTALL_MODE       Fallback install mode (root or rootless); CLI flags
                          take precedence.
+  NIX_FIRST_BUILD_UID,   Override Linux multi-user build UID base and GID
+  NIX_BUILD_GROUP_ID     (auto-selected when unset)
 
 When Nix (root or rootless) is already present, bootstrap proceeds without
 prompts. When Nix is missing, an interactive terminal prompts for root vs
@@ -207,7 +209,93 @@ maybe_init_host_store() {
   fi
 }
 
+configure_linux_build_ids() {
+  local user_count=${NIX_USER_COUNT:-32}
+  if [[ ! $user_count =~ ^[1-9][0-9]*$ ]]; then
+    return 0
+  fi
+
+  if [[ -z ${NIX_BUILD_GROUP_ID:-} ]]; then
+    local existing_group existing_gid
+    existing_group=$(getent group nixbld 2>/dev/null || true)
+    if [[ -n $existing_group ]]; then
+      existing_gid=$(awk -F: 'NR==1 {print $3}' <<<"$existing_group")
+      if [[ $existing_gid =~ ^[0-9]+$ ]] && ((10#$existing_gid != 30000)); then
+        export NIX_BUILD_GROUP_ID=$existing_gid
+        log "Reusing existing nixbld group (NIX_BUILD_GROUP_ID=$existing_gid)"
+      fi
+    else
+      local gid=30000
+      while ((gid <= 59999)); do
+        if ! getent group "$gid" >/dev/null 2>&1; then
+          if ((gid != 30000)); then
+            export NIX_BUILD_GROUP_ID=$gid
+            log "Default Nix build GID 30000 is in use; using NIX_BUILD_GROUP_ID=$gid"
+          fi
+          break
+        fi
+        gid=$((gid + 1))
+      done
+      if ((gid > 59999)); then
+        die "No free Nix build GID found in 30000-59999; set NIX_BUILD_GROUP_ID explicitly"
+      fi
+    fi
+  fi
+
+  if [[ -z ${NIX_FIRST_BUILD_UID:-} ]]; then
+    local existing_entry existing_base
+    existing_entry=$(getent passwd nixbld1 2>/dev/null || true)
+    if [[ -n $existing_entry ]]; then
+      existing_base=$(awk -F: 'NR==1 {print $3}' <<<"$existing_entry")
+      if [[ ! $existing_base =~ ^[0-9]+$ ]]; then
+        die "Unexpected UID '$existing_base' for existing nixbld1 user; set NIX_FIRST_BUILD_UID explicitly"
+      fi
+      local i uid entry entry_name
+      for ((i = 1; i <= user_count; i++)); do
+        uid=$((10#$existing_base + i - 1))
+        entry=$(getent passwd "$uid" 2>/dev/null || true)
+        if [[ -n $entry ]]; then
+          entry_name=${entry%%:*}
+          if [[ $entry_name != "nixbld$i" ]]; then
+            die "Existing nixbld1 (UID $existing_base) conflicts with UID $uid ($entry_name); remove partial nixbld* users (userdel) and re-run so bootstrap can pick a free UID range, or pass NIX_FIRST_BUILD_UID"
+          fi
+        fi
+      done
+      if ((10#$existing_base != 30001)); then
+        export NIX_FIRST_BUILD_UID=$existing_base
+        log "Reusing existing nixbld1 UID range (NIX_FIRST_BUILD_UID=$existing_base)"
+      fi
+    else
+      local base=30001 max_base=$((59999 - user_count + 1)) offset conflict found=0
+      while ((base <= max_base)); do
+        conflict=0
+        for ((offset = 0; offset < user_count; offset++)); do
+          if getent passwd "$((base + offset))" >/dev/null 2>&1; then
+            base=$((base + offset + 1))
+            conflict=1
+            break
+          fi
+        done
+        if ((!conflict)); then
+          found=1
+          break
+        fi
+      done
+      if ((!found)); then
+        die "No contiguous block of $user_count free UIDs found in 30001-59999; set NIX_FIRST_BUILD_UID explicitly"
+      fi
+      if ((base != 30001)); then
+        export NIX_FIRST_BUILD_UID=$base
+        log "Default Nix build UID range 30001-$((30001 + user_count - 1)) has collisions; using NIX_FIRST_BUILD_UID=$base"
+      fi
+    fi
+  fi
+}
+
 run_multiuser_installer() {
+  if [[ $(uname -s) == Linux ]] && command -v getent >/dev/null 2>&1; then
+    configure_linux_build_ids
+  fi
   log "Installing Nix (official multi-user installer)"
   local rc=0
   _nix_installer=$(mktemp)
