@@ -36,46 +36,10 @@ esac
 : "${NIX_BIN:?NIX_BIN must be set by the Nix wrapper}"
 : "${HOME:?HOME must be set}"
 
-is_chroot_store() {
-  local store=${1:-}
-  local path query param root_val
-  local -a params=()
-
-  [[ -n $store ]] || return 1
-
-  case "$store" in
-    /*)
-      path=${store%%\?*}
-      [[ $path != / ]] && return 0
-      ;;
-    local:///*)
-      path=${store#local://}
-      path=${path%%\?*}
-      [[ $path != / ]] && return 0
-      ;;
-    local\?* | local://\?*) ;;
-    *)
-      return 1
-      ;;
-  esac
-
-  if [[ $store == *\?* ]]; then
-    query=${store#*\?}
-    if [[ -n $query ]]; then
-      IFS='&' read -ra params <<<"$query" || true
-      for param in "${params[@]}"; do
-        if [[ $param == root=* ]]; then
-          root_val=${param#root=}
-          if [[ -n $root_val && $root_val != / && $root_val != %2F && $root_val != %2f ]]; then
-            return 0
-          fi
-        fi
-      done
-    fi
-  fi
-
-  return 1
-}
+if ! declare -F is_chroot_store >/dev/null 2>&1; then
+  # shellcheck disable=SC1091
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-chroot-store.sh"
+fi
 
 ensure_profile_dir() {
   local state_home nix_state_dir current_user user_profiles_dir global_profiles_dir
@@ -97,7 +61,7 @@ if [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]]; then
 hm-switch: refusing activation with Nix chroot store: $nix_store
 Home Manager creates symlinks in \$HOME targeting /nix/store/..., which only
 exists inside nix's temporary mount namespace and becomes dangling once nix exits.
-Dry-run preview (just bootstrap / hm-preflight) works with a chroot store;
+Dry-run preview (just bootstrap / just preflight) works with a chroot store;
 activation requires a persistent host /nix installation (or set
 HM_ALLOW_CHROOT_STORE=1 if /nix/store is persistently mounted on the host).
 EOF
