@@ -110,6 +110,7 @@ let
       export HM_BACKUP_COMMAND="''${HM_BACKUP_COMMAND:-${backupCollisionForActivation}/bin/hm-backup-collision-for-activation}"
       export HM_RESTORE_COMMAND="''${HM_RESTORE_COMMAND:-${restoreCollisions}/bin/hm-restore-backups}"
       export NIX_BIN="''${NIX_BIN:-${pkgs.nix}/bin/nix}"
+      ${builtins.readFile ../scripts/lib-chroot-store.sh}
       ${builtins.readFile ../scripts/hm-switch.sh}
     '';
   };
@@ -142,6 +143,7 @@ let
     text = ''
       export NIX_BIN="''${NIX_BIN:-${pkgs.nix}/bin/nix}"
       export HM_STORE_DIR="''${HM_STORE_DIR:-${builtins.storeDir}}"
+      ${builtins.readFile ../scripts/lib-chroot-store.sh}
       ${builtins.readFile ../scripts/hm-preflight.sh}
     '';
   };
@@ -549,7 +551,7 @@ let
       NIX_BIN="$TMPDIR/fake-nix" \
       HM_STORE_DIR=/nix/store \
       PREFLIGHT_GENERATED_SKILLS="$TMPDIR/generated-skills" \
-      bash ${../scripts/hm-preflight.sh} test-profile
+      ${preflight}/bin/hm-preflight test-profile
     )
     case "$preflight_output" in
       *"COLLISION $preflight_home/.agents/skills"*) ;;
@@ -584,7 +586,7 @@ let
       NIX_BIN="$TMPDIR/fake-nix" \
       HM_STORE_DIR=/nix/store \
       PREFLIGHT_GENERATED_SKILLS="$TMPDIR/generated-skills" \
-      bash ${../scripts/hm-preflight.sh} ervinadrian@cloudtop
+      ${preflight}/bin/hm-preflight ervinadrian@cloudtop
     )
     case "$cloudtop_preflight_output" in
       *"INITIALIZE $preflight_home/.config/VSCodium/User/settings.json"*) ;;
@@ -600,7 +602,7 @@ let
       NIX_BIN="$TMPDIR/fake-nix" \
       HM_STORE_DIR=/nix/store \
       PREFLIGHT_GENERATED_SKILLS="$TMPDIR/generated-skills" \
-      bash ${../scripts/hm-preflight.sh} ervin@lenovo
+      ${preflight}/bin/hm-preflight ervin@lenovo
     )
     case "$lenovo_preflight_output" in
       *"INITIALIZE $preflight_home/.config/VSCodium/User/settings.json"*) ;;

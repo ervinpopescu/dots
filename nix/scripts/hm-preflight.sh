@@ -3,16 +3,23 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-usage: hm-preflight PROFILE [--content] [--yes] [NIX_BUILD_OPTION...]
+usage: hm-preflight PROFILE [--content] [--yes] [--generation PATH] [NIX_BUILD_OPTION...]
 
 Shows path-level additions, changes, collisions, and removals without activation.
 --content prints unified text diffs and may reveal local secrets; it requires an
 interactive confirmation unless --yes is also supplied.
+--generation PATH diffs an already-built activation package instead of running
+nix build (cannot be combined with extra NIX_BUILD_OPTION arguments).
 
 Set HM_FLAKE to use a flake path other than the current directory.
 USAGE
   exit 2
 }
+
+if ! declare -F is_chroot_store >/dev/null 2>&1; then
+  # shellcheck disable=SC1091
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-chroot-store.sh"
+fi
 
 [[ $# -ge 1 ]] || usage
 case "$1" in
@@ -32,14 +39,51 @@ esac
 
 show_content=0
 assume_yes=0
+prebuilt_generation=
+has_generation=0
 nix_options=()
-for option in "$@"; do
-  case "$option" in
-    --content) show_content=1 ;;
-    --yes) assume_yes=1 ;;
-    *) nix_options+=("$option") ;;
+while (($#)); do
+  case "$1" in
+    --content)
+      show_content=1
+      shift
+      ;;
+    --yes)
+      assume_yes=1
+      shift
+      ;;
+    --generation)
+      [[ $# -ge 2 && -n $2 ]] || {
+        echo "--generation requires a non-empty path" >&2
+        exit 2
+      }
+      prebuilt_generation=$2
+      has_generation=1
+      shift 2
+      ;;
+    --generation=*)
+      prebuilt_generation=${1#--generation=}
+      if [[ -z $prebuilt_generation ]]; then
+        echo "--generation requires a non-empty path" >&2
+        exit 2
+      fi
+      has_generation=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      ;;
+    *)
+      nix_options+=("$1")
+      shift
+      ;;
   esac
 done
+
+if ((has_generation && ${#nix_options[@]} > 0)); then
+  echo "--generation cannot be combined with extra nix build options: ${nix_options[*]}" >&2
+  exit 2
+fi
 
 if ((show_content && !assume_yes)); then
   if [[ ! -t 0 ]]; then
@@ -57,21 +101,76 @@ if ((show_content && !assume_yes)); then
   esac
 fi
 
-: "${NIX_BIN:?NIX_BIN must be set by the Nix wrapper}"
+if [[ ${HM_PREFLIGHT_HOST:-0} == 1 ]]; then
+  nix_bin=${NIX_BIN:-nix}
+  flake=${HM_FLAKE:-.}
+  forward_flags=()
+  if ((show_content)); then
+    forward_flags+=(--content --yes)
+  elif ((assume_yes)); then
+    forward_flags+=(--yes)
+  fi
+  if ((has_generation)); then
+    exec env -u HM_PREFLIGHT_HOST "$nix_bin" run "$flake#hm-preflight" -- \
+      "$profile" --generation "$prebuilt_generation" \
+      ${forward_flags[@]+"${forward_flags[@]}"}
+  fi
+  attribute="$flake#homeConfigurations.\"$profile\".activationPackage"
+  build_options=(build --no-link --print-out-paths)
+  case "$profile" in
+    *@cloudtop) build_options+=(--impure) ;;
+  esac
+  build_options+=(${nix_options[@]+"${nix_options[@]}"} "$attribute")
+  generation=$("$nix_bin" "${build_options[@]}")
+  if [[ -z $generation || $generation == *$'\n'* ]]; then
+    echo "expected a single activation package path from nix build, got: ${generation:-<empty>}" >&2
+    exit 1
+  fi
+  exec env -u HM_PREFLIGHT_HOST "$nix_bin" run "$flake#hm-preflight" -- \
+    "$profile" --generation "$generation" \
+    ${forward_flags[@]+"${forward_flags[@]}"}
+fi
+
 : "${HM_STORE_DIR:?HM_STORE_DIR must be set by the Nix wrapper}"
 : "${HOME:?HOME must be set}"
-flake=${HM_FLAKE:-.}
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
-generation="$work/generation"
-attribute="$flake#homeConfigurations.\"$profile\".activationPackage"
 
-build_options=(build "$attribute" --out-link "$generation")
-case "$profile" in
-  *@cloudtop) build_options+=(--impure) ;;
-esac
-build_options+=("${nix_options[@]}")
-"$NIX_BIN" "${build_options[@]}"
+if ((has_generation)); then
+  generation=$prebuilt_generation
+else
+  : "${NIX_BIN:?NIX_BIN must be set by the Nix wrapper}"
+  flake=${HM_FLAKE:-.}
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  generation="$work/generation"
+  attribute="$flake#homeConfigurations.\"$profile\".activationPackage"
+
+  build_options=(build "$attribute" --out-link "$generation")
+  case "$profile" in
+    *@cloudtop) build_options+=(--impure) ;;
+  esac
+  build_options+=(${nix_options[@]+"${nix_options[@]}"})
+  rc=0
+  "$NIX_BIN" "${build_options[@]}" || rc=$?
+  if ((rc != 0)); then
+    nix_store=$("$NIX_BIN" --extra-experimental-features nix-command config show store 2>/dev/null || true)
+    if is_chroot_store "$nix_store"; then
+      impure_flag=
+      case "$profile" in
+        *@cloudtop) impure_flag=' --impure' ;;
+      esac
+      cat >&2 <<EOF
+hm-preflight: hint: if nix build failed with a diverted-store kernel namespace error
+for chroot store ($nix_store), pre-build outside nix run instead:
+  just preflight $profile
+  just bootstrap
+Or build in the outer namespace and pass --generation:
+  gen=\$(nix build --no-link --print-out-paths$impure_flag '$attribute')
+  nix run '$flake#hm-preflight' -- '$profile' --generation "\$gen"
+EOF
+    fi
+    exit "$rc"
+  fi
+fi
 
 if [[ ! -d "$generation/home-files" ]]; then
   echo "activation package has no home-files tree: $generation" >&2
