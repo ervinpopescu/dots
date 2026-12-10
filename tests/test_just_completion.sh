@@ -73,7 +73,7 @@ out=$(
 )
 
 grep -q '^GROUP\[recipes-nix\] recipes (nix)$' <<<"$out"
-grep -q '^  bootstrap:Host-aware preview (pass --switch to activate) (\*args)$' <<<"$out"
+grep -q '^  bootstrap:Host-aware preview: installs Nix if missing, preflights (pass --switch to activate) (\*args)$' <<<"$out"
 grep -q '^GROUP\[options\] just options$' <<<"$out"
 grep -q '^  --list:' <<<"$out"
 grep -q '^ARGS\[preflight@2\]: 1:profile:(ervin@lenovo ervinadrian@cloudtop ervin@hp ervin@aslan ervin@macbook-apple-silicon)' <<<"$out"

@@ -33,8 +33,23 @@ existing host/profile names; they do not imply NixOS.
 
 ## Bootstrap
 
-Install Nix with flakes enabled using the official multi-user installer or a
-trusted distribution-specific installer. Then validate the committed flake:
+Install Nix with flakes enabled using the official multi-user installer, or run
+`nix/bootstrap.sh` / `just bootstrap`:
+
+- When Nix (root or rootless) is already present, bootstrap proceeds without
+  prompts.
+- When Nix is missing, an interactive terminal prompts between `--root`
+  (multi-user `/nix`, requires `sudo`, supports `--switch`) and `--rootless`
+  (Linux-only static Nix in `~/.local/share/nix-rootless`, no `sudo`, dry-run
+  previews and CLI). Non-interactive/agent runs must pass `--root`,
+  `--rootless`, `--install-mode`, or `NIX_INSTALL_MODE`.
+- Running `--switch` against a rootless chroot store prompts on a TTY or
+  requires `--root --switch` (or `HM_ALLOW_CHROOT_STORE=1`) rather than running
+  `sudo` silently.
+- Profile auto-detection includes a Linux `USER=ervinadrian` fallback to
+  `cloudtop`.
+
+Then validate the committed flake:
 
 ```bash
 nix flake check --impure --all-systems --no-build

@@ -42,15 +42,34 @@ There is no Intel MacBook output.
 
 ### One-command bootstrap
 
-`nix/bootstrap.sh` automates the manual steps below: it installs Nix with the
-official multi-user installer when missing (refusing on Cloudtop unless
-`--allow-cloudtop-install` is passed after administrator approval), enables
-`nix-command flakes` in `~/.config/nix/nix.conf`, clones this repository to
-`~/src/dots` (or reuses the checkout it runs from), then hands off to
-`nix run .#bootstrap`:
+`nix/bootstrap.sh` (and `just bootstrap`) automates the manual steps below:
+
+- When Nix (root or rootless) is already installed, it proceeds seamlessly with
+  zero prompts (preferring host `/nix` over rootless `~/.local/share/nix-rootless`
+  when both exist).
+- When Nix is missing on an interactive terminal, it prompts to choose between:
+  - `1) Root`: multi-user `/nix` via the official installer (requires `sudo`,
+    supports `--switch`).
+  - `2) Rootless`: static Nix CLI into `~/.local/share/nix-rootless` with
+    `store = local://~/.local/share/nix-root` (Linux only, no `sudo`, suitable
+    for dry-run previews and CLI tools).
+- For non-interactive or agent runs when Nix is missing, pass `--root`,
+  `--rootless`, `--install-mode root|rootless`, or set `NIX_INSTALL_MODE`.
+- It enables `nix-command flakes` in `~/.config/nix/nix.conf`, clones this
+  repository to `~/src/dots` (or reuses the checkout it runs from), and hands
+  off to `nix run .#bootstrap` (or host-mode `dots-bootstrap.sh` on a rootless
+  chroot store).
+- Passing `--switch` on a host with only rootless Nix never invokes `sudo`
+  silently: it prompts for confirmation on a TTY, or requires `--root --switch`
+  (or `HM_ALLOW_CHROOT_STORE=1` when `/nix/store` is persistently mounted).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash
+# Interactive terminal: prompts for root vs rootless when Nix is missing
+./nix/bootstrap.sh
+
+# Non-interactive / piped runs: pass --root or --rootless explicitly
+curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- --root
+curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- --rootless
 # Targets main by default (pass --branch main explicitly if needed).
 ```
 
@@ -62,19 +81,18 @@ nix run .#bootstrap -- --switch        # then activate Home Manager / nix-darwin
 nix run .#bootstrap -- --profile hp    # override detection
 ```
 
-The profile comes from `--profile`, the existing chezmoi `machine` setting, or
-the host (`lenovo`, `hp`, `aslan`, `cloudtop`, or Apple Silicon for the MacBook;
-pass `--profile` when the hostname does not match).
-Without `--switch` nothing is activated. Activation asks for confirmation
-unless `--yes` is given. The first MacBook switch uses the `darwin-rebuild`
-pinned in `flake.lock`; later switches use `darwin-switch`. Take backups first
-as described in the steps below.
+The profile comes from `--profile`, the existing chezmoi `machine` setting, the
+host (`lenovo`, `hp`, `aslan`, `cloudtop`, or Apple Silicon for the MacBook), or
+the Linux `USER=ervinadrian` Cloudtop fallback (pass `--profile` when none of
+those match). Without `--switch` nothing is activated. Activation asks for
+confirmation unless `--yes` is given. The first MacBook switch uses the
+`darwin-rebuild` pinned in `flake.lock`; later switches use `darwin-switch`.
+Take backups first as described in the steps below.
 
 ### Manual steps
 
 1. Install Nix with flakes enabled using the official multi-user installer for
-   the host. Do not run a system-wide installer on Cloudtop without the system
-   administrator's approval.
+   the host.
 2. Enable the required Nix experimental features persistently. On a
    multi-user installation, replace any existing `experimental-features` line
    with the required values, then restart the Linux daemon:
@@ -195,10 +213,18 @@ nix run .#hm-switch -- ervinadrian@cloudtop
 ```
 
 If Nix uses a rootless chroot store (`store = ...` without a host `/nix`),
-`hm-preflight` and dry-run `bootstrap` work normally, whereas `hm-switch`
-refuses activation so symlinks in `$HOME` do not dangle once `nix` exits.
-Activation requires a persistent host `/nix` installation (or
-`HM_ALLOW_CHROOT_STORE=1` if `/nix/store` is persistently mounted on the host).
+`just bootstrap` (dry-run) and `just preflight <profile>` pre-build the
+activation package in the outer host namespace before entering `nix run`,
+avoiding Linux's nested-namespace build restriction. Direct `nix run
+.#hm-preflight` cannot run an inner `nix build` inside a diverted/chroot store
+and requires `--generation <path>` from an outer `nix build --no-link
+--print-out-paths`. Passing `--switch` to `just bootstrap` or `nix/bootstrap.sh`
+on a rootless chroot store never runs `sudo` silently: it prompts on an
+interactive TTY to install persistent multi-user `/nix`, or requires
+`--root --switch` (or `HM_ALLOW_CHROOT_STORE=1` when `/nix/store` is
+persistently mounted via `nix-user-chroot`); `hm-switch` itself refuses
+activation on chroot stores so symlinks in `$HOME` do not dangle once `nix`
+exits.
 
 After each successful Linux activation, verify the managed commands and agent
 files without changing authentication state:
