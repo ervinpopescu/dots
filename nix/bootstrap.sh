@@ -12,15 +12,6 @@
 # only builds and previews; nothing is activated.
 set -euo pipefail
 
-invoke_cmd=${DOTS_BOOTSTRAP_CMD:-}
-if [[ -z $invoke_cmd ]]; then
-  if [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
-    invoke_cmd="bash ${BASH_SOURCE[0]}"
-  else
-    invoke_cmd="curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s --"
-  fi
-fi
-
 usage() {
   printf 'Usage: %s [options]\n\n' "$invoke_cmd"
   cat <<'USAGE'
@@ -60,14 +51,6 @@ die() {
   exit 1
 }
 
-repo_url=${DOTS_REPO_URL:-https://github.com/ervinpopescu/dots.git}
-branch=${DOTS_BRANCH:-main}
-branch_given=0
-dots_dir=${DOTS_DIR:-}
-want_apply=0
-cli_install_mode=
-forward=()
-
 set_cli_install_mode() {
   local mode=$1 flag=$2
   case "$mode" in
@@ -79,84 +62,6 @@ set_cli_install_mode() {
   fi
   cli_install_mode=$mode
 }
-
-while (($#)); do
-  case "$1" in
-    --dir)
-      dots_dir=${2:?--dir requires a value}
-      shift 2
-      ;;
-    --branch)
-      branch=${2:?--branch requires a value}
-      branch_given=1
-      shift 2
-      ;;
-    --repo)
-      repo_url=${2:?--repo requires a value}
-      shift 2
-      ;;
-    --root)
-      set_cli_install_mode root "$1"
-      shift
-      ;;
-    --rootless)
-      set_cli_install_mode rootless "$1"
-      shift
-      ;;
-    --install-mode)
-      [[ $# -ge 2 ]] || die "--install-mode requires a value (root or rootless)"
-      set_cli_install_mode "$2" "$1"
-      shift 2
-      ;;
-    --install-mode=*)
-      set_cli_install_mode "${1#--install-mode=}" "--install-mode"
-      shift
-      ;;
-    --allow-cloudtop-install)
-      shift
-      ;;
-    -h | --help)
-      usage
-      exit 0
-      ;;
-    --)
-      shift
-      while (($#)); do
-        if [[ $1 == --apply ]]; then
-          want_apply=1
-        fi
-        forward+=("$1")
-        shift
-      done
-      ;;
-    *)
-      if [[ $1 == --apply ]]; then
-        want_apply=1
-      fi
-      forward+=("$1")
-      shift
-      ;;
-  esac
-done
-
-install_mode=${cli_install_mode:-${NIX_INSTALL_MODE:-}}
-if [[ -n $install_mode && $install_mode != root && $install_mode != rootless ]]; then
-  die "invalid NIX_INSTALL_MODE '$install_mode' (expected 'root' or 'rootless')"
-fi
-if [[ $install_mode == rootless ]] && ((want_apply)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]]; then
-  die "--rootless cannot be combined with --apply (Home Manager activation requires persistent /nix; run '$invoke_cmd --root --apply', omit --apply for a rootless preview, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot)"
-fi
-
-: "${HOME:?HOME must be set}"
-
-# When run from a checkout (./nix/bootstrap.sh), use that checkout.
-if [[ -z $dots_dir && -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
-  script_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-  if [[ -f $script_root/flake.nix ]]; then
-    dots_dir=$script_root
-  fi
-fi
-dots_dir=${dots_dir:-$HOME/src/dots}
 
 strip_path_dir() {
   local target=${1%/} entry new_path=""
@@ -496,80 +401,190 @@ clone_repo() {
   [[ -f $dots_dir/flake.nix ]] || die "branch '$branch' has no flake.nix; pass --branch with the Nix configuration"
 }
 
-install_nix
-enable_flakes
-clone_repo
+main() {
+  # BASH_SOURCE[0] inside a function falls back to $0 (e.g. /bin/bash) when
+  # reading from stdin (`curl ... | bash -s --`); BASH_SOURCE[1] is only set
+  # when the script itself is a file on disk.
+  local script_source=
+  if [[ -n ${BASH_SOURCE[1]:-} && -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
+    script_source=${BASH_SOURCE[0]}
+  fi
 
-# Canonicalize before cd so relative --dir / DOTS_DIR paths still resolve.
-dots_dir=$(cd -- "$dots_dir" && pwd)
-
-if [[ -r $dots_dir/nix/scripts/lib-chroot-store.sh ]]; then
-  # shellcheck disable=SC1091
-  . "$dots_dir/nix/scripts/lib-chroot-store.sh"
-fi
-
-store=$(nix --extra-experimental-features nix-command config show store 2>/dev/null || true)
-if ((want_apply)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]] &&
-  declare -F is_chroot_store >/dev/null 2>&1 && is_chroot_store "$store"; then
-  rootless_bin=${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/bin
-  strip_path_dir "$rootless_bin"
-  unset NIX_CONFIG
-  switched_existing=0
-  if command -v nix >/dev/null 2>&1 || load_nix_profile --host-only; then
-    switched_existing=1
-  else
-    chroot_actions="Run '$invoke_cmd' for dry-run preview, '$invoke_cmd --root --apply' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot."
-    chroot_msg="Home Manager --apply requires persistent /nix: on a bare chroot store ($store), symlinks created in \$HOME pointing to /nix/store/... dangle outside Nix's mount namespace. $chroot_actions"
-    if [[ $install_mode == root ]]; then
-      log "Upgrading from rootless chroot store ($store) to persistent multi-user Nix"
-      run_multiuser_installer
-    elif [[ -t 0 ]]; then
-      printf '%s\n' "$chroot_msg" >&2
-      printf 'Install persistent multi-user Nix (/nix, requires sudo) now? [y/N]: ' >&2
-      switch_answer=
-      IFS= read -r switch_answer || switch_answer=
-      case "$switch_answer" in
-        y | Y | yes | YES)
-          run_multiuser_installer
-          ;;
-        *)
-          die "Aborted --apply on chroot store ($store). $chroot_actions"
-          ;;
-      esac
+  invoke_cmd=${DOTS_BOOTSTRAP_CMD:-}
+  if [[ -z $invoke_cmd ]]; then
+    if [[ -n $script_source ]]; then
+      invoke_cmd="bash $script_source"
     else
-      die "$chroot_msg"
+      invoke_cmd="curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s --"
     fi
   fi
 
-  store=$(nix --extra-experimental-features nix-command config show store 2>/dev/null || true)
-  if is_chroot_store "$store"; then
-    die "Nix is still configured to use a chroot store ($store); remove any persistent 'store =' setting from nix.conf (e.g. ${XDG_CONFIG_HOME:-$HOME/.config}/nix/nix.conf or /etc/nix/nix.conf) or set HM_ALLOW_CHROOT_STORE=1"
+  repo_url=${DOTS_REPO_URL:-https://github.com/ervinpopescu/dots.git}
+  branch=${DOTS_BRANCH:-main}
+  branch_given=0
+  dots_dir=${DOTS_DIR:-}
+  want_apply=0
+  cli_install_mode=
+  forward=()
+
+  while (($#)); do
+    case "$1" in
+      --dir)
+        dots_dir=${2:?--dir requires a value}
+        shift 2
+        ;;
+      --branch)
+        branch=${2:?--branch requires a value}
+        branch_given=1
+        shift 2
+        ;;
+      --repo)
+        repo_url=${2:?--repo requires a value}
+        shift 2
+        ;;
+      --root)
+        set_cli_install_mode root "$1"
+        shift
+        ;;
+      --rootless)
+        set_cli_install_mode rootless "$1"
+        shift
+        ;;
+      --install-mode)
+        [[ $# -ge 2 ]] || die "--install-mode requires a value (root or rootless)"
+        set_cli_install_mode "$2" "$1"
+        shift 2
+        ;;
+      --install-mode=*)
+        set_cli_install_mode "${1#--install-mode=}" "--install-mode"
+        shift
+        ;;
+      --allow-cloudtop-install)
+        shift
+        ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      --)
+        shift
+        while (($#)); do
+          if [[ $1 == --apply ]]; then
+            want_apply=1
+          fi
+          forward+=("$1")
+          shift
+        done
+        ;;
+      *)
+        if [[ $1 == --apply ]]; then
+          want_apply=1
+        fi
+        forward+=("$1")
+        shift
+        ;;
+    esac
+  done
+
+  install_mode=${cli_install_mode:-${NIX_INSTALL_MODE:-}}
+  if [[ -n $install_mode && $install_mode != root && $install_mode != rootless ]]; then
+    die "invalid NIX_INSTALL_MODE '$install_mode' (expected 'root' or 'rootless')"
   fi
-  if ((switched_existing)); then
-    log "Switched to existing host Nix: $(nix --version)"
+  if [[ $install_mode == rootless ]] && ((want_apply)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]]; then
+    die "--rootless cannot be combined with --apply (Home Manager activation requires persistent /nix; run '$invoke_cmd --root --apply', omit --apply for a rootless preview, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot)"
   fi
-  maybe_init_host_store "$store"
+
+  : "${HOME:?HOME must be set}"
+
+  # When run from a checkout (./nix/bootstrap.sh), use that checkout.
+  local script_root
+  if [[ -z $dots_dir && -n $script_source ]]; then
+    script_root=$(cd "$(dirname "$script_source")/.." && pwd)
+    if [[ -f $script_root/flake.nix ]]; then
+      dots_dir=$script_root
+    fi
+  fi
+  dots_dir=${dots_dir:-$HOME/src/dots}
+
+  install_nix
   enable_flakes
-fi
+  clone_repo
 
-cd "$dots_dir"
-if [[ -f "$dots_dir/nix/scripts/dots-bootstrap.sh" ]] &&
-  declare -F is_chroot_store >/dev/null 2>&1 && is_chroot_store "$store"; then
-  log "Handing off to host-mode bootstrap ($dots_dir/nix/scripts/dots-bootstrap.sh)"
-  export DOTS_BOOTSTRAP_HOST=1
-  handoff_cmd=(bash "$dots_dir/nix/scripts/dots-bootstrap.sh")
-else
-  log "Handing off to nix run $dots_dir#bootstrap"
-  handoff_cmd=(nix run "$dots_dir#bootstrap" --)
-fi
+  # Canonicalize before cd so relative --dir / DOTS_DIR paths still resolve.
+  dots_dir=$(cd -- "$dots_dir" && pwd)
 
-export DOTS_FLAKE=$dots_dir
-export DOTS_BOOTSTRAP_CMD=$invoke_cmd
-# When invoked as `curl ... | bash`, reconnect stdin to /dev/tty only when a
-# controlling terminal can actually be opened (on headless runners `/dev/tty`
-# passes `-r` yet fails to open with ENXIO).
-# ${forward[@]+...} keeps empty arrays safe under `set -u` on macOS bash 3.2.
-if [[ ! -t 0 ]] && (: </dev/tty) 2>/dev/null; then
-  exec "${handoff_cmd[@]}" ${forward[@]+"${forward[@]}"} </dev/tty
-fi
-exec "${handoff_cmd[@]}" ${forward[@]+"${forward[@]}"}
+  if [[ -r $dots_dir/nix/scripts/lib-chroot-store.sh ]]; then
+    # shellcheck disable=SC1091
+    . "$dots_dir/nix/scripts/lib-chroot-store.sh"
+  fi
+
+  local store rootless_bin switched_existing chroot_actions chroot_msg switch_answer
+  local -a handoff_cmd=()
+  store=$(nix --extra-experimental-features nix-command config show store 2>/dev/null || true)
+  if ((want_apply)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]] &&
+    declare -F is_chroot_store >/dev/null 2>&1 && is_chroot_store "$store"; then
+    rootless_bin=${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/bin
+    strip_path_dir "$rootless_bin"
+    unset NIX_CONFIG
+    switched_existing=0
+    if command -v nix >/dev/null 2>&1 || load_nix_profile --host-only; then
+      switched_existing=1
+    else
+      chroot_actions="Run '$invoke_cmd' for dry-run preview, '$invoke_cmd --root --apply' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot."
+      chroot_msg="Home Manager --apply requires persistent /nix: on a bare chroot store ($store), symlinks created in \$HOME pointing to /nix/store/... dangle outside Nix's mount namespace. $chroot_actions"
+      if [[ $install_mode == root ]]; then
+        log "Upgrading from rootless chroot store ($store) to persistent multi-user Nix"
+        run_multiuser_installer
+      elif [[ -t 0 ]]; then
+        printf '%s\n' "$chroot_msg" >&2
+        printf 'Install persistent multi-user Nix (/nix, requires sudo) now? [y/N]: ' >&2
+        switch_answer=
+        IFS= read -r switch_answer || switch_answer=
+        case "$switch_answer" in
+          y | Y | yes | YES)
+            run_multiuser_installer
+            ;;
+          *)
+            die "Aborted --apply on chroot store ($store). $chroot_actions"
+            ;;
+        esac
+      else
+        die "$chroot_msg"
+      fi
+    fi
+
+    store=$(nix --extra-experimental-features nix-command config show store 2>/dev/null || true)
+    if is_chroot_store "$store"; then
+      die "Nix is still configured to use a chroot store ($store); remove any persistent 'store =' setting from nix.conf (e.g. ${XDG_CONFIG_HOME:-$HOME/.config}/nix/nix.conf or /etc/nix/nix.conf) or set HM_ALLOW_CHROOT_STORE=1"
+    fi
+    if ((switched_existing)); then
+      log "Switched to existing host Nix: $(nix --version)"
+    fi
+    maybe_init_host_store "$store"
+    enable_flakes
+  fi
+
+  cd "$dots_dir"
+  if [[ -f "$dots_dir/nix/scripts/dots-bootstrap.sh" ]] &&
+    declare -F is_chroot_store >/dev/null 2>&1 && is_chroot_store "$store"; then
+    log "Handing off to host-mode bootstrap ($dots_dir/nix/scripts/dots-bootstrap.sh)"
+    export DOTS_BOOTSTRAP_HOST=1
+    handoff_cmd=(bash "$dots_dir/nix/scripts/dots-bootstrap.sh")
+  else
+    log "Handing off to nix run $dots_dir#bootstrap"
+    handoff_cmd=(nix run "$dots_dir#bootstrap" --)
+  fi
+
+  export DOTS_FLAKE=$dots_dir
+  export DOTS_BOOTSTRAP_CMD=$invoke_cmd
+  # When invoked as `curl ... | bash`, reconnect stdin to /dev/tty only when a
+  # controlling terminal can actually be opened (on headless runners `/dev/tty`
+  # passes `-r` yet fails to open with ENXIO).
+  # ${forward[@]+...} keeps empty arrays safe under `set -u` on macOS bash 3.2.
+  if [[ ! -t 0 ]] && (: </dev/tty) 2>/dev/null; then
+    exec "${handoff_cmd[@]}" ${forward[@]+"${forward[@]}"} </dev/tty
+  fi
+  exec "${handoff_cmd[@]}" ${forward[@]+"${forward[@]}"}
+}
+
+main "$@"

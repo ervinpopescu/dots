@@ -1592,6 +1592,74 @@ EOF
   assert_contains "Darwin leaves NIX_BUILD_GROUP_ID unset" "[NIX_BUILD_GROUP_ID=<unset>]" "$log"
 fi
 
+echo "Test 22: main() wrapper resists truncated stdin and mid-run in-place edits"
+last_line=$(tail -n 1 "$INSTALLER")
+if [[ $last_line == 'main "$@"' ]]; then
+  pass 'bootstrap.sh ends with main "$@"'
+else
+  fail 'bootstrap.sh ends with main "$@"' "$last_line"
+fi
+
+trunc_home=$(make_home)
+if out=$(sed '$d' "$INSTALLER" | env -i PATH="$stubs:/usr/bin:/bin" HOME="$trunc_home" \
+  XDG_CONFIG_HOME="$trunc_home/.config" NIX_STATE_DIR="$trunc_home/nix-state" \
+  bash -s -- --help 2>&1); then
+  if [[ -z $out ]]; then
+    pass "truncated bootstrap.sh (missing main call) produces no output"
+  else
+    fail "truncated bootstrap.sh (missing main call) produces no output" "$out"
+  fi
+else
+  fail "truncated bootstrap.sh (missing main call) exits 0" "$out"
+fi
+
+if [[ -x /bin/bash ]]; then
+  out=$(/bin/bash -s -- --help <"$INSTALLER" 2>&1) ||
+    fail "/bin/bash piped stdin --help exits 0" "$out"
+  assert_contains "/bin/bash piped stdin --help prints curl | bash Usage" \
+    "Usage: curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- [options]" "$out"
+fi
+
+mut_stubs="$work/stubs-mutate"
+mkdir -p "$mut_stubs"
+mut_copy="$work/mutating-bootstrap.sh"
+cp "$INSTALLER" "$mut_copy"
+chmod +x "$mut_copy"
+cat >"$mut_stubs/nix" <<'EOF'
+#!/bin/bash
+if [[ -n ${MUTATE_SCRIPT_PATH:-} && ! -e ${MUTATE_MARKER_PATH:-} ]]; then
+  printf '#!/usr/bin/env bash\nif then fi {{{ truncated mid-run\n' >"$MUTATE_SCRIPT_PATH"
+  : >"$MUTATE_MARKER_PATH"
+  printf 'mutated-in-place\n' >>"$MUTATE_CALLS_FILE"
+fi
+printf 'nix' >>"$MUTATE_CALLS_FILE"
+for arg in "$@"; do printf ' %s' "$arg" >>"$MUTATE_CALLS_FILE"; done
+printf '\n' >>"$MUTATE_CALLS_FILE"
+if [[ " $* " == *" config show store "* ]]; then
+  printf 'daemon\n'
+elif [[ " $* " == *" config show experimental-features "* ]]; then
+  printf 'nix-command flakes\n'
+elif [[ " $* " == *" --version "* ]]; then
+  printf 'nix (Nix) 2.24.0\n'
+fi
+EOF
+chmod +x "$mut_stubs/nix"
+
+mut_home=$(make_home)
+mut_marker="$work/mutated.marker"
+: >"$calls"
+out=$(env -i PATH="$mut_stubs:$stubs:/usr/bin:/bin" HOME="$mut_home" \
+  XDG_CONFIG_HOME="$mut_home/.config" NIX_STATE_DIR="$mut_home/nix-state" \
+  MUTATE_SCRIPT_PATH="$mut_copy" MUTATE_MARKER_PATH="$mut_marker" \
+  MUTATE_CALLS_FILE="$calls" FAKE_UNAME_N=lenovo \
+  bash "$mut_copy" --dir "$work/flake" --profile lenovo </dev/null 2>&1) ||
+  fail "bootstrap.sh modified in-place mid-run completes cleanly" "$out"
+log=$(cat "$calls")
+assert_contains "in-place edit occurred during run" "mutated-in-place" "$log"
+assert_contains "in-place modified bootstrap still hands off cleanly" \
+  "nix run $work/flake#bootstrap -- --profile lenovo" "$log"
+assert_not_contains "in-place modified bootstrap emits no syntax error" "syntax error" "$out"
+
 echo
 echo "Test results: $passes passed, $failures failed"
 ((failures == 0))
