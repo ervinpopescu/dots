@@ -27,9 +27,9 @@ in
         git-lfs
         glow
         herdr
-        hmTools.preflight
+        hmTools.applyCommand
+        hmTools.planCommand
         hmTools.restoreCollisions
-        hmTools.switchCommand
         htop
         jq
         lf
@@ -52,7 +52,7 @@ in
       ++ lib.optionals (capabilities.hasBattery && capabilities.isLinux) [ acpi ]
       ++ lib.optionals capabilities.isServer [ openssh ]
       ++ lib.optionals capabilities.isMacbook [
-        hmTools.darwinSwitchCommand
+        hmTools.darwinApplyCommand
         vim
       ];
 

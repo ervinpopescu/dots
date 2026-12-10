@@ -3,25 +3,58 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-usage: hm-switch PROFILE [HOME_MANAGER_OPTION...]
+usage: hm-apply PROFILE [--flake PATH] [HOME_MANAGER_OPTION...]
 
 Examples:
-  hm-switch ervin@lenovo
-  hm-switch ervinadrian@cloudtop --impure
+  hm-apply ervin@lenovo
+  hm-apply ervinadrian@cloudtop --impure
 
 Set HM_FLAKE to use a flake path other than the current directory.
 USAGE
   exit 2
 }
 
-[[ $# -ge 1 ]] || usage
-case "$1" in
-  -h | --help)
-    usage
-    ;;
-esac
-profile=$1
-shift
+flake=${HM_FLAKE:-.}
+profile=
+hm_extra_options=()
+
+while (($#)); do
+  case "$1" in
+    -h | --help)
+      usage
+      ;;
+    --flake)
+      [[ $# -ge 2 && -n $2 ]] || {
+        echo "--flake requires a value" >&2
+        exit 2
+      }
+      flake=$2
+      shift 2
+      ;;
+    --flake=*)
+      flake=${1#--flake=}
+      [[ -n $flake ]] || {
+        echo "--flake requires a value" >&2
+        exit 2
+      }
+      shift
+      ;;
+    --rollback | --impure | --show-trace | -v)
+      hm_extra_options+=("$1")
+      shift
+      ;;
+    *)
+      if [[ -z $profile ]]; then
+        profile=$1
+      else
+        hm_extra_options+=("$1")
+      fi
+      shift
+      ;;
+  esac
+done
+
+[[ -n $profile ]] || usage
 
 case "$profile" in
   -* | *[!A-Za-z0-9@._-]* | "")
@@ -58,10 +91,10 @@ if [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]]; then
   nix_store=$("$NIX_BIN" --extra-experimental-features nix-command config show store 2>/dev/null || true)
   if is_chroot_store "$nix_store"; then
     cat >&2 <<EOF
-hm-switch: refusing activation with Nix chroot store: $nix_store
+hm-apply: refusing activation with Nix chroot store: $nix_store
 Home Manager creates symlinks in \$HOME targeting /nix/store/..., which only
 exists inside nix's temporary mount namespace and becomes dangling once nix exits.
-Dry-run preview (just bootstrap / just preflight) works with a chroot store;
+Dry-run preview (just plan / hm-plan) works with a chroot store;
 activation requires a persistent host /nix installation (or set
 HM_ALLOW_CHROOT_STORE=1 if /nix/store is persistently mounted on the host).
 EOF
@@ -83,7 +116,6 @@ current_generation() {
   done
 }
 
-flake=${HM_FLAKE:-.}
 state_root=${XDG_STATE_HOME:-"$HOME/.local/state"}/home-manager/collision-backups
 
 old_umask=$(umask)
@@ -101,7 +133,7 @@ export HM_BACKUP_ID=$backup_id
 export HM_BACKUP_SESSION=$session
 
 restore_mode=--forward
-for option in "$@"; do
+for option in ${hm_extra_options[@]+"${hm_extra_options[@]}"}; do
   if [[ $option == --rollback ]]; then
     restore_mode=--rollback
   fi
@@ -113,11 +145,11 @@ case "$profile" in
     hm_options+=(--impure)
     ;;
 esac
-hm_options+=("$@")
+hm_options+=(${hm_extra_options[@]+"${hm_extra_options[@]}"})
 old_generation=$(current_generation || true)
 
 if "$HOME_MANAGER_BIN" -B "$HM_BACKUP_COMMAND" switch \
-  "${hm_options[@]}" --flake "$flake#$profile"; then
+  ${hm_options[@]+"${hm_options[@]}"} --flake "$flake#$profile"; then
   new_generation=$(current_generation || true)
   if [[ -n $new_generation ]]; then
     "$HM_RESTORE_COMMAND" "$restore_mode" "$old_generation" "$new_generation" "$new_generation"

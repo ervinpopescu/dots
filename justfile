@@ -5,40 +5,35 @@ set positional-arguments
 default:
     @just --list --unsorted
 
-# --- Nix activation & preview ---
+# --- Nix lifecycle ---
 
-# Host-aware preview: installs Nix if missing, preflights (pass --switch to activate)
+# Preview host changes (bootstrap) or a specific Home Manager profile
 [group('nix')]
-bootstrap *args:
-    @DOTS_BOOTSTRAP_CMD="just bootstrap" bash nix/bootstrap.sh ${@+"$@"}
+plan *args:
+    @just _dispatch plan ${@+"$@"}
 
-# Preview Home Manager path-level changes without activating (e.g. ervin@lenovo)
+# Activate host configuration (prompts unless --yes) or a Home Manager profile
 [group('nix')]
-preflight profile *args:
-    @just _with-nix env HM_PREFLIGHT_HOST=1 bash nix/scripts/hm-preflight.sh ${@+"$@"}
-
-# Activate a Home Manager profile with manifest-backed collision backups
-[group('nix')]
-switch profile *args:
-    @just _nix run .#hm-switch -- ${@+"$@"}
+apply *args:
+    @just _dispatch apply ${@+"$@"}
 
 # Roll back a Home Manager profile and restore backed-up collisions
 [group('nix')]
 rollback profile *args:
-    @profile="$1"; shift; just _nix run .#hm-switch -- "$profile" --rollback ${@+"$@"}
+    @profile="$1"; shift; just _nix run .#hm-apply -- "$profile" --rollback ${@+"$@"}
 
 # Build the Apple Silicon nix-darwin system without activating
 [group('nix')]
-darwin-build:
+darwin-plan:
     @just _nix build --no-link .#darwinConfigurations.macbook-apple-silicon.system
 
-# Activate or roll back nix-darwin (uses darwin-switch once installed, else pinned CLI)
+# Activate or roll back nix-darwin (uses darwin-apply once installed, else pinned CLI)
 [group('nix')]
-darwin-switch *args:
+darwin-apply *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    if command -v darwin-switch >/dev/null 2>&1; then
-        exec darwin-switch --flake .#macbook-apple-silicon ${@+"$@"}
+    if command -v darwin-apply >/dev/null 2>&1; then
+        exec darwin-apply --flake .#macbook-apple-silicon ${@+"$@"}
     fi
     exec just _with-nix bash -euo pipefail -c '
         nix_bin=$(command -v nix)
@@ -48,9 +43,18 @@ darwin-switch *args:
 
 # --- Checks, tests & formatting ---
 
-# Run the fast local gate: hygiene, unit suites, Nix eval, and Nix linters
+# Run the fast local gate: hygiene, unit suites, and Nix validation
 [group('check')]
-check: hygiene test nix-eval nix-lint
+check: hygiene test validate
+
+# Validate flake evaluation and Nix lints without building
+[group('check')]
+validate: nix-eval nix-lint
+
+# Format tracked .nix files with pinned nixfmt (pass --check to verify)
+[group('check')]
+fmt *args:
+    @git ls-files -z '*.nix' | xargs -0 just _nix fmt -- ${@+"$@"}
 
 # Run pytest, Bash, and Node test suites
 [group('check')]
@@ -58,14 +62,14 @@ test: pytest test-bash test-node
 
 # Run Python tests using .venv
 [group('check')]
-pytest *args: venv
+pytest *args: init
     #!/usr/bin/env bash
     set -euo pipefail
     PATH="$PWD/.venv/bin:$PATH" exec .venv/bin/pytest ${@+"$@"}
 
 # Run all Bash test suites
 [group('check')]
-test-bash: venv
+test-bash: init
     #!/usr/bin/env bash
     set -euo pipefail
     export PATH="$PWD/.venv/bin:$PATH"
@@ -122,18 +126,15 @@ nix-check *args:
 # Check Nix formatting, statix, and deadnix using pinned flake inputs
 [group('check')]
 nix-lint:
-    @just _with-nix bash -euo pipefail -c 'git ls-files -z "*.nix" | xargs -0 nix fmt -- --check && nix run --inputs-from . nixpkgs#statix -- check . && nix run --inputs-from . nixpkgs#deadnix -- --fail .'
-
-# Format all tracked .nix files with the flake's pinned nixfmt
-[group('check')]
-fmt:
-    @just _with-nix bash -euo pipefail -c 'git ls-files -z "*.nix" | xargs -0 nix fmt --'
+    @just fmt --check
+    @just _nix run --inputs-from . nixpkgs#statix -- check .
+    @just _nix run --inputs-from . nixpkgs#deadnix -- --fail .
 
 # --- Setup & legacy ---
 
 # Create or update the local Python test virtualenv from tests/requirements.txt
 [group('setup')]
-venv:
+init:
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ -x .venv/bin/pytest && -f .venv/.stamp && ! tests/requirements.txt -nt .venv/.stamp ]]; then
@@ -151,13 +152,90 @@ venv:
 
 # Update flake.lock (all inputs, or pass specific input names)
 [group('setup')]
-flake-update *inputs:
+upgrade *inputs:
     @just _nix flake update ${@+"$@"}
 
 # Preview legacy chezmoi dotfiles and system changes safely
 [group('setup')]
-chezmoi-dry:
+chezmoi-plan:
     chezmoi-dry-apply
+
+# --- Backward-compatible aliases ---
+
+alias preflight := plan
+alias switch := apply
+alias darwin-build := darwin-plan
+alias darwin-switch := darwin-apply
+alias venv := init
+alias flake-update := upgrade
+alias chezmoi-dry := chezmoi-plan
+
+[private]
+_dispatch mode *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mode="$1"
+    shift
+    if [[ "$mode" == plan ]]; then
+        for arg in ${@+"$@"}; do
+            case "$arg" in
+                --switch|--apply)
+                    echo "plan is preview-only; use 'just apply' to activate" >&2
+                    exit 2
+                    ;;
+            esac
+        done
+    fi
+    target=""
+    rest=()
+    skip_next=0
+    for arg in ${@+"$@"}; do
+        if ((skip_next)); then
+            rest+=("$arg")
+            skip_next=0
+            continue
+        fi
+        case "$arg" in
+            --flake|--profile)
+                rest+=("$arg")
+                skip_next=1
+                ;;
+            -*)
+                rest+=("$arg")
+                ;;
+            *)
+                if [[ -z "$target" ]]; then
+                    target="$arg"
+                else
+                    rest+=("$arg")
+                fi
+                ;;
+        esac
+    done
+    case "$target" in
+        *@*)
+            if [[ "$mode" == plan ]]; then
+                exec just _with-nix env HM_PLAN_HOST=1 bash nix/scripts/hm-plan.sh "$target" ${rest[@]+"${rest[@]}"}
+            fi
+            exec just _nix run .#hm-apply -- "$target" ${rest[@]+"${rest[@]}"}
+            ;;
+        lenovo|cloudtop|hp|aslan|macbook|hetzner)
+            if [[ "$mode" == plan ]]; then
+                exec env DOTS_APPLY_CMD="just apply" just bootstrap --profile "$target" ${rest[@]+"${rest[@]}"}
+            fi
+            exec just bootstrap --profile "$target" --apply ${rest[@]+"${rest[@]}"}
+            ;;
+        *)
+            if [[ "$mode" == plan ]]; then
+                exec env DOTS_APPLY_CMD="just apply" just bootstrap ${@+"$@"}
+            fi
+            exec just bootstrap --apply ${@+"$@"}
+            ;;
+    esac
+
+[private]
+bootstrap *args:
+    @DOTS_BOOTSTRAP_CMD="just bootstrap" bash nix/bootstrap.sh ${@+"$@"}
 
 [private]
 _with-nix *cmd:

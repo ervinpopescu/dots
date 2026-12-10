@@ -23,20 +23,20 @@ Managed with Nix, Home Manager, and nix-darwin in a single flake.
 
 Bootstrap a machine in one command (installs Nix if missing, enables flakes,
 clones to `~/src/dots`, then builds and previews this host's profile without
-activating anything). Interactive `./nix/bootstrap.sh` or `just bootstrap` runs
+activating anything). Interactive `./nix/bootstrap.sh` or `just plan` runs
 prompt for Root (`/nix`) vs Rootless (`~/.local/share/nix-rootless`) when Nix is
 missing; non-interactive/piped runs pass `--root` (persistent `/nix`, supports
-`--switch`) or `--rootless` (no-sudo Linux previews):
+`--apply`) or `--rootless` (no-sudo Linux previews):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- --root
 curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- --rootless   # Linux preview only (no sudo)
-nix run ~/src/dots#bootstrap -- --switch   # activate after reviewing the preview
+nix run ~/src/dots#bootstrap -- --apply   # activate after reviewing the preview
 ```
 
 The switch also installs zsh, bash, and fish completions for `nix`,
-`home-manager`, and the `hm-switch`/`hm-preflight`/`hm-restore-backups`
-(and macOS `darwin-switch`) wrappers into the per-user directories each shell
+`home-manager`, and the `hm-apply`/`hm-plan`/`hm-restore-backups`
+(and macOS `darwin-apply`) wrappers into the per-user directories each shell
 loads automatically. Bash needs the system `bash-completion` package.
 
 Or install Nix with flakes enabled yourself, then check the committed flake:
@@ -65,20 +65,20 @@ On Linux, review and activate the matching standalone Home Manager profile with
 the repository's pinned, manifest-backed commands:
 
 ```bash
-nix run .#hm-preflight -- ervin@lenovo
-nix run .#hm-switch -- ervin@lenovo
+nix run .#hm-plan -- ervin@lenovo
+nix run .#hm-apply -- ervin@lenovo
 ```
 
-`hm-preflight` shows path-level changes without activation. Collision backups
+`hm-plan` shows path-level changes without activation. Collision backups
 are recorded as user state and restored automatically when rollback makes their
 original paths unmanaged.
 
-On macOS, bootstrap with the pinned `nix-darwin` CLI and then use `darwin-switch`:
+On macOS, bootstrap with the pinned `nix-darwin` CLI and then use `darwin-apply`:
 
 ```bash
 sudo nix --extra-experimental-features "nix-command flakes" run \
   --inputs-from . nix-darwin#darwin-rebuild -- switch --flake .#macbook-apple-silicon
-darwin-switch --flake .#macbook-apple-silicon   # subsequent switches and rollbacks
+darwin-apply --flake .#macbook-apple-silicon   # subsequent applies and rollbacks
 ```
 
 While legacy chezmoi sources remain during the migration, they can be
@@ -182,6 +182,7 @@ Run the test suites from a Python virtual environment (CI does the same), or
 use `just` (`just --list` for all Nix, test, lint, and hygiene recipes):
 
 ```bash
-just venv && just check    # create .venv and run hygiene, tests, nix-eval, nix-lint
+just init && just check    # create .venv and run hygiene, tests, and Nix validation
 just test                  # pytest + Bash + Node suites
+just plan                  # preview host or Home Manager changes (`just apply` to activate)
 ```

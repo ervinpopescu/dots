@@ -34,18 +34,18 @@ existing host/profile names; they do not imply NixOS.
 ## Bootstrap
 
 Install Nix with flakes enabled using the official multi-user installer, or run
-`nix/bootstrap.sh` / `just bootstrap`:
+`nix/bootstrap.sh` / `just plan`:
 
 - When Nix (root or rootless) is already present, bootstrap proceeds without
   prompts.
 - When Nix is missing, an interactive terminal prompts between `--root`
-  (multi-user `/nix`, requires `sudo`, supports `--switch`) and `--rootless`
+  (multi-user `/nix`, requires `sudo`, supports `--apply`) and `--rootless`
   (Linux-only static Nix in `~/.local/share/nix-rootless`, no `sudo`, dry-run
   previews and CLI). Non-interactive/agent runs must pass `--root`,
   `--rootless`, `--install-mode`, or `NIX_INSTALL_MODE`.
-- Running `--switch` against a rootless chroot store prompts on a TTY or
-  requires `--root --switch` (or `HM_ALLOW_CHROOT_STORE=1`) rather than running
-  `sudo` silently.
+- Running `--apply` (or `just apply`) against a rootless chroot store prompts
+  on a TTY or requires `--root --apply` (or `HM_ALLOW_CHROOT_STORE=1`) rather
+  than running `sudo` silently.
 - Profile auto-detection includes a Linux `USER=ervinadrian` fallback to
   `cloudtop`.
 
@@ -67,8 +67,8 @@ not a substitute for its preflight checklist.
 On Linux, review and switch with the flake's pinned Home Manager tools:
 
 ```bash
-nix run .#hm-preflight -- ervin@lenovo
-nix run .#hm-switch -- ervin@lenovo
+nix run .#hm-plan -- ervin@lenovo
+nix run .#hm-apply -- ervin@lenovo
 ```
 
 Replace `lenovo` with `hp` or `aslan` on those hosts. Home Manager currently
@@ -86,8 +86,8 @@ existing `$HOME`; it never assumes or creates `/home/ervin`. Its configuration
 therefore requires impure evaluation:
 
 ```bash
-nix run .#hm-preflight -- ervinadrian@cloudtop
-nix run .#hm-switch -- ervinadrian@cloudtop
+nix run .#hm-plan -- ervinadrian@cloudtop
+nix run .#hm-apply -- ervinadrian@cloudtop
 ```
 
 The wrappers add `--impure` automatically for the Cloudtop output.
@@ -100,7 +100,7 @@ On macOS, use nix-darwin, which integrates the same Home Manager modules:
 ```bash
 sudo nix --extra-experimental-features "nix-command flakes" run \
   --inputs-from . nix-darwin#darwin-rebuild -- switch --flake .#macbook-apple-silicon
-darwin-switch --flake .#macbook-apple-silicon   # subsequent switches and rollbacks
+darwin-apply --flake .#macbook-apple-silicon   # subsequent applies and rollbacks
 ```
 
 Only Apple Silicon MacBook activation is currently supported.

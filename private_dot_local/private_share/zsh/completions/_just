@@ -44,12 +44,26 @@ _just_complete_recipes() {
     [[ -z $name ]] && continue
     sig=${rest#$name}
     sig=${sig##[[:space:]]##}
+    local alias_note=""
+    if [[ $doc == (#b)(\[(alias|aliases):\ [^]]#\])[[:space:]]##(*) ]]; then
+      alias_note="${match[1]}"
+      doc="${match[3]}"
+    elif [[ $doc == (#b)(*)[[:space:]]##(\[(alias|aliases):\ [^]]#\]) ]]; then
+      doc="${match[1]}"
+      alias_note="${match[2]}"
+    elif [[ $doc == \[(alias|aliases):\ [^]]#\] ]]; then
+      alias_note="$doc"
+      doc=""
+    fi
     if [[ -n $doc && -n $sig ]]; then
       desc="$doc ($sig)"
     elif [[ -n $doc ]]; then
       desc="$doc"
     else
       desc="$sig"
+    fi
+    if [[ -n $alias_note ]]; then
+      desc="${desc:+$desc }$alias_note"
     fi
 
     # Escape colons in recipe names (e.g. module::recipe) for _describe.
@@ -101,27 +115,55 @@ _just_complete_recipe_args() {
     ervin@macbook-apple-silicon
   )
   local -a bootstrap_profiles=(lenovo cloudtop hp aslan macbook)
+  local -a all_profiles=("${hm_profiles[@]}" "${bootstrap_profiles[@]}")
 
   case "$recipe" in
-    preflight)
-      _arguments \
-        "1:profile:(${hm_profiles[*]})" \
-        '--content[print unified text diffs (may reveal secrets)]' \
-        '--yes[skip the --content confirmation]' \
-        '--impure[allow impure evaluation]' \
-        '--show-trace[show evaluation traces]'
+    plan|preflight)
+      if (( CURRENT > 2 )) && [[ ${words[2]:-} == *@* ]]; then
+        _arguments \
+          '--flake=[flake checkout directory]:path:_directories' \
+          '--content[print unified text diffs (may reveal secrets)]' \
+          '--yes[skip confirmation prompts]' \
+          '--impure[allow impure evaluation]' \
+          '--show-trace[show evaluation traces]' \
+          '(-h --help)'{-h,--help}'[show help]'
+      else
+        _arguments \
+          "1:profile:(${all_profiles[*]})" \
+          '--flake=[flake checkout directory]:path:_directories' \
+          "--profile=[host profile]:profile:(${bootstrap_profiles[*]})" \
+          '--content[print unified text diffs (may reveal secrets)]' \
+          '--yes[skip confirmation prompts]' \
+          '--impure[allow impure evaluation]' \
+          '--show-trace[show evaluation traces]' \
+          '(-h --help)'{-h,--help}'[show help]'
+      fi
       ;;
-    switch)
-      _arguments \
-        "1:profile:(${hm_profiles[*]})" \
-        '--rollback[roll back to the previous generation]' \
-        '--impure[allow impure evaluation]' \
-        '--show-trace[show evaluation traces]' \
-        '-v[verbose output]'
+    apply|switch)
+      if (( CURRENT > 2 )) && [[ ${words[2]:-} == *@* ]]; then
+        _arguments \
+          '--flake=[flake checkout directory]:path:_directories' \
+          '--rollback[roll back to the previous generation]' \
+          '--impure[allow impure evaluation]' \
+          '--show-trace[show evaluation traces]' \
+          '-v[verbose output]'
+      else
+        _arguments \
+          "1:profile:(${all_profiles[*]})" \
+          '--flake=[flake checkout directory]:path:_directories' \
+          "--profile=[host profile]:profile:(${bootstrap_profiles[*]})" \
+          '--yes[skip confirmation prompts]' \
+          '--rollback[roll back to the previous generation]' \
+          '--impure[allow impure evaluation]' \
+          '--show-trace[show evaluation traces]' \
+          '-v[verbose output]' \
+          '(-h --help)'{-h,--help}'[show help]'
+      fi
       ;;
     rollback)
       _arguments \
         "1:profile:(${hm_profiles[*]})" \
+        '--flake=[flake checkout directory]:path:_directories' \
         '--impure[allow impure evaluation]' \
         '--show-trace[show evaluation traces]' \
         '-v[verbose output]'
@@ -130,16 +172,25 @@ _just_complete_recipe_args() {
       _arguments \
         '--flake=[flake checkout directory]:path:_directories' \
         "--profile=[host profile]:profile:(${bootstrap_profiles[*]})" \
-        '--switch[activate Home Manager or nix-darwin]' \
+        '--apply[activate Home Manager or nix-darwin]' \
+        '--content[print unified text diffs (may reveal secrets)]' \
         '--yes[skip confirmation prompts]' \
+        '--impure[allow impure evaluation]' \
+        '--show-trace[show evaluation traces]' \
+        '--rollback[roll back to the previous generation]' \
+        '-v[verbose output]' \
         '(-h --help)'{-h,--help}'[show help]'
       ;;
-    darwin-switch)
+    darwin-apply|darwin-switch)
       _arguments \
         '--rollback[roll back to the previous generation]' \
-        '-G[switch to a specific generation]:generation:' \
+        '(-G --switch-generation)'{-G,--switch-generation}'[switch to a specific generation]:generation:' \
         '--impure[allow impure evaluation]' \
         '--show-trace[show evaluation traces]'
+      ;;
+    fmt)
+      _arguments \
+        '--check[check formatting without modifying files]'
       ;;
     *)
       _files

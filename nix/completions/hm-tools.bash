@@ -7,19 +7,23 @@ _dots_reply() {
   mapfile -t COMPREPLY < <(compgen -W "$1" -- "${COMP_WORDS[COMP_CWORD]}")
 }
 
-_dots_hm_switch() {
+_dots_hm_apply() {
   if ((COMP_CWORD == 1)); then
     _dots_reply "$_dots_hm_profiles"
+  elif [[ ${COMP_WORDS[COMP_CWORD - 1]} == --flake ]]; then
+    mapfile -t COMPREPLY < <(compgen -d -- "${COMP_WORDS[COMP_CWORD]}")
   else
-    _dots_reply "--rollback --impure --show-trace -v"
+    _dots_reply "--flake --rollback --impure --show-trace -v"
   fi
 }
 
-_dots_hm_preflight() {
+_dots_hm_plan() {
   if ((COMP_CWORD == 1)); then
     _dots_reply "$_dots_hm_profiles"
+  elif [[ ${COMP_WORDS[COMP_CWORD - 1]} == --flake ]]; then
+    mapfile -t COMPREPLY < <(compgen -d -- "${COMP_WORDS[COMP_CWORD]}")
   else
-    _dots_reply "--content --yes --impure --show-trace"
+    _dots_reply "--flake --content --yes --impure --show-trace"
   fi
 }
 
@@ -31,15 +35,15 @@ _dots_hm_restore_backups() {
   fi
 }
 
-_dots_darwin_switch() {
+_dots_darwin_apply() {
   if [[ ${COMP_WORDS[COMP_CWORD - 1]} == --flake ]]; then
     _dots_reply ".#macbook-apple-silicon"
   else
-    _dots_reply "--flake --rollback --impure --show-trace"
+    _dots_reply "--flake --rollback -G --switch-generation --impure --show-trace"
   fi
 }
 
-complete -F _dots_hm_switch hm-switch
-complete -F _dots_hm_preflight hm-preflight
+complete -F _dots_hm_apply hm-apply
+complete -F _dots_hm_plan hm-plan
 complete -F _dots_hm_restore_backups hm-restore-backups
-complete -F _dots_darwin_switch darwin-switch
+complete -F _dots_darwin_apply darwin-apply

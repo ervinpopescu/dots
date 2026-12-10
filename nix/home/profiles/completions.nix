@@ -16,11 +16,11 @@ let
   };
 
   ownCommands = [
-    "hm-switch"
-    "hm-preflight"
+    "hm-apply"
+    "hm-plan"
     "hm-restore-backups"
   ]
-  ++ lib.optional capabilities.isMacbook "darwin-switch";
+  ++ lib.optional capabilities.isMacbook "darwin-apply";
 
   # Each shell auto-loads these user directories without rc changes:
   # zsh via the fpath entry in rc/completions.zsh, bash-completion via

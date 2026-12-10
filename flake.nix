@@ -52,8 +52,8 @@
           homeManagerPackage = home-manager.packages.${system}.default;
         };
 
-      # Host-aware `nix run .#bootstrap`: detect the profile, preflight, and
-      # optionally switch. `nix`, `sudo`, and `darwin-switch` come from the
+      # Host-aware `nix run .#bootstrap`: detect the profile, plan, and
+      # optionally apply. `nix`, `sudo`, and `darwin-apply` come from the
       # caller's PATH so the host's own daemon and sudo policy are used.
       bootstrapFor =
         system:
@@ -66,8 +66,8 @@
           runtimeInputs = [
             pkgs.coreutils
             pkgs.gnused
-            hmTools.preflight
-            hmTools.switchCommand
+            hmTools.planCommand
+            hmTools.applyCommand
           ];
           text = builtins.readFile ./nix/scripts/dots-bootstrap.sh;
         };
@@ -291,9 +291,9 @@
         in
         {
           bootstrap = bootstrapFor system;
-          hm-preflight = hmTools.preflight;
+          hm-apply = hmTools.applyCommand;
+          hm-plan = hmTools.planCommand;
           hm-restore-backups = hmTools.restoreCollisions;
-          hm-switch = hmTools.switchCommand;
         }
       );
 
@@ -307,14 +307,21 @@
             type = "app";
             program = lib.getExe (bootstrapFor system);
             meta = {
-              description = "Detect host profile, run preflight checks, and optionally switch";
+              description = "Detect host profile, run plan checks, and optionally apply";
             };
           };
-          hm-preflight = {
+          hm-apply = {
             type = "app";
-            program = lib.getExe hmTools.preflight;
+            program = lib.getExe hmTools.applyCommand;
             meta = {
-              description = "Run Home Manager preflight and file collision checks";
+              description = "Apply Home Manager configuration with collision backup handling";
+            };
+          };
+          hm-plan = {
+            type = "app";
+            program = lib.getExe hmTools.planCommand;
+            meta = {
+              description = "Run Home Manager plan and file collision checks";
             };
           };
           hm-restore-backups = {
@@ -322,13 +329,6 @@
             program = lib.getExe hmTools.restoreCollisions;
             meta = {
               description = "Restore Home Manager collision backup files";
-            };
-          };
-          hm-switch = {
-            type = "app";
-            program = lib.getExe hmTools.switchCommand;
-            meta = {
-              description = "Switch Home Manager configuration with collision backup handling";
             };
           };
         }

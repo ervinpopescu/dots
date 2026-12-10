@@ -27,7 +27,7 @@ system-level `/etc` files and system units (`/etc/systemd/system/*`).
 `run_after_system-deploy.sh.tmpl` skips all system deployment when
 `.is_hetzner` is true. Make changes in a dedicated worktree/branch, review the
 diff, and preview with `chezmoi-dry-apply` or `system-deploy.sh --dry-run` (or
-`hm-preflight` for Nix) before an approved deployment. Do not edit rendered
+`hm-plan` for Nix) before an approved deployment. Do not edit rendered
 files in `$HOME`, `/etc`, or `/usr` directly, and do not apply an unreviewed
 worktree.
 
