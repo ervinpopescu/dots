@@ -479,7 +479,8 @@ if [[ $url == *"nixos.org/nix/install"* ]]; then
 #!/bin/sh
 printf 'nix-installer' >>"${TEST_CALLS_FILE}"
 for arg in "$@"; do printf ' %s' "$arg" >>"${TEST_CALLS_FILE}"; done
-printf ' [NIX_CONFIG=%s]\n' "${NIX_CONFIG-<unset>}" >>"${TEST_CALLS_FILE}"
+printf ' [NIX_CONFIG=%s] [NIX_FIRST_BUILD_UID=%s] [NIX_BUILD_GROUP_ID=%s]\n' \
+  "${NIX_CONFIG-<unset>}" "${NIX_FIRST_BUILD_UID-<unset>}" "${NIX_BUILD_GROUP_ID-<unset>}" >>"${TEST_CALLS_FILE}"
 mkdir -p "$HOME/.nix-profile/etc/profile.d" "$HOME/.nix-profile/bin"
 cat >"$HOME/.nix-profile/bin/nix" <<'NIXBIN'
 #!/bin/bash
@@ -507,6 +508,25 @@ fi
 EOF
   chmod +x "$no_nix_stubs/curl"
 
+  cat >"$no_nix_stubs/getent" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+db=${1:?}
+key=${2:?}
+case "$db" in
+  passwd) file=${TEST_GETENT_PASSWD:-} ;;
+  group) file=${TEST_GETENT_GROUP:-} ;;
+  *) exit 2 ;;
+esac
+[[ -n $file && -r $file ]] || exit 2
+if [[ $key =~ ^[0-9]+$ ]]; then
+  awk -F: -v k="$key" '$3 == k { print; found=1; exit } END { exit !found }' "$file"
+else
+  awk -F: -v k="$key" '$1 == k { print; found=1; exit } END { exit !found }' "$file"
+fi
+EOF
+  chmod +x "$no_nix_stubs/getent"
+
   inst_checkout="$work/inst-dots"
   mkdir -p "$inst_checkout/nix/scripts"
   touch "$inst_checkout/flake.nix"
@@ -526,6 +546,11 @@ EOF
       NIX_ROOTLESS_URL="${TEST_NIX_ROOTLESS_URL:-}" \
       NIX_ROOTLESS_SHA256="${TEST_NIX_ROOTLESS_SHA256:-}" \
       NIX_ROOTLESS_JOB="${TEST_NIX_ROOTLESS_JOB:-}" \
+      NIX_USER_COUNT="${TEST_NIX_USER_COUNT:-}" \
+      NIX_FIRST_BUILD_UID="${TEST_NIX_FIRST_BUILD_UID:-}" \
+      NIX_BUILD_GROUP_ID="${TEST_NIX_BUILD_GROUP_ID:-}" \
+      TEST_GETENT_PASSWD="${TEST_GETENT_PASSWD:-}" \
+      TEST_GETENT_GROUP="${TEST_GETENT_GROUP:-}" \
       TEST_ROOTLESS_STUB_BIN="$rootless_stub_bin" \
       TEST_UNTRUSTED_STUB_BIN="$untrusted_stub_bin" \
       TEST_CALLS_FILE="$calls" \
@@ -538,6 +563,9 @@ EOF
         if [[ -z $NIX_ROOTLESS_URL ]]; then unset NIX_ROOTLESS_URL; fi
         if [[ -z $NIX_ROOTLESS_SHA256 ]]; then unset NIX_ROOTLESS_SHA256; fi
         if [[ -z $NIX_ROOTLESS_JOB ]]; then unset NIX_ROOTLESS_JOB; fi
+        if [[ -z $NIX_USER_COUNT ]]; then unset NIX_USER_COUNT; fi
+        if [[ -z $NIX_FIRST_BUILD_UID ]]; then unset NIX_FIRST_BUILD_UID; fi
+        if [[ -z $NIX_BUILD_GROUP_ID ]]; then unset NIX_BUILD_GROUP_ID; fi
         if [[ -n $CHEZMOI_MACHINE ]]; then
           mkdir -p "$XDG_CONFIG_HOME/chezmoi"
           printf "[data]\n  machine = \"%s\"\n" "$CHEZMOI_MACHINE" >"$XDG_CONFIG_HOME/chezmoi/chezmoi.toml"
@@ -1417,6 +1445,151 @@ if command -v just >/dev/null 2>&1; then
     fail "just bootstrap --help exits 0" "$out"
   assert_contains "just bootstrap --help prints Usage: just bootstrap" \
     "Usage: just bootstrap [options]" "$out"
+fi
+
+echo "Test 21: automatic Linux Nix build UID/GID selection"
+if PATH="/usr/bin:/bin" command -v nix >/dev/null 2>&1; then
+  echo "  SKIP: host already has Nix on /usr/bin:/bin"
+else
+  getent_dir="$work/getent-fixtures"
+  mkdir -p "$getent_dir"
+  : >"$getent_dir/empty.passwd"
+  : >"$getent_dir/empty.group"
+
+  # 21a. All default UIDs (30001-30032) and GID (30000) free -> defaults preserved unset
+  out=$(TEST_GETENT_PASSWD="$getent_dir/empty.passwd" TEST_GETENT_GROUP="$getent_dir/empty.group" \
+    FAKE_UNAME_N=lenovo run_installer_no_nix --root) ||
+    fail "default free UIDs/GID succeeds" "$out"
+  log=$(cat "$calls")
+  assert_contains "free defaults leave NIX_FIRST_BUILD_UID unset" "[NIX_FIRST_BUILD_UID=<unset>]" "$log"
+  assert_contains "free defaults leave NIX_BUILD_GROUP_ID unset" "[NIX_BUILD_GROUP_ID=<unset>]" "$log"
+
+  # 21b. Collision at UID 30012 and 30035 -> skips to 30036; with 30047+30049 -> skips to 30050
+  cat >"$getent_dir/uid_collide_30036.passwd" <<'EOF'
+acct1:x:30012:30012::/nonexistent:/usr/sbin/nologin
+acct2:x:30035:30035::/nonexistent:/usr/sbin/nologin
+EOF
+  out=$(TEST_GETENT_PASSWD="$getent_dir/uid_collide_30036.passwd" TEST_GETENT_GROUP="$getent_dir/empty.group" \
+    FAKE_UNAME_N=lenovo run_installer_no_nix --root) ||
+    fail "UID collision 30012+30035 succeeds" "$out"
+  log=$(cat "$calls")
+  assert_contains "UID collision 30012+30035 selects 30036" "[NIX_FIRST_BUILD_UID=30036]" "$log"
+  assert_contains "UID collision leaves NIX_BUILD_GROUP_ID unset" "[NIX_BUILD_GROUP_ID=<unset>]" "$log"
+
+  cat >"$getent_dir/uid_collide_30050.passwd" <<'EOF'
+acct1:x:30012:30012::/nonexistent:/usr/sbin/nologin
+acct2:x:30035:30035::/nonexistent:/usr/sbin/nologin
+acct3:x:30047:30047::/nonexistent:/usr/sbin/nologin
+acct4:x:30049:30049::/nonexistent:/usr/sbin/nologin
+EOF
+  out=$(TEST_GETENT_PASSWD="$getent_dir/uid_collide_30050.passwd" TEST_GETENT_GROUP="$getent_dir/empty.group" \
+    FAKE_UNAME_N=lenovo run_installer_no_nix --root) ||
+    fail "UID collision 30012+30035+30047+30049 succeeds" "$out"
+  assert_contains "UID collision 30012+30035+30047+30049 selects 30050" "[NIX_FIRST_BUILD_UID=30050]" "$(cat "$calls")"
+
+  # 21c. Collision at GID 30000 -> selects first free GID 30001
+  cat >"$getent_dir/gid_collide_30000.group" <<'EOF'
+existinggrp:x:30000:
+EOF
+  out=$(TEST_GETENT_PASSWD="$getent_dir/empty.passwd" TEST_GETENT_GROUP="$getent_dir/gid_collide_30000.group" \
+    FAKE_UNAME_N=lenovo run_installer_no_nix --root) ||
+    fail "GID collision 30000 succeeds" "$out"
+  log=$(cat "$calls")
+  assert_contains "GID collision 30000 selects 30001" "[NIX_BUILD_GROUP_ID=30001]" "$log"
+  assert_contains "GID collision leaves NIX_FIRST_BUILD_UID unset" "[NIX_FIRST_BUILD_UID=<unset>]" "$log"
+
+  # 21d. Explicit caller NIX_FIRST_BUILD_UID=32000 / NIX_BUILD_GROUP_ID=32000 preserved untouched
+  out=$(TEST_GETENT_PASSWD="$getent_dir/empty.passwd" TEST_GETENT_GROUP="$getent_dir/empty.group" \
+    TEST_NIX_FIRST_BUILD_UID=32000 TEST_NIX_BUILD_GROUP_ID=32000 \
+    FAKE_UNAME_N=lenovo run_installer_no_nix --root) ||
+    fail "explicit UID/GID preserved when defaults free" "$out"
+  log=$(cat "$calls")
+  assert_contains "explicit UID preserved (free)" "[NIX_FIRST_BUILD_UID=32000]" "$log"
+  assert_contains "explicit GID preserved (free)" "[NIX_BUILD_GROUP_ID=32000]" "$log"
+
+  out=$(TEST_GETENT_PASSWD="$getent_dir/uid_collide_30036.passwd" TEST_GETENT_GROUP="$getent_dir/gid_collide_30000.group" \
+    TEST_NIX_FIRST_BUILD_UID=32000 TEST_NIX_BUILD_GROUP_ID=32000 \
+    FAKE_UNAME_N=lenovo run_installer_no_nix --root) ||
+    fail "explicit UID/GID preserved when defaults collide" "$out"
+  log=$(cat "$calls")
+  assert_contains "explicit UID preserved (colliding)" "[NIX_FIRST_BUILD_UID=32000]" "$log"
+  assert_contains "explicit GID preserved (colliding)" "[NIX_BUILD_GROUP_ID=32000]" "$log"
+
+  out=$(TEST_GETENT_PASSWD="$getent_dir/empty.passwd" TEST_GETENT_GROUP="$getent_dir/gid_collide_30000.group" \
+    TEST_NIX_FIRST_BUILD_UID=32000 \
+    FAKE_UNAME_N=lenovo run_installer_no_nix --root) ||
+    fail "explicit UID preserved while colliding GID auto-selected" "$out"
+  log=$(cat "$calls")
+  assert_contains "explicit UID preserved alongside auto GID" "[NIX_FIRST_BUILD_UID=32000]" "$log"
+  assert_contains "colliding GID auto-selected alongside explicit UID" "[NIX_BUILD_GROUP_ID=30001]" "$log"
+
+  # 21e. Partial leftover nixbld1 (30001) + foreign user at 30012 -> fails fast before curl/installer
+  cat >"$getent_dir/partial_leftover.passwd" <<'EOF'
+nixbld1:x:30001:30000:Nix build user 1:/var/empty:/sbin/nologin
+foreignuser:x:30012:30012::/nonexistent:/usr/sbin/nologin
+EOF
+  if out=$(TEST_GETENT_PASSWD="$getent_dir/partial_leftover.passwd" TEST_GETENT_GROUP="$getent_dir/empty.group" \
+    FAKE_UNAME_N=lenovo run_installer_no_nix --root); then
+    fail "partial nixbld1 + foreign UID 30012 fails fast" "$out"
+  else
+    pass "partial nixbld1 + foreign UID 30012 fails fast"
+  fi
+  log=$(cat "$calls")
+  assert_contains "partial leftover error mentions userdel" "userdel" "$out"
+  assert_contains "partial leftover error mentions colliding UID and user" "UID 30012 (foreignuser)" "$out"
+  assert_contains "partial leftover error mentions NIX_FIRST_BUILD_UID" "NIX_FIRST_BUILD_UID" "$out"
+  assert_not_contains "partial leftover fails before curl" "curl" "$log"
+  assert_not_contains "partial leftover fails before nix-installer" "nix-installer" "$log"
+
+  # 21f. Existing complete nixbld1..nixbld4 (NIX_USER_COUNT=4) at 30100 + nixbld group at 30100 -> reused cleanly
+  cat >"$getent_dir/existing_30100.passwd" <<'EOF'
+nixbld1:x:30100:30100:Nix build user 1:/var/empty:/sbin/nologin
+nixbld2:x:30101:30100:Nix build user 2:/var/empty:/sbin/nologin
+nixbld3:x:30102:30100:Nix build user 3:/var/empty:/sbin/nologin
+nixbld4:x:30103:30100:Nix build user 4:/var/empty:/sbin/nologin
+EOF
+  cat >"$getent_dir/existing_30100.group" <<'EOF'
+nixbld:x:30100:nixbld1,nixbld2,nixbld3,nixbld4
+EOF
+  out=$(TEST_GETENT_PASSWD="$getent_dir/existing_30100.passwd" TEST_GETENT_GROUP="$getent_dir/existing_30100.group" \
+    TEST_NIX_USER_COUNT=4 FAKE_UNAME_N=lenovo run_installer_no_nix --root) ||
+    fail "existing nixbld at 30100 reused cleanly" "$out"
+  log=$(cat "$calls")
+  assert_contains "existing nixbld1 at 30100 exports NIX_FIRST_BUILD_UID=30100" "[NIX_FIRST_BUILD_UID=30100]" "$log"
+  assert_contains "existing nixbld group at 30100 exports NIX_BUILD_GROUP_ID=30100" "[NIX_BUILD_GROUP_ID=30100]" "$log"
+
+  # 21g. Existing nixbld at default 30001/30000 leaves defaults unset
+  cat >"$getent_dir/existing_30001.passwd" <<'EOF'
+nixbld1:x:30001:30000:Nix build user 1:/var/empty:/sbin/nologin
+nixbld2:x:30002:30000:Nix build user 2:/var/empty:/sbin/nologin
+nixbld3:x:30003:30000:Nix build user 3:/var/empty:/sbin/nologin
+nixbld4:x:30004:30000:Nix build user 4:/var/empty:/sbin/nologin
+EOF
+  cat >"$getent_dir/existing_30000.group" <<'EOF'
+nixbld:x:30000:nixbld1,nixbld2,nixbld3,nixbld4
+EOF
+  out=$(TEST_GETENT_PASSWD="$getent_dir/existing_30001.passwd" TEST_GETENT_GROUP="$getent_dir/existing_30000.group" \
+    TEST_NIX_USER_COUNT=4 FAKE_UNAME_N=lenovo run_installer_no_nix --root) ||
+    fail "existing nixbld at default 30001/30000 succeeds" "$out"
+  log=$(cat "$calls")
+  assert_contains "existing default nixbld1 leaves NIX_FIRST_BUILD_UID unset" "[NIX_FIRST_BUILD_UID=<unset>]" "$log"
+  assert_contains "existing default nixbld group leaves NIX_BUILD_GROUP_ID unset" "[NIX_BUILD_GROUP_ID=<unset>]" "$log"
+
+  # 21h. Invalid NIX_USER_COUNT falls through to upstream installer without failing early
+  out=$(TEST_GETENT_PASSWD="$getent_dir/uid_collide_30036.passwd" TEST_GETENT_GROUP="$getent_dir/gid_collide_30000.group" \
+    TEST_NIX_USER_COUNT=bogus FAKE_UNAME_N=lenovo run_installer_no_nix --root) ||
+    fail "invalid NIX_USER_COUNT falls through to installer" "$out"
+  log=$(cat "$calls")
+  assert_contains "invalid NIX_USER_COUNT leaves NIX_FIRST_BUILD_UID unset" "[NIX_FIRST_BUILD_UID=<unset>]" "$log"
+  assert_contains "invalid NIX_USER_COUNT leaves NIX_BUILD_GROUP_ID unset" "[NIX_BUILD_GROUP_ID=<unset>]" "$log"
+
+  # 21i. Darwin skips Linux UID/GID probing
+  out=$(TEST_GETENT_PASSWD="$getent_dir/uid_collide_30036.passwd" TEST_GETENT_GROUP="$getent_dir/gid_collide_30000.group" \
+    FAKE_UNAME_S=Darwin FAKE_UNAME_M=arm64 FAKE_UNAME_N=macbook run_installer_no_nix --root) ||
+    fail "Darwin skips Linux UID/GID probing" "$out"
+  log=$(cat "$calls")
+  assert_contains "Darwin leaves NIX_FIRST_BUILD_UID unset" "[NIX_FIRST_BUILD_UID=<unset>]" "$log"
+  assert_contains "Darwin leaves NIX_BUILD_GROUP_ID unset" "[NIX_BUILD_GROUP_ID=<unset>]" "$log"
 fi
 
 echo
