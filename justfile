@@ -7,15 +7,15 @@ default:
 
 # --- Nix activation & preview ---
 
-# Host-aware preview (pass --switch to activate)
+# Host-aware preview: installs Nix if missing, preflights (pass --switch to activate)
 [group('nix')]
 bootstrap *args:
-    @just _nix run .#bootstrap -- ${@+"$@"}
+    @DOTS_BOOTSTRAP_CMD="just bootstrap" bash nix/bootstrap.sh ${@+"$@"}
 
 # Preview Home Manager path-level changes without activating (e.g. ervin@lenovo)
 [group('nix')]
 preflight profile *args:
-    @just _nix run .#hm-preflight -- ${@+"$@"}
+    @just _with-nix env HM_PREFLIGHT_HOST=1 bash nix/scripts/hm-preflight.sh ${@+"$@"}
 
 # Activate a Home Manager profile with manifest-backed collision backups
 [group('nix')]
@@ -40,13 +40,11 @@ darwin-switch *args:
     if command -v darwin-switch >/dev/null 2>&1; then
         exec darwin-switch --flake .#macbook-apple-silicon ${@+"$@"}
     fi
-    if ! command -v nix >/dev/null 2>&1 && [[ -r "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh" ]]; then
-        # shellcheck disable=SC1091
-        . "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh"
-    fi
-    nix_bin=$(command -v nix)
-    exec sudo "$nix_bin" --extra-experimental-features "nix-command flakes" run \
-        --inputs-from . nix-darwin#darwin-rebuild -- switch --flake .#macbook-apple-silicon ${@+"$@"}
+    exec just _with-nix bash -euo pipefail -c '
+        nix_bin=$(command -v nix)
+        exec sudo "$nix_bin" --extra-experimental-features "nix-command flakes" run \
+            --inputs-from . nix-darwin#darwin-rebuild -- switch --flake .#macbook-apple-silicon ${@+"$@"}
+    ' _ ${@+"$@"}
 
 # --- Checks, tests & formatting ---
 
@@ -124,26 +122,12 @@ nix-check *args:
 # Check Nix formatting, statix, and deadnix using pinned flake inputs
 [group('check')]
 nix-lint:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if ! command -v nix >/dev/null 2>&1 && [[ -r "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh" ]]; then
-        # shellcheck disable=SC1091
-        . "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh"
-    fi
-    git ls-files -z '*.nix' | xargs -0 nix fmt -- --check
-    nix run --inputs-from . nixpkgs#statix -- check .
-    nix run --inputs-from . nixpkgs#deadnix -- --fail .
+    @just _with-nix bash -euo pipefail -c 'git ls-files -z "*.nix" | xargs -0 nix fmt -- --check && nix run --inputs-from . nixpkgs#statix -- check . && nix run --inputs-from . nixpkgs#deadnix -- --fail .'
 
 # Format all tracked .nix files with the flake's pinned nixfmt
 [group('check')]
 fmt:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if ! command -v nix >/dev/null 2>&1 && [[ -r "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh" ]]; then
-        # shellcheck disable=SC1091
-        . "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh"
-    fi
-    git ls-files -z '*.nix' | xargs -0 nix fmt --
+    @just _with-nix bash -euo pipefail -c 'git ls-files -z "*.nix" | xargs -0 nix fmt --'
 
 # --- Setup & legacy ---
 
@@ -176,11 +160,27 @@ chezmoi-dry:
     chezmoi-dry-apply
 
 [private]
-_nix *args:
+_with-nix *cmd:
     #!/usr/bin/env bash
     set -euo pipefail
-    if ! command -v nix >/dev/null 2>&1 && [[ -r "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh" ]]; then
-        # shellcheck disable=SC1091
-        . "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh"
+    if ! command -v nix >/dev/null 2>&1; then
+        for _nix_env in \
+            "${NIX_STATE_DIR:-/nix/var/nix}/profiles/default/etc/profile.d/nix-daemon.sh" \
+            "$HOME/.nix-profile/etc/profile.d/nix.sh" \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh"; do
+            if [[ -r "$_nix_env" ]]; then
+                set +u
+                # shellcheck disable=SC1090
+                . "$_nix_env" || true
+                set -u
+                if command -v nix >/dev/null 2>&1; then
+                    break
+                fi
+            fi
+        done
     fi
-    exec nix ${@+"$@"}
+    exec ${@+"$@"}
+
+[private]
+_nix *args:
+    @just _with-nix nix ${@+"$@"}

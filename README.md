@@ -23,10 +23,14 @@ Managed with Nix, Home Manager, and nix-darwin in a single flake.
 
 Bootstrap a machine in one command (installs Nix if missing, enables flakes,
 clones to `~/src/dots`, then builds and previews this host's profile without
-activating anything):
+activating anything). Interactive `./nix/bootstrap.sh` or `just bootstrap` runs
+prompt for Root (`/nix`) vs Rootless (`~/.local/share/nix-rootless`) when Nix is
+missing; non-interactive/piped runs pass `--root` (persistent `/nix`, supports
+`--switch`) or `--rootless` (no-sudo Linux previews):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- --root
+curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- --rootless   # Linux preview only (no sudo)
 nix run ~/src/dots#bootstrap -- --switch   # activate after reviewing the preview
 ```
 

@@ -1,38 +1,82 @@
 #!/usr/bin/env bash
-# Bootstrap a fresh machine: install Nix (if missing), enable flakes, clone
-# the dots repository, then hand off to `nix run .#bootstrap`.
+# Bootstrap a fresh machine: install Nix (interactively prompting root vs
+# rootless when missing, or via --root / --rootless / NIX_INSTALL_MODE), enable
+# flakes, clone the dots repository, then hand off to `nix run .#bootstrap`
+# (or host-mode dots-bootstrap.sh on a rootless chroot store).
 #
-#   curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash
-#   curl -fsSL .../nix/bootstrap.sh | bash -s -- --switch
+#   curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s -- --root
+#   curl -fsSL .../nix/bootstrap.sh | bash -s -- --root --switch
 #
 # Every option not listed below is forwarded to `nix run .#bootstrap`
 # (--profile NAME, --switch, --yes). Without --switch the handoff
 # only builds and previews; nothing is activated.
 set -euo pipefail
 
-usage() {
-  cat <<'USAGE'
-usage: bootstrap.sh [--dir PATH] [--branch NAME] [--repo URL]
-                    [--allow-cloudtop-install] [BOOTSTRAP_OPTION...]
+invoke_cmd=${DOTS_BOOTSTRAP_CMD:-}
+if [[ -z $invoke_cmd ]]; then
+  if [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
+    invoke_cmd="bash ${BASH_SOURCE[0]}"
+  else
+    invoke_cmd="curl -fsSL https://raw.githubusercontent.com/ervinpopescu/dots/main/nix/bootstrap.sh | bash -s --"
+  fi
+fi
 
-  --dir PATH                Checkout location (default: ~/src/dots, or the
-                            checkout containing this script)
-  --branch NAME             Branch to clone (default: main)
-  --repo URL                Repository URL (default: GitHub HTTPS)
-  --allow-cloudtop-install  Permit the system-wide Nix installer on Cloudtop
-                            (requires administrator approval)
+usage() {
+  printf 'Usage: %s [options]\n\n' "$invoke_cmd"
+  cat <<'USAGE'
+Options:
+  --dir PATH             Checkout location (default: ~/src/dots, or the
+                         checkout containing this script)
+  --branch NAME          Branch to clone (default: main)
+  --repo URL             Repository URL (default: GitHub HTTPS)
+  --root                 Install persistent multi-user /nix via the official
+                         installer when Nix is missing (or upgrade for --switch)
+  --rootless             Install rootless Nix CLI into
+                         ~/.local/share/nix-rootless when Nix is missing
+                         (Linux only; no sudo)
+  --install-mode MODE    Install mode when Nix is missing: root or rootless
+
+Environment:
+  NIX_INSTALL_MODE       Fallback install mode (root or rootless); CLI flags
+                         take precedence.
+
+When Nix (root or rootless) is already present, bootstrap proceeds without
+prompts. When Nix is missing, an interactive terminal prompts for root vs
+rootless; non-interactive runs require --root, --rootless, --install-mode, or
+NIX_INSTALL_MODE. With --switch on a rootless chroot store, upgrading to
+persistent multi-user /nix requires --root or interactive confirmation (unless
+HM_ALLOW_CHROOT_STORE=1).
 
 Bootstrap options forwarded to `nix run .#bootstrap`:
   --profile NAME, --switch, --yes
 USAGE
 }
 
+log() { printf '==> %s\n' "$*"; }
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+
 repo_url=${DOTS_REPO_URL:-https://github.com/ervinpopescu/dots.git}
 branch=${DOTS_BRANCH:-main}
 branch_given=0
 dots_dir=${DOTS_DIR:-}
-allow_cloudtop_install=0
+want_switch=0
+cli_install_mode=
 forward=()
+
+set_cli_install_mode() {
+  local mode=$1 flag=$2
+  case "$mode" in
+    root | rootless) ;;
+    *) die "invalid install mode '$mode' for $flag (expected 'root' or 'rootless')" ;;
+  esac
+  if [[ -n $cli_install_mode && $cli_install_mode != "$mode" ]]; then
+    die "conflicting install mode options (--$cli_install_mode vs $flag)"
+  fi
+  cli_install_mode=$mode
+}
 
 while (($#)); do
   case "$1" in
@@ -49,26 +93,57 @@ while (($#)); do
       repo_url=${2:?--repo requires a value}
       shift 2
       ;;
+    --root)
+      set_cli_install_mode root "$1"
+      shift
+      ;;
+    --rootless)
+      set_cli_install_mode rootless "$1"
+      shift
+      ;;
+    --install-mode)
+      [[ $# -ge 2 ]] || die "--install-mode requires a value (root or rootless)"
+      set_cli_install_mode "$2" "$1"
+      shift 2
+      ;;
+    --install-mode=*)
+      set_cli_install_mode "${1#--install-mode=}" "--install-mode"
+      shift
+      ;;
     --allow-cloudtop-install)
-      allow_cloudtop_install=1
       shift
       ;;
     -h | --help)
       usage
       exit 0
       ;;
+    --)
+      shift
+      while (($#)); do
+        if [[ $1 == --switch ]]; then
+          want_switch=1
+        fi
+        forward+=("$1")
+        shift
+      done
+      ;;
     *)
+      if [[ $1 == --switch ]]; then
+        want_switch=1
+      fi
       forward+=("$1")
       shift
       ;;
   esac
 done
 
-log() { printf '==> %s\n' "$*"; }
-die() {
-  printf 'error: %s\n' "$*" >&2
-  exit 1
-}
+install_mode=${cli_install_mode:-${NIX_INSTALL_MODE:-}}
+if [[ -n $install_mode && $install_mode != root && $install_mode != rootless ]]; then
+  die "invalid NIX_INSTALL_MODE '$install_mode' (expected 'root' or 'rootless')"
+fi
+if [[ $install_mode == rootless ]] && ((want_switch)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]]; then
+  die "--rootless cannot be combined with --switch (Home Manager activation requires persistent /nix; run '$invoke_cmd --root --switch', omit --switch for a rootless preview, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot)"
+fi
 
 : "${HOME:?HOME must be set}"
 
@@ -81,86 +156,204 @@ if [[ -z $dots_dir && -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
 fi
 dots_dir=${dots_dir:-$HOME/src/dots}
 
-is_cloudtop() {
-  local config machine i
-  case "$(uname -n)" in
-    cloudtop | cloudtop.*) return 0 ;;
-  esac
-  if [[ ${DOTS_PROFILE:-} == cloudtop ]]; then
-    return 0
-  fi
-  for ((i = 0; i < ${#forward[@]}; i++)); do
-    case "${forward[$i]}" in
-      --profile=cloudtop) return 0 ;;
-      --profile)
-        if ((i + 1 < ${#forward[@]})) && [[ ${forward[$((i + 1))]} == cloudtop ]]; then
-          return 0
-        fi
-        ;;
-    esac
+strip_path_dir() {
+  local target=${1%/} entry new_path=""
+  local -a parts=()
+  IFS=':' read -ra parts <<<"${PATH:-}"
+  for entry in ${parts[@]+"${parts[@]}"}; do
+    [[ ${entry%/} == "$target" ]] && continue
+    new_path=${new_path:+$new_path:}$entry
   done
-  config=${XDG_CONFIG_HOME:-$HOME/.config}/chezmoi/chezmoi.toml
-  if [[ -r $config ]]; then
-    machine=$(sed -nE 's/^[[:space:]]*machine[[:space:]]*=[[:space:]]*"([a-z]+)".*/\1/p' "$config" | head -n 1)
-    if [[ $machine == cloudtop ]]; then
-      return 0
-    fi
-  fi
-  return 1
+  PATH=$new_path
+  export PATH
+  hash -r 2>/dev/null || true
 }
 
 load_nix_profile() {
-  local script rc=0
-  for script in \
-    /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh \
-    "$HOME/.nix-profile/etc/profile.d/nix.sh"; do
+  local host_only=0 script
+  if [[ ${1:-} == --host-only ]]; then
+    host_only=1
+  fi
+  local -a candidates=(
+    "${NIX_STATE_DIR:-/nix/var/nix}/profiles/default/etc/profile.d/nix-daemon.sh"
+    "$HOME/.nix-profile/etc/profile.d/nix.sh"
+  )
+  if ((!host_only)); then
+    candidates+=("${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/env.sh")
+  fi
+  for script in "${candidates[@]}"; do
     if [[ -r $script ]]; then
       set +u
       # shellcheck disable=SC1090
-      . "$script" || rc=$?
+      . "$script" || true
       set -u
-      return "$rc"
+      if command -v nix >/dev/null 2>&1; then
+        return 0
+      fi
     fi
   done
   return 1
 }
 
-install_nix() {
-  if command -v nix >/dev/null 2>&1 || { load_nix_profile && command -v nix >/dev/null 2>&1; }; then
-    local store
-    store=$(nix --extra-experimental-features nix-command config show store 2>/dev/null || true)
-    # Only the default store lives in /nix/store; a chroot or remote store
-    # (e.g. rootless `store = ~/nix-root`) must not trigger a root init.
-    if [[ $store == auto || $store == daemon ]] && [[ ! -d /nix/store ]] && [[ $(uname -s) == Linux ]]; then
-      # Arch's pacman `nix` package ships without an initialized store.
-      log "Initializing the Nix store and daemon"
-      sudo nix-store --init
-      sudo systemctl enable --now nix-daemon.service
+maybe_init_host_store() {
+  local store=${1:-}
+  # Only the default store lives in /nix/store; a chroot or remote store
+  # (e.g. rootless `store = ~/nix-root`) must not trigger a root init.
+  if [[ $store == auto || $store == daemon ]] && [[ ! -d /nix/store ]] && [[ $(uname -s) == Linux ]]; then
+    # Arch's pacman `nix` package ships without an initialized store.
+    log "Initializing the Nix store and daemon"
+    sudo nix-store --init
+    sudo systemctl enable --now nix-daemon.service
+  fi
+}
+
+run_multiuser_installer() {
+  log "Installing Nix (official multi-user installer)"
+  local rc=0
+  _nix_installer=$(mktemp)
+  cleanup_installer() {
+    if [[ -n ${_nix_installer:-} ]]; then
+      rm -f -- "$_nix_installer"
     fi
+  }
+  trap cleanup_installer EXIT
+  curl -fsSL https://nixos.org/nix/install -o "$_nix_installer"
+  if (: </dev/tty) 2>/dev/null; then
+    sh "$_nix_installer" --daemon </dev/tty || rc=$?
+  else
+    sh "$_nix_installer" --daemon || rc=$?
+  fi
+  rm -f -- "$_nix_installer"
+  _nix_installer=
+  trap - EXIT
+  ((rc == 0)) || exit "$rc"
+  load_nix_profile --host-only || die "Nix installed, but its shell profile was not found; open a new shell and rerun"
+  command -v nix >/dev/null 2>&1 || die "nix is still not on PATH; open a new shell and rerun"
+}
+
+run_rootless_installer() {
+  local kernel machine nix_arch rootless_dir bin_dir store_dir nix_job meta_url metadata meta_flat build_id expected_sha256 actual_sha256 url nix_version
+  kernel=$(uname -s)
+  if [[ $kernel != Linux ]]; then
+    die "Rootless Nix is only supported on Linux; use --root on macOS"
+  fi
+
+  machine=$(uname -m)
+  case "$machine" in
+    x86_64 | amd64) nix_arch=x86_64 ;;
+    aarch64 | arm64) nix_arch=aarch64 ;;
+    *) die "Unsupported architecture for rootless Nix: $machine" ;;
+  esac
+
+  rootless_dir="${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless"
+  bin_dir="$rootless_dir/bin"
+  store_dir="${XDG_DATA_HOME:-$HOME/.local/share}/nix-root"
+  nix_job=${NIX_ROOTLESS_JOB:-maintenance-2.36}
+
+  if [[ -z ${NIX_ROOTLESS_URL:-} ]]; then
+    meta_url="https://hydra.nixos.org/job/nix/${nix_job}/buildStatic.nix-cli.${nix_arch}-linux/latest"
+    log "Resolving latest rootless Nix ($nix_job, $nix_arch)"
+    metadata=$(curl -fsSL -H 'Accept: application/json' "$meta_url") ||
+      die "Failed to fetch Hydra build metadata from $meta_url"
+    meta_flat=$(printf '%s' "$metadata" | tr '\n' ' ')
+    build_id=$(printf '%s\n' "$meta_flat" | grep -oE '"id"[[:space:]]*:[[:space:]]*[0-9]+' | head -n 1 | sed -nE 's/.*:[[:space:]]*([0-9]+).*/\1/p')
+    expected_sha256=$(
+      printf '%s\n' "$meta_flat" |
+        tr '{}' '\n\n' |
+        awk '/"name"[[:space:]]*:[[:space:]]*"nix"/ && /"sha256hash"[[:space:]]*:/' |
+        sed -nE 's/.*"sha256hash"[[:space:]]*:[[:space:]]*"([0-9a-fA-F]{64})".*/\1/p' |
+        head -n 1
+    )
+    if [[ ! $build_id =~ ^[0-9]+$ ]] || [[ ! $expected_sha256 =~ ^[0-9a-fA-F]{64}$ ]]; then
+      die "Failed to parse Hydra build metadata from $meta_url"
+    fi
+    url="https://hydra.nixos.org/build/${build_id}/download/1/nix"
+  else
+    url=$NIX_ROOTLESS_URL
+    expected_sha256=${NIX_ROOTLESS_SHA256:-}
+  fi
+
+  mkdir -p "$bin_dir" "$store_dir"
+  _nix_rootless_tmp=$(mktemp "$bin_dir/.nix.tmp.XXXXXX")
+  cleanup_rootless_tmp() {
+    if [[ -n ${_nix_rootless_tmp:-} ]]; then
+      rm -f -- "$_nix_rootless_tmp"
+    fi
+  }
+  trap cleanup_rootless_tmp EXIT
+  log "Installing rootless Nix into $rootless_dir"
+  curl -fsSL "$url" -o "$_nix_rootless_tmp"
+
+  if [[ -n $expected_sha256 ]]; then
+    expected_sha256=$(printf '%s' "$expected_sha256" | tr '[:upper:]' '[:lower:]')
+    if [[ ! $expected_sha256 =~ ^[0-9a-f]{64}$ ]]; then
+      die "Invalid expected SHA-256 digest '$expected_sha256'"
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+      actual_sha256=$(sha256sum "$_nix_rootless_tmp" | awk '{print $1}')
+    elif command -v shasum >/dev/null 2>&1; then
+      actual_sha256=$(shasum -a 256 "$_nix_rootless_tmp" | awk '{print $1}')
+    else
+      die "Cannot verify rootless Nix SHA-256 checksum (neither sha256sum nor shasum found)"
+    fi
+    actual_sha256=$(printf '%s' "$actual_sha256" | tr '[:upper:]' '[:lower:]')
+    if [[ $actual_sha256 != "$expected_sha256" ]]; then
+      die "Rootless Nix SHA-256 verification failed for $url (expected $expected_sha256, got $actual_sha256)"
+    fi
+  fi
+
+  chmod 0755 "$_nix_rootless_tmp"
+  nix_version=$("$_nix_rootless_tmp" --version 2>/dev/null) ||
+    die "Downloaded rootless Nix binary failed verification ($url)"
+  mv -f "$_nix_rootless_tmp" "$bin_dir/nix"
+  _nix_rootless_tmp=
+  trap - EXIT
+
+  cat >"$rootless_dir/env.sh" <<'EOF'
+export PATH="${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/bin:$PATH"
+export NIX_CONFIG="store = local://${XDG_DATA_HOME:-$HOME/.local/share}/nix-root
+extra-experimental-features = nix-command flakes"
+EOF
+
+  load_nix_profile || die "Rootless Nix installed into $bin_dir, but its shell environment failed to load"
+  command -v nix >/dev/null 2>&1 || die "nix is still not on PATH after rootless installation"
+  log "Installed rootless Nix: $nix_version"
+}
+
+install_nix() {
+  local store choice
+  if command -v nix >/dev/null 2>&1 || load_nix_profile; then
+    store=$(nix --extra-experimental-features nix-command config show store 2>/dev/null || true)
+    maybe_init_host_store "$store"
     log "Nix already installed: $(nix --version)"
     return
   fi
 
-  if is_cloudtop && ((!allow_cloudtop_install)); then
-    die "refusing the system-wide Nix installer on Cloudtop without administrator approval; rerun with --allow-cloudtop-install once approved"
+  if [[ -z $install_mode ]]; then
+    if [[ -t 0 ]]; then
+      printf '%s\n' \
+        "Nix is not installed. Choose an install mode:" \
+        "  1) Root (multi-user /nix via official installer; requires sudo, supports --switch)" \
+        "  2) Rootless (~/.local/share/nix-rootless; no sudo, Linux previews/CLI)" >&2
+      printf 'Selection [1/2]: ' >&2
+      choice=
+      if ! IFS= read -r choice; then
+        die "No selection received; re-run with '$invoke_cmd --root' or '$invoke_cmd --rootless'"
+      fi
+      case "$choice" in
+        1 | root) install_mode=root ;;
+        2 | rootless) install_mode=rootless ;;
+        *) die "Invalid selection '$choice'; re-run with '$invoke_cmd --root' or '$invoke_cmd --rootless'" ;;
+      esac
+    else
+      die "Nix is not installed and stdin is not interactive; re-run with '$invoke_cmd --root' (multi-user /nix) or '$invoke_cmd --rootless' (~/.local/share/nix-rootless)"
+    fi
   fi
 
-  log "Installing Nix (official multi-user installer)"
-  local installer rc=0
-  installer=$(mktemp)
-  cleanup_installer() { rm -f -- "${installer:-}"; }
-  trap cleanup_installer EXIT
-  curl -fsSL https://nixos.org/nix/install -o "$installer"
-  if (: </dev/tty) 2>/dev/null; then
-    sh "$installer" --daemon </dev/tty || rc=$?
-  else
-    sh "$installer" --daemon || rc=$?
-  fi
-  rm -f -- "$installer"
-  trap - EXIT
-  ((rc == 0)) || exit "$rc"
-  load_nix_profile || die "Nix installed, but its shell profile was not found; open a new shell and rerun"
-  command -v nix >/dev/null 2>&1 || die "nix is still not on PATH; open a new shell and rerun"
+  case "$install_mode" in
+    root) run_multiuser_installer ;;
+    rootless) run_rootless_installer ;;
+  esac
 }
 
 enable_flakes() {
@@ -222,13 +415,73 @@ clone_repo
 # Canonicalize before cd so relative --dir / DOTS_DIR paths still resolve.
 dots_dir=$(cd -- "$dots_dir" && pwd)
 
-log "Handing off to nix run $dots_dir#bootstrap"
+if [[ -r $dots_dir/nix/scripts/lib-chroot-store.sh ]]; then
+  # shellcheck disable=SC1091
+  . "$dots_dir/nix/scripts/lib-chroot-store.sh"
+fi
+
+store=$(nix --extra-experimental-features nix-command config show store 2>/dev/null || true)
+if ((want_switch)) && [[ ${HM_ALLOW_CHROOT_STORE:-0} != 1 ]] &&
+  declare -F is_chroot_store >/dev/null 2>&1 && is_chroot_store "$store"; then
+  rootless_bin=${XDG_DATA_HOME:-$HOME/.local/share}/nix-rootless/bin
+  strip_path_dir "$rootless_bin"
+  unset NIX_CONFIG
+  switched_existing=0
+  if command -v nix >/dev/null 2>&1 || load_nix_profile --host-only; then
+    switched_existing=1
+  else
+    chroot_actions="Run '$invoke_cmd' for dry-run preview, '$invoke_cmd --root --switch' to install persistent multi-user Nix and activate, or set HM_ALLOW_CHROOT_STORE=1 inside nix-user-chroot."
+    chroot_msg="Home Manager --switch requires persistent /nix: on a bare chroot store ($store), symlinks created in \$HOME pointing to /nix/store/... dangle outside Nix's mount namespace. $chroot_actions"
+    if [[ $install_mode == root ]]; then
+      log "Upgrading from rootless chroot store ($store) to persistent multi-user Nix"
+      run_multiuser_installer
+    elif [[ -t 0 ]]; then
+      printf '%s\n' "$chroot_msg" >&2
+      printf 'Install persistent multi-user Nix (/nix, requires sudo) now? [y/N]: ' >&2
+      switch_answer=
+      IFS= read -r switch_answer || switch_answer=
+      case "$switch_answer" in
+        y | Y | yes | YES)
+          run_multiuser_installer
+          ;;
+        *)
+          die "Aborted --switch on chroot store ($store). $chroot_actions"
+          ;;
+      esac
+    else
+      die "$chroot_msg"
+    fi
+  fi
+
+  store=$(nix --extra-experimental-features nix-command config show store 2>/dev/null || true)
+  if is_chroot_store "$store"; then
+    die "Nix is still configured to use a chroot store ($store); remove any persistent 'store =' setting from nix.conf (e.g. ${XDG_CONFIG_HOME:-$HOME/.config}/nix/nix.conf or /etc/nix/nix.conf) or set HM_ALLOW_CHROOT_STORE=1"
+  fi
+  if ((switched_existing)); then
+    log "Switched to existing host Nix: $(nix --version)"
+  fi
+  maybe_init_host_store "$store"
+  enable_flakes
+fi
+
 cd "$dots_dir"
+if [[ -f "$dots_dir/nix/scripts/dots-bootstrap.sh" ]] &&
+  declare -F is_chroot_store >/dev/null 2>&1 && is_chroot_store "$store"; then
+  log "Handing off to host-mode bootstrap ($dots_dir/nix/scripts/dots-bootstrap.sh)"
+  export DOTS_BOOTSTRAP_HOST=1
+  handoff_cmd=(bash "$dots_dir/nix/scripts/dots-bootstrap.sh")
+else
+  log "Handing off to nix run $dots_dir#bootstrap"
+  handoff_cmd=(nix run "$dots_dir#bootstrap" --)
+fi
+
+export DOTS_FLAKE=$dots_dir
+export DOTS_BOOTSTRAP_CMD=$invoke_cmd
 # When invoked as `curl ... | bash`, reconnect stdin to /dev/tty only when a
 # controlling terminal can actually be opened (on headless runners `/dev/tty`
 # passes `-r` yet fails to open with ENXIO).
+# ${forward[@]+...} keeps empty arrays safe under `set -u` on macOS bash 3.2.
 if [[ ! -t 0 ]] && (: </dev/tty) 2>/dev/null; then
-  # ${forward[@]+...} keeps empty arrays safe under `set -u` on macOS bash 3.2.
-  DOTS_FLAKE=$dots_dir exec nix run "$dots_dir#bootstrap" -- ${forward[@]+"${forward[@]}"} </dev/tty
+  exec "${handoff_cmd[@]}" ${forward[@]+"${forward[@]}"} </dev/tty
 fi
-DOTS_FLAKE=$dots_dir exec nix run "$dots_dir#bootstrap" -- ${forward[@]+"${forward[@]}"}
+exec "${handoff_cmd[@]}" ${forward[@]+"${forward[@]}"}

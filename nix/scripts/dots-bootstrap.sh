@@ -122,6 +122,10 @@ detect_profile() {
     hp | hp.*) printf 'hp\n' ;;
     aslan | aslan.*) printf 'aslan\n' ;;
     *)
+      if [[ $(uname -s) == Linux && ! -f /etc/arch-release && ${USER:-$(id -un)} == ervinadrian ]]; then
+        printf 'cloudtop\n'
+        return 0
+      fi
       echo "cannot detect the profile for host '$host'; pass --profile" >&2
       return 1
       ;;
@@ -167,9 +171,27 @@ if [[ $profile == cloudtop && ! -d $HOME ]]; then
   exit 1
 fi
 
+run_preflight() {
+  if [[ ${DOTS_BOOTSTRAP_HOST:-0} == 1 ]]; then
+    local script_dir
+    script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    HM_FLAKE=$flake HM_PREFLIGHT_HOST=1 bash "$script_dir/hm-preflight.sh" "$hm_output"
+  else
+    HM_FLAKE=$flake hm-preflight "$hm_output"
+  fi
+}
+
+run_switch() {
+  if [[ ${DOTS_BOOTSTRAP_HOST:-0} == 1 ]]; then
+    HM_FLAKE=$flake nix run "$flake#hm-switch" -- "$hm_output"
+  else
+    HM_FLAKE=$flake hm-switch "$hm_output"
+  fi
+}
+
 echo "==> Profile: $profile (flake: $flake)"
 echo "==> Preflight for $hm_output (build only, no activation)"
-HM_FLAKE=$flake hm-preflight "$hm_output"
+run_preflight
 
 if [[ $profile == macbook ]]; then
   echo "==> Building nix-darwin system macbook-apple-silicon"
@@ -191,12 +213,22 @@ if ((do_switch)); then
       fi
     fi
   elif confirm "Activate Home Manager $hm_output?"; then
-    HM_FLAKE=$flake hm-switch "$hm_output"
+    run_switch
   fi
 fi
 
 if ((!do_switch)); then
   echo
   echo "Dry run complete; nothing was activated."
-  echo "Activate with: nix run $flake#bootstrap -- --flake $flake --profile $profile --switch"
+  if [[ ${DOTS_BOOTSTRAP_HOST:-0} == 1 ]]; then
+    if [[ -n ${DOTS_BOOTSTRAP_CMD:-} && $DOTS_BOOTSTRAP_CMD != *"|"* ]]; then
+      echo "Activate with: $DOTS_BOOTSTRAP_CMD --profile $profile --switch"
+    elif [[ $flake == . ]]; then
+      echo "Activate with: just bootstrap --profile $profile --switch"
+    else
+      echo "Activate with: bash $flake/nix/bootstrap.sh --profile $profile --switch"
+    fi
+  else
+    echo "Activate with: nix run $flake#bootstrap -- --flake $flake --profile $profile --switch"
+  fi
 fi
