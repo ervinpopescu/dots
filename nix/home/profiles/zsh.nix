@@ -94,22 +94,32 @@ let
     ]
     ++ lib.optional (!isCloudtop) (mkSecretExport "OPENWEATHER_API_KEY" "zsh/openweather-api-key")
   );
+
 in
 {
-  home.packages = [ pkgs.zplug ];
+  home = {
+    # Linux uses host /bin/zsh so /etc/zsh/zshenv and distro /etc/zsh/zshrc.d/* remain active without splitting system vs Nix zsh.
+    packages = [ pkgs.zplug ] ++ lib.optional capabilities.isMacbook pkgs.zsh;
 
-  # Cloudtop's private shell helpers (sourced by .zshenv when present) are
-  # decrypted from the chezmoi age file at activation, never via /nix/store.
-  home.activation.decryptCloudtopZsh = lib.mkIf isCloudtop (
-    lib.hm.dag.entryAfter [ "restoreLinkCommand" ] (
-      (import ../../lib/age-activation.nix { inherit lib pkgs; }).decryptToHome {
-        name = "cloudtop.zsh";
-        source = ../../../dot_config/zsh/env/encrypted_private_cloudtop.zsh;
-        target = "${config.xdg.configHome}/zsh/env/cloudtop.zsh";
-        identity = "${config.xdg.configHome}/chezmoi/key.txt";
-      }
-    )
-  );
+    sessionVariables.ZDOTDIR = "${config.xdg.configHome}/zsh";
+
+    # Cloudtop's private shell helpers (sourced by .zshenv when present) are
+    # decrypted from the chezmoi age file at activation, never via /nix/store.
+    activation.decryptCloudtopZsh = lib.mkIf isCloudtop (
+      lib.hm.dag.entryAfter [ "restoreLinkCommand" ] (
+        (import ../../lib/age-activation.nix { inherit lib pkgs; }).decryptToHome {
+          name = "cloudtop.zsh";
+          source = ../../../dot_config/zsh/env/encrypted_private_cloudtop.zsh;
+          target = "${config.xdg.configHome}/zsh/env/cloudtop.zsh";
+          identity = "${config.xdg.configHome}/chezmoi/key.txt";
+        }
+      )
+    );
+  };
+
+  systemd.user.sessionVariables = lib.mkIf capabilities.isLinux {
+    ZDOTDIR = "${config.xdg.configHome}/zsh";
+  };
 
   sops = lib.optionalAttrs hasAnySecret {
     age.keyFile = lib.mkDefault "${config.home.homeDirectory}/.config/sops/age/keys.txt";

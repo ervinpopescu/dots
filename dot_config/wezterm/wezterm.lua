@@ -33,6 +33,10 @@ if is_darwin then
   config.send_composed_key_when_right_alt_is_pressed = false
 end
 
+if is_cloudtop then
+  config.default_prog = { "zsh" }
+end
+
 wezterm.on("gui-startup", function(cmd)
   local _, _, window = wezterm.mux.spawn_window(cmd or {})
   window:gui_window():maximize()
