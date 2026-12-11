@@ -11,6 +11,11 @@ description: Manages bidirectional conversion between Markdown and Google Docs v
 
 **Required CLI dependencies:** `python3`, `gws` (authenticated with Google Docs API scope).
 
+**Optional enhancements:**
+
+- `pylatexenc` for extended LaTeX math-to-Unicode conversion (falls back to built-in regex symbol replacements when absent).
+- External `gdocs2` CLI (resolved via `GDOCS2_BIN` or `PATH`) for automatic tab creation/renaming during `<!-- TAB: ... -->` multi-tab rendering and applying an optional look JSON (`GDOCS2_LOOK_FILE`, `${XDG_CONFIG_HOME:-~/.config}/gdocs2/look.json`, or a sole `${XDG_CONFIG_HOME:-~/.config}/gdocs2/*.look.json`).
+
 ---
 
 ## Utility Script (`gdocs_builder.py`)
@@ -94,14 +99,15 @@ If Step 2 or Step 4 reveals malformed tables, unclosed code fences, or unintende
 
 ## Supported Syntax & Styling Matrix
 
-| Markdown Element                                 | Google Doc Element              | Visual Style / Attributes                                         |
-| :----------------------------------------------- | :------------------------------ | :---------------------------------------------------------------- |
-| First `# Line`                                   | Document `TITLE`                | 26pt font, bold                                                   |
-| `## Line` (under `# Title`, or standalone)       | `HEADING_1` / `HEADING_2`       | 20pt / 16pt section header                                        |
-| `To:` / `From:` / `Case ID:` / `*Italic*` header | Metadata Block                  | Compact spacing, 10pt gray/bold-key metadata                      |
-| `### Subtopic` .. `##### Detail`                 | `HEADING_2` .. `HEADING_4`      | 16pt / 14pt / 12pt subsection headers (or `##`..`####` w/o title) |
-| `- item` / `1. item` / `- [x] item`              | Bulleted / Numbered / Checklist | Nested list indentation and inline styles                         |
-| ` ```lang ... ``` `                              | Fenced Code Block               | `Consolas` monospace, shaded box, left accent border              |
-| `> quote`                                        | Blockquote                      | Indented italic paragraph with left border                        |
-| `---`                                            | Horizontal Rule                 | Bottom paragraph border                                           |
-| `\| Col 1 \| Col 2 \|`                           | Native `Table`                  | `#E8F0FE` header shading, bold dark-blue header text, 9.5pt font  |
+| Markdown Element                                 | Google Doc Element              | Visual Style / Attributes                                                                                                           |
+| :----------------------------------------------- | :------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------- |
+| First `# Line`                                   | Document `TITLE`                | 26pt font, bold                                                                                                                     |
+| `## Line` (under `# Title`, or standalone)       | `HEADING_1` / `HEADING_2`       | 20pt / 16pt section header                                                                                                          |
+| `To:` / `From:` / `Case ID:` / `*Italic*` header | Metadata Block                  | Compact spacing, 10pt gray/bold-key metadata                                                                                        |
+| `### Subtopic` .. `##### Detail`                 | `HEADING_2` .. `HEADING_4`      | 16pt / 14pt / 12pt subsection headers (or `##`..`####` w/o title)                                                                   |
+| `- item` / `1. item` / `- [x] item`              | Bulleted / Numbered / Checklist | Nested list indentation and inline styles                                                                                           |
+| ` ```lang ... ``` `                              | Fenced Code Block               | `Consolas` monospace, shaded box, left accent border                                                                                |
+| `> quote`                                        | Blockquote                      | Indented italic paragraph with left border                                                                                          |
+| `---`                                            | Horizontal Rule                 | Bottom paragraph border                                                                                                             |
+| `\| Col 1 \| Col 2 \|`                           | Native `Table`                  | `#E8F0FE` header, `#DADCE0` 0.75pt borders, 6pt padding, proportional Pageless widths, pinned header row, blank-left vertical merge |
+| `<!-- TAB: Name -->`                             | Multi-Tab Document              | Splits tabs, resolves cross-tab `#heading` / `#tab-*` anchors, manages tabs when `gdocs2` is available                              |

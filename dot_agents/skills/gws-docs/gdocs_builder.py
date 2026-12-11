@@ -17,6 +17,7 @@ Implements the Google Docs REST API v1 specification for rich rendering:
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -25,6 +26,11 @@ import time
 
 # Monospace font family for code blocks and inline code runs
 CODE_FONT_FAMILY = "Consolas"
+
+# Neutral Material-style table and link palette
+RGB_ACCENT_BLUE = {"red": 0.08, "green": 0.4, "blue": 0.85}
+RGB_HEADER_BG = {"red": 0.910, "green": 0.941, "blue": 0.996}  # #e8f0fe
+RGB_TABLE_BORDER = {"red": 0.855, "green": 0.863, "blue": 0.878}  # #dadce0
 
 # Google Docs API allows up to 60 write requests per minute per user; chunking
 # at 50 keeps each batchUpdate payload bounded while minimizing round-trips.
@@ -97,15 +103,9 @@ def _inject_tab_id(obj, tab_id):
         return obj
     out = {}
     for k, v in obj.items():
-        if k == "updateDocumentStyle" and isinstance(v, dict):
-            nv = dict(_inject_tab_id(v, tab_id))
-            nv["tabId"] = tab_id
-            out[k] = nv
-        elif k in (
-            "range",
-            "location",
-            "endOfSegmentLocation",
-            "tableStartLocation",
+        if (
+            k == "updateDocumentStyle"
+            or k in ("range", "location", "endOfSegmentLocation", "tableStartLocation")
         ) and isinstance(v, dict):
             nv = dict(_inject_tab_id(v, tab_id))
             nv["tabId"] = tab_id
@@ -243,6 +243,89 @@ def execute_batch(doc_id, requests, tab_id=None):
     return responses[0] if len(responses) == 1 else responses
 
 
+def _resolve_gdocs2_bin():
+    env_bin = os.environ.get("GDOCS2_BIN")
+    if env_bin:
+        expanded = os.path.expanduser(env_bin)
+        if os.sep in expanded or (os.altsep and os.altsep in expanded):
+            return expanded
+        return shutil.which(expanded)
+    return shutil.which("gdocs2")
+
+
+def _resolve_gdocs2_look_file():
+    env_look = os.environ.get("GDOCS2_LOOK_FILE")
+    if env_look:
+        expanded = os.path.expanduser(env_look)
+        return expanded if os.path.isfile(expanded) else None
+    xdg_config = os.environ.get("XDG_CONFIG_HOME")
+    config_base = (
+        os.path.expanduser(xdg_config) if xdg_config else os.path.expanduser("~/.config")
+    )
+    config_dir = os.path.join(config_base, "gdocs2")
+    default_look = os.path.join(config_dir, "look.json")
+    if os.path.isfile(default_look):
+        return default_look
+    if os.path.isdir(config_dir):
+        matches = sorted(
+            os.path.join(config_dir, name)
+            for name in os.listdir(config_dir)
+            if name.endswith(".look.json") and os.path.isfile(os.path.join(config_dir, name))
+        )
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def _is_executable_file(path):
+    return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def apply_material_theme(doc_id, tab_id=None):
+    """
+    Configures Pageless document mode via Google Docs REST API and optionally
+    applies a look JSON file when an external gdocs2 binary is available.
+    """
+    pageless_req = [
+        {
+            "updateDocumentStyle": {
+                "documentStyle": {"documentFormat": {"documentMode": "PAGELESS"}},
+                "fields": "documentFormat",
+            }
+        }
+    ]
+    try:
+        if tab_id:
+            execute_batch(doc_id, pageless_req, tab_id=tab_id)
+        else:
+            execute_batch(doc_id, pageless_req)
+    except RuntimeError as err:
+        msg = str(err).lower()
+        is_tab_id_unsupported = ("tabid" in msg or "tab_id" in msg) and any(
+            tok in msg
+            for tok in ("unknown name", "unsupported", "not supported", "cannot find field")
+        )
+        if not tab_id or not is_tab_id_unsupported:
+            raise
+        # Retry at document scope when documentFormat rejects a tabId.
+        execute_batch(doc_id, pageless_req)
+
+    gdocs2_bin = _resolve_gdocs2_bin()
+    look_file = _resolve_gdocs2_look_file()
+    if _is_executable_file(gdocs2_bin) and look_file:
+        cmd = [gdocs2_bin, "look", doc_id, look_file]
+        if tab_id:
+            cmd.extend(["--tab", tab_id])
+        try:
+            _run_gdocs2_with_retry(cmd)
+        except subprocess.CalledProcessError as err:
+            detail = (err.stderr or "").strip()
+            print(
+                f"[gdocs] Warning: gdocs2 look returned {err.returncode}: {detail}",
+                file=sys.stderr,
+            )
+
+
 def create_doc(title):
     ensure_gws_available()
     cmd = ["gws", "docs", "documents", "create", "--json", json.dumps({"title": title})]
@@ -256,6 +339,7 @@ def create_doc(title):
         print(f"[gdocs] JSON parse error creating document: {err}", file=sys.stderr)
         sys.exit(1)
     doc_id = data.get("documentId")
+    apply_material_theme(doc_id)
     url = f"https://docs.google.com/document/d/{doc_id}/edit"
     print(f"Created Google Doc: '{title}'")
     print(f"Document ID: {doc_id}")
@@ -360,6 +444,40 @@ def _tokenize_inline(text, current_style):
     return frags
 
 
+try:
+    from pylatexenc.latex2text import (
+        LatexNodes2Text,
+        MacroTextSpec,
+        get_default_latex_context_db,
+    )
+except ImportError:
+    LatexNodes2Text = None
+    MacroTextSpec = None
+    get_default_latex_context_db = None
+
+_SUPERSCRIPT_MAP = str.maketrans("0123456789+-=()ni", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ")
+_SUBSCRIPT_DIGIT_MAP = str.maketrans("0123456789+-=()", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎")
+_SUBSCRIPT_LETTER_MAP = {
+    "a": "ₐ",
+    "e": "ₑ",
+    "h": "ₕ",
+    "i": "ᵢ",
+    "j": "ⱼ",
+    "k": "ₖ",
+    "l": "ₗ",
+    "m": "ₘ",
+    "n": "ₙ",
+    "o": "ₒ",
+    "p": "ₚ",
+    "r": "ᵣ",
+    "s": "ₛ",
+    "t": "ₜ",
+    "u": "ᵤ",
+    "v": "ᵥ",
+    "x": "ₓ",
+}
+_INLINE_CODE_SPLIT_RE = re.compile(r"(`[^`\n]+`)")
+
 _LATEX_SYMBOL_REPLACEMENTS = [
     (re.compile(r"\$\s*\\(?:rightarrow|to)\s*\$"), "→"),
     (re.compile(r"\$\s*\\leftarrow\s*\$"), "←"),
@@ -378,29 +496,233 @@ _LATEX_SYMBOL_REPLACEMENTS = [
 _STANDALONE_TO_RE = re.compile(r"(^|\s+)\\to(\s+|$)")
 
 
-def clean_latex_symbols(text: str) -> str:
-    """
-    Replaces common LaTeX inline math notation outside code blocks with clean Unicode symbols.
-    """
-    for pattern, repl in _LATEX_SYMBOL_REPLACEMENTS:
-        text = pattern.sub(repl, text)
+def _word_side(s: str, idx: int, step: int) -> str:
+    chars = []
+    pos = idx + step
+    while 0 <= pos < len(s) and s[pos].isalnum():
+        chars.append(s[pos])
+        pos += step
+    return "".join(reversed(chars)) if step < 0 else "".join(chars)
+
+
+def _needs_frac_parens(s: str) -> bool:
+    depth = 0
+    for idx, ch in enumerate(s):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif depth != 0:
+            continue
+        elif ch in "×÷±∓":
+            return True
+        elif ch in "+-/" and 0 < idx < len(s) - 1:
+            left_strip = s[:idx].rstrip()
+            right_strip = s[idx + 1 :].lstrip()
+            if not left_strip or not right_strip:
+                continue
+            prev_non_ws, next_non_ws = left_strip[-1], right_strip[0]
+            if ch == "/":
+                if prev_non_ws != "/" and next_non_ws != "/":
+                    return True
+            elif prev_non_ws not in "+-/*×÷±∓=<>^_":
+                if ch == "+":
+                    return True
+                if s[idx - 1].isspace() or s[idx + 1].isspace():
+                    return True
+                # Keep adjacent multi-letter hyphenated words (e.g. rate-limit) unparenthesized.
+                left = _word_side(s, idx, -1)
+                right = _word_side(s, idx, 1)
+                if not (
+                    left.isalpha() and len(left) >= 2 and right.isalpha() and len(right) >= 2
+                ):
+                    return True
+    return False
+
+
+def _fmt_frac(n, l2tobj):
+    if not n.nodeargd or len(n.nodeargd.argnlist) < 2:
+        return ""
+    num = l2tobj.nodelist_to_text([n.nodeargd.argnlist[0]]).strip()
+    den = l2tobj.nodelist_to_text([n.nodeargd.argnlist[1]]).strip()
+    if _needs_frac_parens(num):
+        num = f"({num})"
+    if _needs_frac_parens(den):
+        den = f"({den})"
+    return f" {num} / {den} "
+
+
+def _fmt_wrap(marker: str):
+    def _fn(n, l2tobj):
+        if not n.nodeargd or not n.nodeargd.argnlist:
+            return ""
+        inner = l2tobj.nodelist_to_text([n.nodeargd.argnlist[0]])
+        m = re.match(r"^(\s*)(.*?)(\s*)$", inner, re.DOTALL)
+        return (
+            f"{m.group(1)}{marker}{m.group(2)}{marker}{m.group(3)}" if m and m.group(2) else inner
+        )
+
+    return _fn
+
+
+def _build_latex_converter():
+    if LatexNodes2Text is None or MacroTextSpec is None or get_default_latex_context_db is None:
+        return None
+    db = get_default_latex_context_db()
+    db.add_context_category(
+        "gdocs-custom",
+        prepend=True,
+        macros=[
+            MacroTextSpec("frac", simplify_repl=_fmt_frac),
+            MacroTextSpec("dfrac", simplify_repl=_fmt_frac),
+            MacroTextSpec("tfrac", simplify_repl=_fmt_frac),
+            MacroTextSpec("mathbf", simplify_repl=_fmt_wrap("**")),
+            MacroTextSpec("textbf", simplify_repl=_fmt_wrap("**")),
+            MacroTextSpec("boldsymbol", simplify_repl=_fmt_wrap("**")),
+            MacroTextSpec("bm", simplify_repl=_fmt_wrap("**")),
+            MacroTextSpec("mathit", simplify_repl=_fmt_wrap("*")),
+            MacroTextSpec("textit", simplify_repl=_fmt_wrap("*")),
+            MacroTextSpec("emph", simplify_repl=_fmt_wrap("*")),
+            MacroTextSpec("mathtt", simplify_repl=_fmt_wrap("`")),
+            MacroTextSpec("texttt", simplify_repl=_fmt_wrap("`")),
+            MacroTextSpec("approx", simplify_repl=" ≈ "),
+            MacroTextSpec("times", simplify_repl=" × "),
+            MacroTextSpec("div", simplify_repl=" ÷ "),
+            MacroTextSpec("pm", simplify_repl=" ± "),
+            MacroTextSpec("to", simplify_repl=" → "),
+            MacroTextSpec("rightarrow", simplify_repl=" → "),
+            MacroTextSpec("leftarrow", simplify_repl=" ← "),
+            MacroTextSpec("leftrightarrow", simplify_repl=" ↔ "),
+            MacroTextSpec("Rightarrow", simplify_repl=" ⇒ "),
+            MacroTextSpec("Leftarrow", simplify_repl=" ⇐ "),
+            MacroTextSpec("Leftrightarrow", simplify_repl=" ⇔ "),
+            MacroTextSpec("le", simplify_repl=" ≤ "),
+            MacroTextSpec("leq", simplify_repl=" ≤ "),
+            MacroTextSpec("ge", simplify_repl=" ≥ "),
+            MacroTextSpec("geq", simplify_repl=" ≥ "),
+            MacroTextSpec("neq", simplify_repl=" ≠ "),
+            MacroTextSpec("ne", simplify_repl=" ≠ "),
+        ],
+    )
+    return LatexNodes2Text(latex_context=db)
+
+
+_LATEX_CONVERTER = _build_latex_converter()
+
+
+def _convert_latex_math(expr: str) -> str:
+    rendered = _LATEX_CONVERTER.latex_to_text(expr)
+    rendered = re.sub(
+        r"\^([0-9+\-=()ni]+)",
+        lambda m: m.group(1).translate(_SUPERSCRIPT_MAP),
+        rendered,
+    )
+    rendered = re.sub(
+        r"_([0-9]+|[aehijklmnoprstuvx])(?![a-zA-Z0-9])",
+        lambda m: (
+            m.group(1).translate(_SUBSCRIPT_DIGIT_MAP)
+            if m.group(1).isdigit()
+            else _SUBSCRIPT_LETTER_MAP.get(m.group(1), f"_{m.group(1)}")
+        ),
+        rendered,
+    )
+    return rendered
+
+
+def _clean_latex_outside_code(text: str) -> str:
+    if _LATEX_CONVERTER is not None:
+        text = re.sub(
+            r"\\\[(.*?)\\\]",
+            lambda m: re.sub(r"[ \t]{2,}", " ", _convert_latex_math(m.group(1)).strip()),
+            text,
+            flags=re.DOTALL,
+        )
+        text = re.sub(
+            r"\\\((.*?)\\\)",
+            lambda m: re.sub(r"[ \t]{2,}", " ", _convert_latex_math(m.group(1)).strip()),
+            text,
+            flags=re.DOTALL,
+        )
+        text = re.sub(
+            r"\$\$(.+?)\$\$",
+            lambda m: re.sub(r"[ \t]{2,}", " ", _convert_latex_math(m.group(1)).strip()),
+            text,
+            flags=re.DOTALL,
+        )
+        if "$" in text:
+            out = []
+            i = 0
+            n = len(text)
+            while i < n:
+                if text[i] == "$" and (
+                    i == 0 or (text[i - 1] != "\\" and not text[i - 1].isalnum())
+                ):
+                    j = text.find("$", i + 1)
+                    if (
+                        j != -1
+                        and "\n" not in text[i + 1 : j]
+                        and text[j - 1] != "\\"
+                        and (j + 1 == n or not text[j + 1].isalnum())
+                    ):
+                        inner = text[i + 1 : j]
+                        if (
+                            "\\" in inner
+                            or "_{" in inner
+                            or "^" in inner
+                            or any(
+                                op in inner for op in ("=", "<", ">", " + ", " - ", " * ", " / ")
+                            )
+                        ):
+                            out.append(
+                                re.sub(r"[ \t]{2,}", " ", _convert_latex_math(inner).strip())
+                            )
+                            i = j + 1
+                            continue
+                out.append(text[i])
+                i += 1
+            text = "".join(out)
+    else:
+        for pattern, repl in _LATEX_SYMBOL_REPLACEMENTS:
+            text = pattern.sub(repl, text)
     text = text.replace(" \\to ", " → ")
     text = _STANDALONE_TO_RE.sub(r"\1→\2", text)
     return text
 
 
-def extract_inline_formatting(raw_text):
+def clean_latex_symbols(text: str) -> str:
     """
-    Extracts inline markdown formatting (code, links, raw URLs, bold, italic, strikethrough).
-    Returns clean_text (with markdown delimiters stripped) and a list of style spans.
-    Each span dict includes:
-      start, end, bold, italic, strikethrough, code, link, textStyle, fields.
+    Replaces LaTeX display and inline math notation outside inline code spans with
+    clean Unicode symbols, falling back to regex replacements when pylatexenc is absent.
     """
+    parts = _INLINE_CODE_SPLIT_RE.split(text)
+    return "".join(
+        part if idx % 2 == 1 else _clean_latex_outside_code(part)
+        for idx, part in enumerate(parts)
+    )
+
+
+def _build_link_target(href):
+    """Map internal GDoc sentinels to native Docs Link objects; normalize URLs."""
+    if href.startswith("#__gdoc_heading__:"):
+        parts = href.split(":", 2)
+        if len(parts) == 3 and parts[1] and parts[2]:
+            return {"heading": {"id": parts[2], "tabId": parts[1]}}
+    if href.startswith("#__gdoc_tab__:"):
+        _, tid = href.split(":", 1)
+        if tid:
+            return {"tabId": tid}
+    if href.startswith("#"):
+        return None
+    return {"url": href}
+
+
+def _extract_inline_formatting_with_anchors(raw_text):
     raw_text = clean_latex_symbols(raw_text)
     frags = _tokenize_inline(raw_text, {})
     clean_text = ""
     pos_utf16 = 0
     spans = []
+    pending_anchors = []
 
     for text_frag, style in frags:
         if not text_frag:
@@ -431,16 +753,37 @@ def extract_inline_formatting(raw_text):
             }
             fields.extend(["weightedFontFamily", "fontSize", "foregroundColor"])
 
-        if style.get("link"):
-            text_style["link"] = {"url": style["link"]}
-            text_style["underline"] = True
-            fields.extend(["link", "underline"])
-            if not style.get("code"):
-                text_style["foregroundColor"] = {
-                    "color": {"rgbColor": {"red": 0.08, "green": 0.4, "blue": 0.85}}
-                }
-                if "foregroundColor" not in fields:
-                    fields.append("foregroundColor")
+        raw_link = style.get("link")
+        if raw_link:
+            link_target = _build_link_target(raw_link)
+            if link_target is not None:
+                text_style["link"] = link_target
+                text_style["underline"] = True
+                fields.extend(["link", "underline"])
+                if not style.get("code"):
+                    text_style["foregroundColor"] = {"color": {"rgbColor": RGB_ACCENT_BLUE}}
+                    if "foregroundColor" not in fields:
+                        fields.append("foregroundColor")
+            elif not raw_link.startswith(("#__gdoc_heading__:", "#__gdoc_tab__:")):
+                slug = raw_link[1:]
+                is_code = style.get("code", False)
+                if slug:
+                    if (
+                        pending_anchors
+                        and pending_anchors[-1]["end"] == start
+                        and pending_anchors[-1]["slug"] == slug
+                        and pending_anchors[-1]["code"] == is_code
+                    ):
+                        pending_anchors[-1]["end"] = end
+                    else:
+                        pending_anchors.append(
+                            {
+                                "start": start,
+                                "end": end,
+                                "slug": slug,
+                                "code": is_code,
+                            }
+                        )
 
         if fields:
             # Merge with previous span if styling is identical and spans are contiguous
@@ -455,12 +798,23 @@ def extract_inline_formatting(raw_text):
                         "italic": style.get("italic", False),
                         "strikethrough": style.get("strikethrough", False),
                         "code": style.get("code", False),
-                        "link": style.get("link"),
+                        "link": raw_link if text_style.get("link") else None,
                         "textStyle": text_style,
                         "fields": ",".join(dict.fromkeys(fields)),
                     }
                 )
 
+    return clean_text, spans, pending_anchors
+
+
+def extract_inline_formatting(raw_text):
+    """
+    Extracts inline markdown formatting (code, links, raw URLs, bold, italic, strikethrough).
+    Returns clean_text (with markdown delimiters stripped) and a list of style spans.
+    Each span dict includes:
+      start, end, bold, italic, strikethrough, code, link, textStyle, fields.
+    """
+    clean_text, spans, _ = _extract_inline_formatting_with_anchors(raw_text)
     return clean_text, spans
 
 
@@ -561,7 +915,9 @@ def parse_markdown_to_segments(md_text):
             if not clean_check:
                 # Markdown separator row (|---|---|)
                 continue
-            cells = [c.strip() for c in stripped[1:-1].split("|")]
+            cells = [
+                c.replace(r"\|", "|").strip() for c in re.split(r"(?<!\\)\|", stripped[1:-1])
+            ]
             table_rows.append(cells)
             in_table = True
             continue
@@ -635,12 +991,258 @@ def parse_markdown_to_segments(md_text):
     return elements
 
 
-def render_markdown(doc_id, md_text, clear=True, tab_id=None):
+def _compute_vertical_table_merges(rows_data):
+    """
+    Computes vertical cell merges for Markdown tables with blank-left continuation rows.
+    Any data row r >= 1 with an empty first column continues the preceding logical group.
+    Returns a list of (rowIndex, columnIndex, rowSpan, columnSpan) tuples.
+    """
+    num_rows = len(rows_data)
+    if num_rows < 3 or not rows_data[0]:
+        return []
+    num_cols = max((len(r) for r in rows_data), default=0)
+    if num_cols == 0:
+        return []
+
+    groups = []
+    for r in range(1, num_rows):
+        first_cell = rows_data[r][0].strip() if rows_data[r] else ""
+        if first_cell or not groups:
+            groups.append([r, r])
+        else:
+            groups[-1][1] = r
+
+    merges = []
+    for group_start, group_end in groups:
+        if group_end <= group_start:
+            continue
+        for c in range(num_cols):
+            r = group_start
+            while r <= group_end:
+                cell_val = rows_data[r][c].strip() if c < len(rows_data[r]) else ""
+                if cell_val or r == group_start:
+                    k = 0
+                    while r + k + 1 <= group_end:
+                        next_val = (
+                            rows_data[r + k + 1][c].strip()
+                            if c < len(rows_data[r + k + 1])
+                            else ""
+                        )
+                        if next_val == "":
+                            k += 1
+                        else:
+                            break
+                    if k >= 1:
+                        merges.append((r, c, k + 1, 1))
+                    r += k + 1
+                else:
+                    r += 1
+    return merges
+
+
+def _compute_pageless_column_widths(rows_data, total_width=850.0):
+    """
+    Computes balanced FIXED_WIDTH column widths summing to total_width (850pt in
+    Pageless mode) from each column's longest unbreakable token and typical cell
+    length so narrow columns stay compact and wide prose columns get proportional room.
+    """
+    num_cols = max((len(r) for r in rows_data), default=0) if rows_data else 0
+    if num_cols == 0:
+        return []
+    if num_cols == 1:
+        return [round(total_width, 1)]
+
+    min_widths = []
+    weights = []
+    for c_idx in range(num_cols):
+        col_texts = []
+        longest_token = 0
+        for row in rows_data:
+            raw = row[c_idx] if c_idx < len(row) else ""
+            clean, _ = extract_inline_formatting(raw)
+            clean = clean.strip()
+            col_texts.append(clean)
+            for tok in re.split(r"[\s/,;|()]+", clean):
+                longest_token = max(longest_token, len(tok))
+        header_len = len(col_texts[0]) if col_texts else 4
+        sorted_lens = sorted(len(t) for t in col_texts)
+        p80_len = (
+            sorted_lens[min(len(sorted_lens) - 1, int(len(sorted_lens) * 0.8))]
+            if sorted_lens
+            else 8
+        )
+        # Minimum width accommodates header words / short badges + cell padding.
+        token_bound = min(longest_token, 26)
+        min_w = max(46.0, min(165.0, max(token_bound, min(header_len, 16)) * 5.6 + 18.0))
+        min_widths.append(min_w)
+        # Sublinear weight gives wide prose columns extra share without starving medium ones.
+        weights.append(max(min_w, (max(p80_len, header_len) ** 0.62) * 18.0))
+
+    min_sum = sum(min_widths)
+    if min_sum >= total_width:
+        scale = total_width / min_sum
+        widths = [round(w * scale, 1) for w in min_widths]
+    else:
+        rem = total_width - min_sum
+        extra_weights = [max(0.1, weights[i] - min_widths[i] * 0.5) for i in range(num_cols)]
+        w_sum = sum(extra_weights)
+        widths = [
+            round(min_widths[i] + rem * (extra_weights[i] / w_sum), 1) for i in range(num_cols)
+        ]
+
+    diff = round(total_width - sum(widths), 1)
+    widths[-1] = round(widths[-1] + diff, 1)
+    return widths
+
+
+def _run_gdocs2_with_retry(args):
+    for attempt in range(MAX_READ_RETRIES):
+        res = subprocess.run(args, capture_output=True, text=True, check=False)
+        if res.returncode == 0:
+            return res
+        err_lower = res.stderr.lower()
+        if "429" in res.stderr or "rate limiting" in err_lower or "quota" in err_lower:
+            wait_time = (attempt + 1) * READ_RETRY_DELAY_SEC
+            print(f"[gdocs] gdocs2 rate limited, waiting {wait_time}s...", file=sys.stderr)
+            time.sleep(wait_time)
+            continue
+        raise subprocess.CalledProcessError(
+            res.returncode, args, output=res.stdout, stderr=res.stderr
+        )
+    raise subprocess.CalledProcessError(1, args, output="", stderr="gdocs2 retry exhausted")
+
+
+def _ensure_doc_tabs(doc_id, tab_titles):
+    if not tab_titles:
+        return {}
+    doc = get_doc(doc_id)
+    existing = _flatten_tabs(doc.get("tabs", []))
+    gdocs2_bin = _resolve_gdocs2_bin()
+    can_manage_tabs = _is_executable_file(gdocs2_bin)
+    if (
+        can_manage_tabs
+        and len(existing) == 1
+        and existing[0][0]
+        and tab_titles[0] not in [t for _, t, _ in existing]
+        and existing[0][1] in ("Tab 1", "")
+    ):
+        _run_gdocs2_with_retry(
+            [gdocs2_bin, "tabs", doc_id, "--rename", existing[0][0], "--title", tab_titles[0]]
+        )
+        doc = get_doc(doc_id)
+        existing = _flatten_tabs(doc.get("tabs", []))
+
+    by_title = {title: tid for tid, title, _ in existing if title and tid}
+    if can_manage_tabs:
+        created_titles = set()
+        for title in tab_titles:
+            if title and title not in by_title and title not in created_titles:
+                _run_gdocs2_with_retry([gdocs2_bin, "tabs", doc_id, "--create", title])
+                created_titles.add(title)
+        if created_titles:
+            doc = get_doc(doc_id)
+            by_title = {
+                title: tid
+                for tid, title, _ in _flatten_tabs(doc.get("tabs", []))
+                if title and tid
+            }
+    return by_title
+
+
+def _collect_tab_anchors(doc_id):
+    doc = get_doc(doc_id)
+    anchors = {}
+    for tid, title, tdict in _flatten_tabs(doc.get("tabs", [])):
+        if not tid:
+            continue
+        t_slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+        if t_slug:
+            anchors[f"tab-{t_slug}"] = f"#__gdoc_tab__:{tid}"
+        for el in tdict.get("documentTab", {}).get("body", {}).get("content", []):
+            p = el.get("paragraph")
+            if not p:
+                continue
+            hid = p.get("paragraphStyle", {}).get("headingId")
+            if not hid:
+                continue
+            h_txt = "".join(
+                pe.get("textRun", {}).get("content", "") for pe in p.get("elements", [])
+            ).strip()
+            if not h_txt:
+                continue
+            target = f"#__gdoc_heading__:{tid}:{hid}"
+            gh_slug = re.sub(r"[^a-z0-9 -]", "", h_txt.lower()).replace(" ", "-")
+            compact_slug = re.sub(r"[^a-z0-9]+", "-", h_txt.lower()).strip("-")
+            for key in (gh_slug, compact_slug):
+                if key and key not in anchors:
+                    anchors[key] = target
+            m_item = re.match(r"^([a-z]{1,4}\d{1,4})(?:\s*[-:]|\s|$)", h_txt.lower())
+            if m_item:
+                anchors.setdefault(m_item.group(1), target)
+    return anchors
+
+
+def _lookup_anchor(slug, anchors):
+    key = slug.lower()
+    target = anchors.get(key)
+    if not target:
+        compact = re.sub(r"[^a-z0-9]+", "-", key).strip("-")
+        target = anchors.get(compact)
+    return target
+
+
+def _build_anchor_link_requests(pending_anchors, anchors):
+    reqs = []
+    for entry in pending_anchors:
+        target = _lookup_anchor(entry["slug"], anchors)
+        if not target:
+            continue
+        link_obj = _build_link_target(target)
+        if not link_obj:
+            continue
+        text_style = {"link": link_obj, "underline": True}
+        fields = ["link", "underline"]
+        if not entry["code"]:
+            text_style["foregroundColor"] = {"color": {"rgbColor": RGB_ACCENT_BLUE}}
+            fields.append("foregroundColor")
+        reqs.append(
+            {
+                "updateTextStyle": {
+                    "range": {"startIndex": entry["start"], "endIndex": entry["end"]},
+                    "textStyle": text_style,
+                    "fields": ",".join(fields),
+                }
+            }
+        )
+    return reqs
+
+
+def render_multitab_markdown(doc_id, tab_sections, clear=True):
+    if not tab_sections:
+        return
+    by_title = _ensure_doc_tabs(doc_id, [title for title, _ in tab_sections])
+    pending_by_tab = {}
+    for title, raw_body in tab_sections:
+        tid = by_title.get(title, title)
+        tab_pending = []
+        render_markdown(doc_id, raw_body, clear=clear, tab_id=tid, _pending_anchors=tab_pending)
+        if clear:
+            pending_by_tab[tid] = tab_pending
+        elif tab_pending:
+            pending_by_tab.setdefault(tid, []).extend(tab_pending)
+    if any(pending_by_tab.values()):
+        anchors = _collect_tab_anchors(doc_id)
+        for tid, tab_pending in pending_by_tab.items():
+            reqs = _build_anchor_link_requests(tab_pending, anchors)
+            if reqs:
+                execute_batch(doc_id, reqs, tab_id=tid)
+
+
+def render_markdown(doc_id, md_text, clear=True, tab_id=None, _pending_anchors=None):
     if tab_id is None:
         tab_sections = _split_markdown_tabs(md_text)
         if tab_sections:
-            for title, body in tab_sections:
-                render_markdown(doc_id, body, clear=clear, tab_id=title)
+            render_multitab_markdown(doc_id, tab_sections, clear=clear)
             return
 
     resolved_tab = tab_id
@@ -657,6 +1259,7 @@ def render_markdown(doc_id, md_text, clear=True, tab_id=None):
 
     if clear:
         clear_doc(doc_id, tab_id=resolved_tab)
+        apply_material_theme(doc_id, tab_id=resolved_tab)
 
     elements = parse_markdown_to_segments(md_text)
 
@@ -797,7 +1400,9 @@ def render_markdown(doc_id, md_text, clear=True, tab_id=None):
 
                 # Process inline formatting for other element types
                 raw_el_text = el.get("text", "")
-                clean_text, spans = extract_inline_formatting(raw_el_text)
+                clean_text, spans, el_anchors = _extract_inline_formatting_with_anchors(
+                    raw_el_text
+                )
                 clean_text = clean_text.strip("\r\n") + "\n"
 
                 p_start = insert_pos + full_text_len
@@ -983,6 +1588,19 @@ def render_markdown(doc_id, md_text, clear=True, tab_id=None):
                                 }
                             }
                         )
+                if _pending_anchors is not None:
+                    for anchor in el_anchors:
+                        a_start = p_start + anchor["start"]
+                        a_end = p_start + anchor["end"]
+                        if a_end > a_start:
+                            _pending_anchors.append(
+                                {
+                                    "start": a_start,
+                                    "end": a_end,
+                                    "slug": anchor["slug"],
+                                    "code": anchor["code"],
+                                }
+                            )
 
             # 1. Insert full text
             _run_batch(
@@ -1043,6 +1661,7 @@ def render_markdown(doc_id, md_text, clear=True, tab_id=None):
                     break
 
             cell_spans_map = {}
+            cell_anchors_map = {}
             cell_bullet_map = set()
             insert_reqs = []
 
@@ -1065,22 +1684,36 @@ def render_markdown(doc_id, md_text, clear=True, tab_id=None):
                             ):
                                 clean_items = []
                                 per_para_spans = []
+                                per_para_anchors = []
                                 for item in items:
-                                    c_item, i_spans = extract_inline_formatting(item)
+                                    c_item, i_spans, i_anchors = (
+                                        _extract_inline_formatting_with_anchors(item)
+                                    )
                                     clean_items.append(c_item)
                                     per_para_spans.append(i_spans)
+                                    per_para_anchors.append(i_anchors)
                                 clean_text = "\n".join(clean_items) + "\n"
                                 if any(per_para_spans):
                                     cell_spans_map[(r_idx, c_idx)] = per_para_spans
+                                if any(per_para_anchors):
+                                    cell_anchors_map[(r_idx, c_idx)] = per_para_anchors
                                 cell_bullet_map.add((r_idx, c_idx))
                             else:
-                                clean_text, spans = extract_inline_formatting(raw_cell_text)
+                                clean_text, spans, anchors = (
+                                    _extract_inline_formatting_with_anchors(raw_cell_text)
+                                )
                                 if spans:
                                     cell_spans_map[(r_idx, c_idx)] = [spans]
+                                if anchors:
+                                    cell_anchors_map[(r_idx, c_idx)] = [anchors]
                         else:
-                            clean_text, spans = extract_inline_formatting(raw_cell_text)
+                            clean_text, spans, anchors = _extract_inline_formatting_with_anchors(
+                                raw_cell_text
+                            )
                             if spans:
                                 cell_spans_map[(r_idx, c_idx)] = [spans]
+                            if anchors:
+                                cell_anchors_map[(r_idx, c_idx)] = [anchors]
 
                         if clean_text:
                             insert_reqs.append(
@@ -1148,6 +1781,11 @@ def render_markdown(doc_id, md_text, clear=True, tab_id=None):
 
             style_reqs = []
             if table and "tableRows" in table and len(table["tableRows"]) > 0:
+                table_border = {
+                    "color": {"color": {"rgbColor": RGB_TABLE_BORDER}},
+                    "width": {"magnitude": 0.75, "unit": "PT"},
+                    "dashStyle": "SOLID",
+                }
                 # 1. Header row background (#E8F0FE)
                 style_reqs.append(
                     {
@@ -1162,22 +1800,14 @@ def render_markdown(doc_id, md_text, clear=True, tab_id=None):
                                 "columnSpan": num_cols,
                             },
                             "tableCellStyle": {
-                                "backgroundColor": {
-                                    "color": {
-                                        "rgbColor": {
-                                            "red": 0.91,
-                                            "green": 0.94,
-                                            "blue": 0.996,
-                                        }
-                                    }
-                                }
+                                "backgroundColor": {"color": {"rgbColor": RGB_HEADER_BG}}
                             },
                             "fields": "backgroundColor",
                         }
                     }
                 )
 
-                # 2. Table cell padding for all rows (top/bottom: 5 PT, left/right: 8 PT)
+                # 2. Table cell padding (6 PT on all sides) and subtle #DADCE0 borders
                 style_reqs.append(
                     {
                         "updateTableCellStyle": {
@@ -1191,15 +1821,33 @@ def render_markdown(doc_id, md_text, clear=True, tab_id=None):
                                 "columnSpan": num_cols,
                             },
                             "tableCellStyle": {
-                                "paddingTop": {"magnitude": 5.0, "unit": "PT"},
-                                "paddingBottom": {"magnitude": 5.0, "unit": "PT"},
-                                "paddingLeft": {"magnitude": 8.0, "unit": "PT"},
-                                "paddingRight": {"magnitude": 8.0, "unit": "PT"},
+                                "paddingTop": {"magnitude": 6.0, "unit": "PT"},
+                                "paddingBottom": {"magnitude": 6.0, "unit": "PT"},
+                                "paddingLeft": {"magnitude": 6.0, "unit": "PT"},
+                                "paddingRight": {"magnitude": 6.0, "unit": "PT"},
+                                "borderTop": table_border,
+                                "borderBottom": table_border,
+                                "borderLeft": table_border,
+                                "borderRight": table_border,
                             },
-                            "fields": "paddingTop,paddingBottom,paddingLeft,paddingRight",
+                            "fields": (
+                                "paddingTop,paddingBottom,paddingLeft,paddingRight,"
+                                "borderTop,borderBottom,borderLeft,borderRight"
+                            ),
                         }
                     }
                 )
+
+                # 2b. Pin header row on multi-row tables
+                if num_rows >= 2:
+                    style_reqs.append(
+                        {
+                            "pinTableHeaderRows": {
+                                "tableStartLocation": {"index": table_start_index},
+                                "pinnedHeaderRowsCount": 1,
+                            }
+                        }
+                    )
 
                 # 3. Header row text formatting (bold, 10.5 PT, navy blue text)
                 header_row = table["tableRows"][0]
@@ -1329,62 +1977,8 @@ def render_markdown(doc_id, md_text, clear=True, tab_id=None):
                                 }
                             )
 
-                # 7. Stretch table columns to full width (850 pt) with balanced proportions
-                headers = [c.strip() for c in rows_data[0]] if num_rows > 0 else []
-                headers_lower = [h.lower() for h in headers]
-                if num_cols == 3:
-                    if any("risk" in h for h in headers_lower):
-                        col_widths = [160.0, 210.0, 480.0]
-                    elif any("horizon" in h for h in headers_lower):
-                        col_widths = [140.0, 180.0, 530.0]
-                    elif any("phase" in h for h in headers_lower) or any(
-                        "vs" in h for h in headers_lower
-                    ):
-                        col_widths = [170.0, 340.0, 340.0]
-                    elif any("dimension" in h for h in headers_lower) or any(
-                        "branch" in h for h in headers_lower
-                    ):
-                        col_widths = [160.0, 180.0, 510.0]
-                    else:
-                        col_widths = [160.0, 330.0, 360.0]
-                elif num_cols == 4:
-                    if any("no" in h for h in headers_lower) or any(
-                        "text" in h for h in headers_lower
-                    ):
-                        col_widths = [40.0, 190.0, 240.0, 380.0]
-                    else:
-                        col_widths = [130.0, 150.0, 115.0, 455.0]
-                elif num_cols == 5:
-                    if any("objective" in h for h in headers_lower) or any(
-                        "kpi" in h for h in headers_lower
-                    ):
-                        col_widths = [125.0, 165.0, 180.0, 180.0, 200.0]
-                    elif any(
-                        "functional specification" in h and "non-functional" not in h
-                        for h in headers_lower
-                    ):
-                        col_widths = [55.0, 135.0, 105.0, 365.0, 190.0]
-                    elif any("req id" in h for h in headers_lower):
-                        col_widths = [85.0, 135.0, 105.0, 340.0, 185.0]
-                    elif any("baseline" in h for h in headers_lower) and any(
-                        "target" in h for h in headers_lower
-                    ):
-                        col_widths = [110.0, 175.0, 265.0, 90.0, 210.0]
-                    else:
-                        w = round(850.0 / 5, 1)
-                        col_widths = [w] * 5
-                elif num_cols == 6:
-                    if any("step" in h for h in headers_lower) and any(
-                        "stage" in h for h in headers_lower
-                    ):
-                        col_widths = [50.0, 130.0, 110.0, 110.0, 250.0, 200.0]
-                    else:
-                        w = round(850.0 / 6, 1)
-                        col_widths = [w] * 6
-                else:
-                    w = round(850.0 / num_cols, 1)
-                    col_widths = [w] * num_cols
-
+                # 7. Content-proportional Pageless column widths (850 pt total)
+                col_widths = _compute_pageless_column_widths(rows_data, total_width=850.0)
                 for c_idx, width in enumerate(col_widths):
                     style_reqs.append(
                         {
@@ -1402,6 +1996,89 @@ def render_markdown(doc_id, md_text, clear=True, tab_id=None):
 
                 _run_batch(style_reqs)
 
+                # 8. Vertical cell merges for blank continuation rows (+ MIDDLE alignment)
+                merges = _compute_vertical_table_merges(rows_data)
+                if merges:
+                    doc = _fetch_doc()
+                    for el in reversed(doc["body"]["content"]):
+                        if "table" in el:
+                            table = el["table"]
+                            table_start_index = el["startIndex"]
+                            break
+                    merge_reqs = []
+                    for r_idx, c_idx, row_span, col_span in merges:
+                        merge_reqs.append(
+                            {
+                                "updateTableCellStyle": {
+                                    "tableRange": {
+                                        "tableCellLocation": {
+                                            "tableStartLocation": {"index": table_start_index},
+                                            "rowIndex": r_idx,
+                                            "columnIndex": c_idx,
+                                        },
+                                        "rowSpan": 1,
+                                        "columnSpan": 1,
+                                    },
+                                    "tableCellStyle": {"contentAlignment": "MIDDLE"},
+                                    "fields": "contentAlignment",
+                                }
+                            }
+                        )
+                        merge_reqs.append(
+                            {
+                                "mergeTableCells": {
+                                    "tableRange": {
+                                        "tableCellLocation": {
+                                            "tableStartLocation": {"index": table_start_index},
+                                            "rowIndex": r_idx,
+                                            "columnIndex": c_idx,
+                                        },
+                                        "rowSpan": row_span,
+                                        "columnSpan": col_span,
+                                    }
+                                }
+                            }
+                        )
+                    _run_batch(merge_reqs)
+                    print(
+                        f"[gdocs] Applied {len(merges)} vertical cell merge(s) "
+                        f"to table at index {table_start_index}"
+                    )
+
+                if _pending_anchors is not None and cell_anchors_map:
+                    if merges:
+                        doc = _fetch_doc()
+                        for el in reversed(doc["body"]["content"]):
+                            if "table" in el:
+                                table = el["table"]
+                                break
+                    for (r_idx, c_idx), para_anchors_list in cell_anchors_map.items():
+                        if r_idx < len(table["tableRows"]):
+                            row = table["tableRows"][r_idx]
+                            if c_idx < len(row["tableCells"]):
+                                c_content = row["tableCells"][c_idx].get("content", [])
+                                for p_idx, anchors_in_p in enumerate(para_anchors_list):
+                                    if p_idx >= len(c_content):
+                                        break
+                                    p_elems = (
+                                        c_content[p_idx].get("paragraph", {}).get("elements", [])
+                                    )
+                                    if not p_elems:
+                                        continue
+                                    p_start = p_elems[0]["startIndex"]
+                                    for anchor in anchors_in_p:
+                                        a_start = p_start + anchor["start"]
+                                        a_end = p_start + anchor["end"]
+                                        if a_end > a_start:
+                                            _pending_anchors.append(
+                                                {
+                                                    "start": a_start,
+                                                    "end": a_end,
+                                                    "slug": anchor["slug"],
+                                                    "code": anchor["code"],
+                                                }
+                                            )
+
 
 def format_text_run(element, in_code_block=False):
     tr = element.get("textRun")
@@ -1417,7 +2094,14 @@ def format_text_run(element, in_code_block=False):
     bold = style.get("bold", False)
     italic = style.get("italic", False)
     strikethrough = style.get("strikethrough", False)
-    link = style.get("link", {}).get("url")
+    link_obj = style.get("link") or {}
+    link = link_obj.get("url")
+    if not link and isinstance(link_obj.get("heading"), dict):
+        h = link_obj["heading"]
+        if h.get("tabId") and h.get("id"):
+            link = f"#__gdoc_heading__:{h['tabId']}:{h['id']}"
+    elif not link and link_obj.get("tabId"):
+        link = f"#__gdoc_tab__:{link_obj['tabId']}"
     font = style.get("weightedFontFamily", {}).get("fontFamily", "")
     is_code = font in (
         "Consolas",
