@@ -63,7 +63,7 @@ _: {
       "olets/tap"
     ];
     # Cross-platform CLI/dev tools and terminals (alacritty, bat, claude-code,
-    # cmake, codex, delta, eza, fd, fzf, gemini-cli, gh, ghostty-bin, glow, go,
+    # cmake, codex, delta, eza, fd, fzf, gh, ghostty-bin, glow, go,
     # herdr, htop, just, lazygit, lf, neovim, nerd-fonts.caskaydia-mono,
     # pi-coding-agent, python3, ripgrep, shellcheck, tmux, vim, wezterm, wget,
     # yq, zplug, zsh-completions) are owned by Home Manager.

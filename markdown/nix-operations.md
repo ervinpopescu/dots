@@ -231,7 +231,7 @@ After each successful Linux activation, verify the managed commands and agent
 files without changing authentication state:
 
 ```bash
-command -v git zsh tmux nvim pi claude gemini
+command -v git zsh tmux nvim pi claude
 systemctl --user status --no-pager
 ```
 
