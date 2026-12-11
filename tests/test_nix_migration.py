@@ -1735,6 +1735,7 @@ def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
         claude_settings = _eval_nix_binding(agents_src, r"claudeSettings\s*=\s*", nix_env)
         gemini_settings = _eval_nix_binding(agents_src, r"geminiSettings\s*=\s*", nix_env)
         assert pi_settings["defaultProvider"] == ("google" if is_cloudtop else "claude-bridge")
+        assert pi_settings["skills"] == ["!skills/ponytail", "!skills/ponytail-*"]
         assert claude_settings["model"] == ("sonnet[1m]" if is_cloudtop else "sonnet")
         assert gemini_settings["skills"] == ["~/.agents/skills"]
 

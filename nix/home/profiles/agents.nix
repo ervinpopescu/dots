@@ -91,6 +91,10 @@ let
       "npm:pi-claude-bridge"
     ];
     quietStartup = true;
+    skills = [
+      "!skills/ponytail"
+      "!skills/ponytail-*"
+    ];
     subagents =
       if isCloudtop then
         {
