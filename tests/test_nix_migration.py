@@ -1875,8 +1875,29 @@ def test_ghostty_and_config_backed_packages_declared() -> None:
     for pkg in ("glow", "herdr", "htop", "lf", "ueberzugpp", "vim"):
         assert pkg in common
 
-    for pkg in ('"codex"', '"gemini-cli"'):
-        assert pkg in agents
+    agent_packages_rhs = _extract_nix_binding(agents, r"(?m)^  agentPackages\s*=\s*")
+    agent_list_match = re.fullmatch(
+        r"\s*builtins\.filter\s*\(\s*package:\s*package\s*!=\s*null\s*\)\s*"
+        r"\(\s*map\s*\(\s*name:\s*lib\.attrByPath\s*\[\s*name\s*\]\s*null\s*pkgs\s*\)\s*"
+        r"(\[.*\])\s*\)\s*",
+        agent_packages_rhs,
+        re.DOTALL,
+    )
+    assert agent_list_match, f"Unexpected agentPackages expression: {agent_packages_rhs!r}"
+    agent_packages = _eval_nix_binding(
+        f"agentPackages = {agent_list_match.group(1)};",
+        r"agentPackages\s*=\s*",
+        {"homeDir": ""},
+    )
+    home_block = _extract_nix_binding(agents, r"(?m)^  home\s*=\s*")
+    home_packages = _eval_nix_binding(
+        home_block,
+        r"(?m)^    packages\s*=\s*",
+        {"homeDir": "", "agentPackages": agent_packages},
+    )
+    assert isinstance(home_packages, list)
+    assert "codex" in home_packages
+    assert "gemini-cli" not in home_packages
 
     assert "pkgs.zplug" in zsh
 

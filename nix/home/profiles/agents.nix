@@ -17,7 +17,6 @@ let
       "claude-code"
       "antigravity-cli"
       "codex"
-      "gemini-cli"
     ]
   );
 
