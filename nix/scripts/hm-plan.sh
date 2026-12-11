@@ -293,6 +293,33 @@ if [[ -n "$current_profile" && -d "$current_profile/home-files" ]]; then
   done < <(find -H "$current_files" \( -type f -o -type l \) -print0 | sort -z)
 fi
 
+if [[ -n "$current_profile" ]]; then
+  current_store_path=$(readlink -e -- "$current_profile" 2>/dev/null || true)
+  generation_store_path=$(readlink -e -- "$generation" 2>/dev/null || true)
+  hm_store_resolved=$(readlink -e -- "$HM_STORE_DIR" 2>/dev/null || printf '%s' "$HM_STORE_DIR")
+  nix_diff_bin=${NIX_BIN:-nix}
+  if [[ -n "$current_store_path" && -n "$generation_store_path" &&
+    "$current_store_path" == "$hm_store_resolved"/* &&
+    "$generation_store_path" == "$hm_store_resolved"/* ]]; then
+    if [[ "$current_store_path" == "$generation_store_path" ]]; then
+      printf '\nNo package closure changes.\n'
+    elif command -v "$nix_diff_bin" >/dev/null 2>&1; then
+      if package_diff=$("$nix_diff_bin" --extra-experimental-features nix-command \
+        store diff-closures "$current_store_path" "$generation_store_path" 2>/dev/null); then
+        if [[ -n "$package_diff" ]]; then
+          printf '\nPackage closure changes:\n%s\n' "$package_diff"
+        else
+          printf '\nNix reported no package version/size changes.\n'
+        fi
+      else
+        echo "hm-plan: warning: package closure diff failed; skipping package summary" >&2
+      fi
+    else
+      echo "hm-plan: warning: package closure diff failed; skipping package summary" >&2
+    fi
+  fi
+fi
+
 printf '\n%d managed path change(s); no files were activated.\n' "$change_count"
 if ((!show_content)); then
   echo "Run again with --content to request unified text diffs."
