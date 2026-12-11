@@ -610,6 +610,101 @@ else
   fail "HM_PLAN_HOST=1 -h (rc=$rc)" "$(cat "$work/host-h-err")"
 fi
 
+# hm-plan reports package closure changes when store paths differ
+pkg_store="$work/pkg-store"
+pkg_state="$work/pkg-state"
+pkg_home="$work/pkg-home"
+mkdir -p "$pkg_store" "$pkg_state/nix/profiles" "$pkg_home"
+pkg_store=$(readlink -e -- "$pkg_store")
+pkg_old_gen="$pkg_store/old-gen"
+pkg_new_gen="$pkg_store/new-gen"
+mkdir -p "$pkg_old_gen/home-files" "$pkg_new_gen/home-files"
+ln -sfn "$pkg_old_gen" "$pkg_state/nix/profiles/home-manager"
+cat >"$work/pkg-diff-nix" <<'EOF'
+#!/bin/bash
+while (($#)); do
+  case "$1" in
+    diff-closures)
+      [[ $# -eq 3 && $2 == "$PKG_OLD_GEN" && $3 == "$PKG_NEW_GEN" ]] || exit 91
+      [[ ${MOCK_PKG_DIFF_FAIL:-0} == 1 ]] && exit 42
+      printf '%s\n' "${MOCK_PKG_DIFF:-}"
+      exit 0
+      ;;
+  esac
+  shift
+done
+exit 0
+EOF
+chmod +x "$work/pkg-diff-nix"
+
+if pkg_out=$(
+  HOME="$pkg_home" \
+    XDG_STATE_HOME="$pkg_state" \
+    NIX_BIN="$work/pkg-diff-nix" \
+    HM_STORE_DIR="$pkg_store" \
+    PKG_OLD_GEN="$pkg_old_gen" \
+    PKG_NEW_GEN="$pkg_new_gen" \
+    MOCK_PKG_DIFF="bat: 0.26.1 -> 0.27.0, +761.2 KiB" \
+    bash "$HM_PLAN" ervin@lenovo --generation "$pkg_new_gen"
+) &&
+  [[ $pkg_out == *"Package closure changes:"* ]] &&
+  [[ $pkg_out == *"bat: 0.26.1 -> 0.27.0, +761.2 KiB"* ]]; then
+  pass "hm-plan reports package closure changes"
+else
+  fail "hm-plan reports package closure changes" "$pkg_out"
+fi
+
+pkg_store_link="$work/pkg-store-link"
+ln -s "$pkg_store" "$pkg_store_link"
+if pkg_link_out=$(
+  HOME="$pkg_home" \
+    XDG_STATE_HOME="$pkg_state" \
+    NIX_BIN="$work/pkg-diff-nix" \
+    HM_STORE_DIR="$pkg_store_link" \
+    PKG_OLD_GEN="$pkg_old_gen" \
+    PKG_NEW_GEN="$pkg_new_gen" \
+    MOCK_PKG_DIFF="bat: 0.26.1 -> 0.27.0, +761.2 KiB" \
+    bash "$HM_PLAN" ervin@lenovo --generation "$pkg_new_gen"
+) && [[ $pkg_link_out == *"Package closure changes:"* ]]; then
+  pass "hm-plan reports package closure changes with symlinked HM_STORE_DIR"
+else
+  fail "hm-plan reports package closure changes with symlinked HM_STORE_DIR" "$pkg_link_out"
+fi
+
+if pkg_empty_out=$(
+  HOME="$pkg_home" \
+    XDG_STATE_HOME="$pkg_state" \
+    NIX_BIN="$work/pkg-diff-nix" \
+    HM_STORE_DIR="$pkg_store" \
+    PKG_OLD_GEN="$pkg_old_gen" \
+    PKG_NEW_GEN="$pkg_new_gen" \
+    MOCK_PKG_DIFF="" \
+    bash "$HM_PLAN" ervin@lenovo --generation "$pkg_new_gen"
+) &&
+  [[ $pkg_empty_out == *"Nix reported no package version/size changes."* ]]; then
+  pass "hm-plan distinguishes an empty package diff from identical generations"
+else
+  fail "hm-plan distinguishes an empty package diff from identical generations" "$pkg_empty_out"
+fi
+
+if pkg_fail_out=$(
+  HOME="$pkg_home" \
+    XDG_STATE_HOME="$pkg_state" \
+    NIX_BIN="$work/pkg-diff-nix" \
+    HM_STORE_DIR="$pkg_store" \
+    PKG_OLD_GEN="$pkg_old_gen" \
+    PKG_NEW_GEN="$pkg_new_gen" \
+    MOCK_PKG_DIFF_FAIL=1 \
+    bash "$HM_PLAN" ervin@lenovo --generation "$pkg_new_gen" \
+    2>"$work/pkg-diff-err"
+) &&
+  grep -q 'hm-plan: warning: package closure diff failed; skipping package summary' "$work/pkg-diff-err" &&
+  [[ $pkg_fail_out == *"managed path change(s); no files were activated."* ]]; then
+  pass "hm-plan warns and keeps path summary when package diff fails"
+else
+  fail "hm-plan warns and keeps path summary when package diff fails" "$pkg_fail_out $(cat "$work/pkg-diff-err")"
+fi
+
 echo
 echo "Test results: $passes passed, $failures failed"
 ((failures == 0))
