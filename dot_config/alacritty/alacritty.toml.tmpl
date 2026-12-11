@@ -161,6 +161,11 @@ mods = "None"
 action = "SpawnNewInstance"
 key = "N"
 mods = "Control"
+{{- if .is_cloudtop }}
+
+[terminal.shell]
+program = "zsh"
+{{- end }}
 {{- if eq .chezmoi.os "darwin" }}
 
 [[keyboard.bindings]]

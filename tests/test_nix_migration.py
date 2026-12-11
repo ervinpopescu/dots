@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
 from shlex import quote as shlex_quote
 
@@ -1905,3 +1906,129 @@ def test_ghostty_and_config_backed_packages_declared() -> None:
     # Home Manager owns these on macOS now; Homebrew should not duplicate them.
     for dup in ('"herdr"', '"htop"', '"lf"', '"zplug"', '"codex"', '"wezterm"'):
         assert dup not in darwin
+
+
+def test_dot_zshenv_sets_xdg_and_zdotdir_defaults_under_env_i(tmp_path: Path) -> None:
+    """dot_zshenv must default XDG_* and ZDOTDIR before sourcing env/*.zsh."""
+    zshenv_path = REPO_ROOT / "dot_config/zsh/dot_zshenv"
+    text = zshenv_path.read_text()
+    source_idx = text.index('source "$ZDOTDIR"/env/vars.zsh')
+    for var in (
+        'export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"',
+        'export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"',
+        'export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"',
+        'export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"',
+        'export ZDOTDIR="${ZDOTDIR:-$XDG_CONFIG_HOME/zsh}"',
+    ):
+        assert var in text[:source_idx]
+
+    zsh = shutil.which("zsh")
+    if not zsh:
+        return
+
+    env_dir = tmp_path / ".config/zsh/env"
+    env_dir.mkdir(parents=True)
+    for name in ("vars.zsh", "functions.zsh", "aliases.zsh", "bookmarks.zsh", "path.zsh"):
+        (env_dir / name).write_text("")
+    (env_dir / "vars.zsh").write_text(
+        'RECORDED="$XDG_CACHE_HOME|$XDG_CONFIG_HOME|$XDG_DATA_HOME|$XDG_STATE_HOME|$ZDOTDIR"\n'
+    )
+    (tmp_path / ".config/zsh/.zshenv").write_text(text)
+
+    out = subprocess.run(
+        [
+            "env",
+            "-i",
+            f"HOME={tmp_path}",
+            zsh,
+            "-f",
+            "-c",
+            'source "$HOME/.config/zsh/.zshenv"; printf "%s" "$RECORDED"',
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert out == (
+        f"{tmp_path}/.cache|{tmp_path}/.config|{tmp_path}/.local/share|"
+        f"{tmp_path}/.local/state|{tmp_path}/.config/zsh"
+    )
+
+    custom_cfg = tmp_path / "custom-cfg"
+    custom_env_dir = custom_cfg / "custom-zsh/env"
+    custom_env_dir.mkdir(parents=True)
+    for name in ("functions.zsh", "aliases.zsh", "bookmarks.zsh", "path.zsh"):
+        (custom_env_dir / name).write_text("")
+    (custom_env_dir / "vars.zsh").write_text('RECORDED="$XDG_CONFIG_HOME|$ZDOTDIR"\n')
+    preserved = subprocess.run(
+        [
+            "env",
+            "-i",
+            f"HOME={tmp_path}",
+            f"XDG_CONFIG_HOME={custom_cfg}",
+            f"ZDOTDIR={custom_cfg}/custom-zsh",
+            zsh,
+            "-f",
+            "-c",
+            f'source {shlex_quote(str(zshenv_path))}; printf "%s" "$RECORDED"',
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert preserved == f"{custom_cfg}|{custom_cfg}/custom-zsh"
+
+
+def test_nix_uses_host_linux_zsh_and_exports_xdg_zdotdir_session_vars() -> None:
+    common = (REPO_ROOT / "nix/home/profiles/common.nix").read_text()
+    zsh = (REPO_ROOT / "nix/home/profiles/zsh.nix").read_text()
+
+    assert "xdg.enable = true;" in common
+    common_packages = _extract_nix_binding(common, r"(?m)^    packages\s*=\s*")
+    assert not re.search(r"(?m)^\s*zsh\s*$", common_packages)
+
+    assert "packages = [ pkgs.zplug ] ++ lib.optional capabilities.isMacbook pkgs.zsh;" in zsh
+    assert "zshWrapped" not in zsh
+    assert "symlinkJoin" not in zsh
+    assert "execv(" not in zsh
+    assert "overrideAttrs" not in zsh
+    assert "/home/ervin" not in zsh
+    assert 'sessionVariables.ZDOTDIR = "${config.xdg.configHome}/zsh";' in zsh
+    assert (
+        "systemd.user.sessionVariables = lib.mkIf capabilities.isLinux {\n"
+        '    ZDOTDIR = "${config.xdg.configHome}/zsh";\n'
+        "  };"
+    ) in zsh
+
+
+def test_cloudtop_only_terminal_zsh_launch_config() -> None:
+    alacritty_tmpl = (REPO_ROOT / "dot_config/alacritty/alacritty.toml.tmpl").read_text()
+    for profile, expected_cloudtop in (
+        ("cloudtop", True),
+        ("lenovo", False),
+        ("hp", False),
+        ("macbook", False),
+    ):
+        is_macbook = profile == "macbook"
+        rendered = render_template(
+            alacritty_tmpl,
+            conditions={
+                'eq .chezmoi.os "darwin"': is_macbook,
+                ".is_macbook": is_macbook,
+                ".is_cloudtop": expected_cloudtop,
+            },
+        )
+        parsed = tomllib.loads(rendered)
+        if expected_cloudtop:
+            assert parsed["terminal"]["shell"]["program"] == "zsh"
+        else:
+            assert "terminal" not in parsed
+
+    desktop = (REPO_ROOT / "nix/home/profiles/desktop.nix").read_text()
+    assert '${lib.optionalString isCloudtop "command = zsh\\n"}' in desktop
+
+    wezterm = (REPO_ROOT / "dot_config/wezterm/wezterm.lua").read_text()
+    assert re.search(
+        r'if is_cloudtop then\s+config\.default_prog = \{ "zsh" \}\s+end',
+        wezterm,
+    )

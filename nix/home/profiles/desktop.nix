@@ -42,7 +42,7 @@ let
     cursor-style-blink = false
     mouse-hide-while-typing = true
     shell-integration-features = no-cursor,no-title
-
+    ${lib.optionalString isCloudtop "command = zsh\n"}
     window-decoration = none
     background-opacity = 0.95
     maximize = true
