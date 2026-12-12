@@ -17,20 +17,21 @@ build tools.
 
 ## Plugins
 
-| Plugin         | Purpose                                           | Key                      |
-| -------------- | ------------------------------------------------- | ------------------------ |
-| herdr-nvim     | Neovim sidebar and file links                     | prefix+e                 |
-| reviewr        | Review agent-written diffs                        | prefix+v                 |
-| annotate       | Terminal annotations and document review          | prefix+n, prefix+shift+n |
-| annotate-links | Optional Ctrl-click Markdown file links           | no key                   |
-| memex          | Search and resume agent sessions                  | prefix+/                 |
-| ghzinga        | Open GitHub issue and PR links                    | Ctrl-click link handler  |
-| herdr-bar      | Fuzzy tab, pane, and agent picker                 | prefix+f                 |
-| Heeler         | Pair a mobile device                              | action invocation only   |
-| Ovis           | Browser and phone access to panes, with SSH hosts | no key                   |
-| herdr-lazygit  | Open lazygit beside the current work              | prefix+g                 |
-| plugin-manager | Manage Herdr plugins                              | prefix+p                 |
-| herdr-spreader | Apply project layouts                             | prefix+shift+l           |
+| Plugin                    | Purpose                                           | Key                      |
+| ------------------------- | ------------------------------------------------- | ------------------------ |
+| herdr-nvim                | Neovim sidebar and file links                     | prefix+e                 |
+| reviewr                   | Review agent-written diffs                        | prefix+v                 |
+| annotate                  | Terminal annotations and document review          | prefix+n, prefix+shift+n |
+| annotate-links            | Optional Ctrl-click Markdown file links           | no key                   |
+| memex                     | Search and resume agent sessions                  | prefix+/                 |
+| ghzinga                   | Open GitHub issue and PR links                    | Ctrl-click link handler  |
+| herdr-bar                 | Fuzzy tab, pane, and agent picker                 | prefix+f                 |
+| Heeler                    | Pair a mobile device                              | action invocation only   |
+| Ovis                      | Browser and phone access to panes, with SSH hosts | no key                   |
+| herdr-lazygit             | Open lazygit beside the current work              | prefix+g                 |
+| plugin-manager            | Manage Herdr plugins                              | prefix+p                 |
+| herdr-spreader            | Apply project layouts                             | prefix+shift+l           |
+| pane-orientation-switcher | Toggle side-by-side and stacked two-pane splits   | prefix+o                 |
 
 Ovis has a `herdr-plugin.toml` manifest and supports `herdr plugin install`, so
 it is managed by the same pins. It requires Bun 1.4 or newer. Ovis itself will
@@ -43,17 +44,14 @@ be tested separately before adding keybindings.
   installer or Cargo; it is not separately managed there yet.
 - `lazygit` is already in the shared Nix developer package set. The Herdr plugin
   also downloads its own checksum-pinned lazygit/fzf runtime for isolation.
-- `zoetrope` (Pi provider), `gzg` (ghzinga), and `crabbox` are pinned Nix
-  packages for macbook. Zoetrope skips the upstream
+- `zoetrope` (Pi provider) and `crabbox` are pinned Nix packages for macbook;
+  `gzg` (ghzinga) is pinned for macbook and cloudtop. Zoetrope skips the upstream
   `provider::tests::open_finds_every_file_of_a_fixture_session` test because
   the Nix source archive omits its fixtures; 218 other tests run. `crabbox`
   uses upstream release tarballs with fixed SHA-256 hashes instead of compiling
   its large Go dependency graph locally. First run crabbox with
   `crabbox doctor --provider local-container`, then
   `crabbox doctor --provider ssh`.
-
-The already installed `sf1tzp/herdr-pane-orientation-switcher` remains
-user-managed and is not included in the sync list.
 
 ## herdr-plugin-quota (own plugin)
 

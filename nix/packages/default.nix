@@ -59,6 +59,7 @@ in
       "ghzinga"
     ];
     nativeBuildInputs = [ git ];
+    postPatch = "patchShebangs plugins/herdr/test";
     checkFlags = [ "--test-threads=1" ];
     meta = {
       description = "Terminal GitHub issue and pull request viewer";
