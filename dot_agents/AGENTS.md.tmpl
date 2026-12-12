@@ -34,6 +34,8 @@
   `SESSION.md`; do not record accomplishments there.
 - Use semantic commits, explain non-obvious trade-offs in the body, and wrap
   commit prose at 72 columns.
+- Check for non-empty CLI stdout before piping into `json.load(...)`, and pass
+  `rg --pcre2` when using look-ahead or look-behind regex patterns.
 
 ## Git workflow
 
