@@ -76,5 +76,11 @@
     "notes": "Own plugin: live agent quota popup and split, reads quota-axi.",
     "ref": "9490739c15e3007095b43e493667260c72e8b474",
     "source": "ervinpopescu/herdr-plugin-quota"
+  },
+  {
+    "id": "sf1tzp.herdr-pane-orientation-switcher",
+    "notes": "Toggle two-pane split between side-by-side and stacked; shell plugin with zoom-aware split actions.",
+    "ref": "8dbc919055a150cc6d2ef0dd44ebbc92aa683229",
+    "source": "sf1tzp/herdr-pane-orientation-switcher"
   }
 ]
