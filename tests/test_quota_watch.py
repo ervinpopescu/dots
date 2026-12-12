@@ -89,7 +89,6 @@ class QuotaWatchTests(unittest.TestCase):
         model, *_ = qw.decide(snap, google=google, env={})
 
         self.assertEqual(model, "google/gemini-4-hydrogen:medium")
-        self.assertNotEqual(model, qw.GEMINI_FLASH)
 
     def test_decide_fallback_to_google_and_override(self):
         snap = {
@@ -111,9 +110,9 @@ class QuotaWatchTests(unittest.TestCase):
         model_ov, *_ = qw.decide(
             snap,
             google=g_ok,
-            env={"QUOTA_WATCH_GOOGLE_MODEL": "google/gemini-3-8-flash:high"},
+            env={"QUOTA_WATCH_GOOGLE_MODEL": "google/gemini-4-neon:high"},
         )
-        self.assertEqual(model_ov, "google/gemini-3-8-flash:high")
+        self.assertEqual(model_ov, "google/gemini-4-neon:high")
 
     def test_decide_pause_when_google_unavailable(self):
         snap = {
@@ -455,9 +454,7 @@ class QuotaWatchTests(unittest.TestCase):
             (None, True),
         )
         self.assertEqual(
-            qw.claude_status(
-                {("claude", "all_models"): ({"effectivePercentRemaining": 42}, {})}
-            ),
+            qw.claude_status({("claude", "all_models"): ({"effectivePercentRemaining": 42}, {})}),
             (42, False),
         )
 

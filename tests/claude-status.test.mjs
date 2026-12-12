@@ -55,12 +55,12 @@ test("parseGeminiUsage requires non-empty modelId and activeModel before substri
   const payload = {
     buckets: [
       { modelId: "", remainingFraction: 0.1 },
-      { modelId: "gemini-3.8-flash", remainingFraction: 0.8 },
+      { modelId: "gemini-4-hydrogen", remainingFraction: 0.8 },
     ],
   };
 
   // Empty modelId bucket must NOT match activeModel via .includes("")
-  const flash = parseGeminiUsage(payload, "models/gemini-3.8-flash");
+  const flash = parseGeminiUsage(payload, "models/gemini-4-hydrogen");
   assert.equal(flash.length, 1);
   assert.equal(flash[0].windows[0].remainingPercent, 80);
 

@@ -382,7 +382,7 @@ test("tool_call blocks google parent and google subagent/OrchestrationCreate whi
           args: {
             tasks: [
               { model: "antigravity/gemini-4-hydrogen:high" },
-              { model: "google/gemini-3-8-flash" },
+              { model: "google/gemini-4-hydrogen" },
             ],
           },
         },
@@ -492,10 +492,10 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
     googleSettings,
     JSON.stringify({
       subagents: {
-        defaultModel: "google/gemini-3.8-flash:high",
+        defaultModel: "google/gemini-4-hydrogen:high",
         defaultProvider: "google",
         agentOverrides: {
-          codexWorker: { model: "openai-codex/gpt-5.6-luna:high" },
+          codexWorker: { model: "openai-codex/gpt-6-luna:high" },
         },
       },
     }),
@@ -503,7 +503,7 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
   const workflowFile = path.join(root, "flow.js");
   fs.writeFileSync(
     workflowFile,
-    'await runs.run({ agent: "worker", model: "google/gemini-3.8-flash:high" });\n',
+    'await runs.run({ agent: "worker", model: "google/gemini-4-hydrogen:high" });\n',
   );
 
   const f = setupFixture({ spentFn: () => 50, settingsPath: googleSettings });
@@ -518,8 +518,8 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
         toolName: "subagent",
         input: {
           chain: [
-            { model: "openai-codex/gpt-5.6-luna:high" },
-            { model: "google/gemini-3.8-flash:high" },
+            { model: "openai-codex/gpt-6-luna:high" },
+            { model: "google/gemini-4-hydrogen:high" },
           ],
         },
       },
@@ -533,7 +533,7 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
         toolCallId: "w1",
         toolName: "subagent",
         input: {
-          workflow: 'runs.run({ model: "google/gemini-3.8-flash" })',
+          workflow: 'runs.run({ model: "google/gemini-4-hydrogen" })',
         },
       },
       codexCtx,
@@ -558,7 +558,7 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
         toolName: "subagent",
         input: {
           workflow: true,
-          task: '```js workflow\nruns.run({ model: "google/gemini-3.8-flash" })\n```',
+          task: '```js workflow\nruns.run({ model: "google/gemini-4-hydrogen" })\n```',
         },
       },
       codexCtx,
@@ -594,7 +594,7 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
           type: "tool_call",
           toolCallId: "ok2",
           toolName: "subagent",
-          input: { model: "openai-codex/gpt-5.6-luna:high", task: "do work" },
+          input: { model: "openai-codex/gpt-6-luna:high", task: "do work" },
         },
         codexCtx,
       ),

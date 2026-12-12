@@ -267,7 +267,6 @@ let
     experimental.modelSteering = true;
     model = {
       compressionThreshold = 0.6;
-      name = "gemini-3.1-pro-preview-customtools";
     };
     agents.overrides = { };
     mcpServers = {
