@@ -143,25 +143,14 @@ let
   piAgentModels = {
     providers = {
       google.modelOverrides = {
-        "gemini-3.1-pro-preview".contextWindow = 500000;
-        "gemini-3.8-flash".contextWindow = 272000;
-        "gemini-4-hydrogen".contextWindow = 272000;
-        "gemini-4-neon".contextWindow = 272000;
+        "gemini-4-hydrogen".contextWindow = 500000;
+        "gemini-4-neon".contextWindow = 500000;
       };
     }
     // lib.optionalAttrs (!isCloudtop) {
-      "openai-codex".modelOverrides = {
-        "gpt-5.6-luna".contextWindow = 272000;
-        "gpt-5.6-sol".contextWindow = 272000;
-        "gpt-5.6-terra".contextWindow = 272000;
-        "gpt-6-astra".contextWindow = 272000;
-        "gpt-6-luna".contextWindow = 272000;
-        "gpt-6-sol".contextWindow = 272000;
-        "gpt-6.1-sol".contextWindow = 272000;
-      };
       "claude-bridge".modelOverrides = {
-        "claude-opus-5-5".contextWindow = 272000;
-        "claude-sonnet-5-5".contextWindow = 272000;
+        "claude-opus-5-5".contextWindow = 500000;
+        "claude-sonnet-5-5".contextWindow = 500000;
       };
     }
     # Local llama-server router (Library/LaunchAgents/local.llama-server.router).
