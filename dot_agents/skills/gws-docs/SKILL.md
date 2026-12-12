@@ -111,3 +111,10 @@ If Step 2 or Step 4 reveals malformed tables, unclosed code fences, or unintende
 | `---`                                            | Horizontal Rule                 | Bottom paragraph border                                                                                                             |
 | `\| Col 1 \| Col 2 \|`                           | Native `Table`                  | `#E8F0FE` header, `#DADCE0` 0.75pt borders, 6pt padding, proportional Pageless widths, pinned header row, blank-left vertical merge |
 | `<!-- TAB: Name -->`                             | Multi-Tab Document              | Splits tabs, resolves cross-tab `#heading` / `#tab-*` anchors, manages tabs when `gdocs2` is available                              |
+
+## MCP & CLI Schema Traps
+
+- `gdocs2_find` does not accept a `"query"` field; use the schema-defined filter fields.
+- `format_text` does not accept `"in_table_with"`; `insert_table_row` with a row quote must omit both `"in_table_with"` and `"row"`.
+- `style_table` requires both `"row"` and `"column"`.
+- `gws files export` does not accept `--download`; use `--format` and `--params`.
