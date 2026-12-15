@@ -36,6 +36,17 @@ HOME_PREFIX = HOME_STR.rstrip("/") + "/"
 HOME_PATH_RE = re.compile(re.escape(HOME_PREFIX) + r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+){0,2})")
 HOME_NORM_RE = re.compile(re.escape(HOME_STR) + r"(?=/|$|\s|'|\")")
 
+ERR_PREFIX_RE = re.compile(
+    r"^Created At: \S+ Completed At: \S+ Encountered error in step execution:\s*"
+)
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}", re.IGNORECASE)
+TASK_ID_RE = re.compile(r"/task-\d+")
+LONG_NUM_RE = re.compile(r"\b\d{6,}\b")
+START_MS_RE = re.compile(r"StartTimeMs=\d+")
+LOC_RE = re.compile(r"at \[\d+:\d+\]")
+SKILL_PATH_RE = re.compile(r"/([^/\s]+)/SKILL\.md")
+CMD_EXIT_RE = re.compile(r"Command exited with code ([1-9]\d*)")
+
 
 def default_watermark_path() -> Path:
     xdg_state = os.environ.get("XDG_STATE_HOME")
@@ -45,13 +56,18 @@ def default_watermark_path() -> Path:
 
 def parse_timestamp(raw: object) -> tuple[str, float] | None:
     """Parse an ISO-8601 string or numeric epoch (sec or ms) into (iso_utc, ts)."""
+    if isinstance(raw, bool):
+        return None
     if isinstance(raw, (int, float)):
         ts = float(raw)
         if ts > 1e12:
             ts /= 1000.0
         if ts <= 0:
             return None
-        iso = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            iso = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (OverflowError, OSError, ValueError):
+            return None
         return iso, ts
     if isinstance(raw, str):
         s = raw.strip()
@@ -65,11 +81,7 @@ def parse_timestamp(raw: object) -> tuple[str, float] | None:
             return dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), dt_utc.timestamp()
         except ValueError:
             try:
-                ts = float(s)
-                if ts > 1e12:
-                    ts /= 1000.0
-                iso = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                return iso, ts
+                return parse_timestamp(float(s))
             except ValueError:
                 return None
     return None
@@ -101,17 +113,13 @@ def normalize_error(msg: str) -> str:
     s = " ".join(msg.strip().split())
     if not s:
         return ""
-    s = re.sub(
-        r"^Created At: \S+ Completed At: \S+ Encountered error in step execution:\s*",
-        "",
-        s,
-    )
-    s = re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}", "<UUID>", s, flags=re.IGNORECASE)
-    s = re.sub(r"/task-\d+", "/task-<N>", s)
+    s = ERR_PREFIX_RE.sub("", s)
+    s = UUID_RE.sub("<UUID>", s)
+    s = TASK_ID_RE.sub("/task-<N>", s)
     s = HOME_NORM_RE.sub("~", s)
-    s = re.sub(r"\b\d{6,}\b", "<NUM>", s)
-    s = re.sub(r"StartTimeMs=\d+", "StartTimeMs=<N>", s)
-    s = re.sub(r"at \[\d+:\d+\]", "at [<L>:<C>]", s)
+    s = LONG_NUM_RE.sub("<NUM>", s)
+    s = START_MS_RE.sub("StartTimeMs=<N>", s)
+    s = LOC_RE.sub("at [<L>:<C>]", s)
     return s[:180]
 
 
@@ -129,18 +137,20 @@ def infer_project(text: str) -> str:
     return "unknown"
 
 
-def extract_text_blocks(val: object) -> str:
+def extract_text_blocks(val: object, *, skip_tool_results: bool = False) -> str:
     if isinstance(val, str):
         return val
     if isinstance(val, list):
         parts: list[str] = []
         for item in val:
             if isinstance(item, dict):
+                if skip_tool_results and item.get("type") == "tool_result":
+                    continue
                 if item.get("type") == "text" and isinstance(item.get("text"), str):
                     parts.append(item["text"])
-                elif isinstance(item.get("content"), str):
+                elif not skip_tool_results and isinstance(item.get("content"), str):
                     parts.append(item["content"])
-                elif isinstance(item.get("content"), list):
+                elif not skip_tool_results and isinstance(item.get("content"), list):
                     nested = extract_text_blocks(item["content"])
                     if nested:
                         parts.append(nested)
@@ -148,8 +158,21 @@ def extract_text_blocks(val: object) -> str:
                 parts.append(item)
         return "\n".join(parts)
     if isinstance(val, dict):
-        return str(val.get("text") or val.get("content") or "")
+        if skip_tool_results and val.get("type") == "tool_result":
+            return ""
+        return str(val.get("text") or ("" if skip_tool_results else val.get("content") or ""))
     return ""
+
+
+def _collect_gotchas(text: str, ts_iso: str, gotchas: list[str], limit: int) -> None:
+    if len(gotchas) >= limit:
+        return
+    for ln in text.splitlines():
+        s = ln.strip()
+        if 25 < len(s) < 350 and GOTCHA_RE.search(s):
+            gotchas.append(f"[{ts_iso}] {s}")
+            if len(gotchas) >= limit:
+                return
 
 
 def load_gemini_db_meta(gemini_root: Path) -> dict[tuple[str, str], tuple[str, str, str]]:
@@ -162,17 +185,39 @@ def load_gemini_db_meta(gemini_root: Path) -> dict[tuple[str, str], tuple[str, s
         db = entry / "conversation_summaries.db"
         if not db.is_file():
             continue
+        conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(str(db))
+            conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
             for cid, title, ws, parent in conn.execute(
                 "SELECT conversation_id, title, workspace_uris, parent_conversation_id "
                 "FROM conversation_summaries"
             ):
                 meta[(entry.name, cid)] = (title or "", ws or "", parent or "")
-            conn.close()
         except sqlite3.Error:
             pass
+        finally:
+            if conn is not None:
+                conn.close()
     return meta
+
+
+def _walk_jsonl(
+    base: Path, harness: str, cutoff_ts: float
+) -> list[tuple[str, str, str, str, float]]:
+    jobs: list[tuple[str, str, str, str, float]] = []
+    if not base.is_dir():
+        return jobs
+    for root, _, files in os.walk(base):
+        for fn in files:
+            if not fn.endswith(".jsonl"):
+                continue
+            fp = os.path.join(root, fn)
+            try:
+                if cutoff_ts <= 0 or os.stat(fp).st_mtime > cutoff_ts:
+                    jobs.append((harness, harness, Path(fp).stem, fp, cutoff_ts))
+            except OSError:
+                continue
+    return jobs
 
 
 def list_session_jobs(cutoff_ts: float) -> list[tuple[str, str, str, str, float]]:
@@ -206,32 +251,8 @@ def list_session_jobs(cutoff_ts: float) -> list[tuple[str, str, str, str, float]
             except OSError:
                 continue
 
-    pi_base = home / ".pi" / "agent" / "sessions"
-    if pi_base.is_dir():
-        for root, _, files in os.walk(pi_base):
-            for fn in files:
-                if not fn.endswith(".jsonl"):
-                    continue
-                fp = os.path.join(root, fn)
-                try:
-                    if cutoff_ts <= 0 or os.stat(fp).st_mtime > cutoff_ts:
-                        jobs.append(("pi", "pi", Path(fp).stem, fp, cutoff_ts))
-                except OSError:
-                    continue
-
-    claude_base = home / ".claude" / "projects"
-    if claude_base.is_dir():
-        for root, _, files in os.walk(claude_base):
-            for fn in files:
-                if not fn.endswith(".jsonl"):
-                    continue
-                fp = os.path.join(root, fn)
-                try:
-                    if cutoff_ts <= 0 or os.stat(fp).st_mtime > cutoff_ts:
-                        jobs.append(("claude", "claude", Path(fp).stem, fp, cutoff_ts))
-                except OSError:
-                    continue
-
+    jobs.extend(_walk_jsonl(home / ".pi" / "agent" / "sessions", "pi", cutoff_ts))
+    jobs.extend(_walk_jsonl(home / ".claude" / "projects", "claude", cutoff_ts))
     return jobs
 
 
@@ -299,7 +320,7 @@ def scan_gemini_file(store: str, sid: str, path: str, cutoff_ts: float) -> dict:
                 if isinstance(tc, dict):
                     args_str = str(tc.get("args") or "")
                     if "SKILL.md" in args_str:
-                        m = re.search(r"/([^/]+)/SKILL\.md", args_str)
+                        m = SKILL_PATH_RE.search(args_str)
                         if m:
                             skills_used[m.group(1)] += 1
                     if not proj_hint and HOME_PREFIX in args_str:
@@ -312,7 +333,7 @@ def scan_gemini_file(store: str, sid: str, path: str, cutoff_ts: float) -> dict:
                 if ne:
                     errs.append(ne)
             elif typ == "GENERIC" and "Command exited with code " in content:
-                m = re.search(r"Command exited with code ([1-9]\d*)", content)
+                m = CMD_EXIT_RE.search(content)
                 if m:
                     tail_lines = [
                         ln.strip()
@@ -333,16 +354,12 @@ def scan_gemini_file(store: str, sid: str, path: str, cutoff_ts: float) -> dict:
                 if clean:
                     user_msgs.append((ts_iso, f"[{src}] {clean[:400]}"))
             elif typ == "PLANNER_RESPONSE":
-                for ln in content.splitlines():
-                    s = ln.strip()
-                    if 25 < len(s) < 350 and GOTCHA_RE.search(s) and len(gotchas) < 12:
-                        gotchas.append(f"[{ts_iso}] {s}")
+                _collect_gotchas(content, ts_iso, gotchas, limit=12)
 
-    kind = "continuation" if seen_before_cutoff else "new"
     return {
         "store": store,
         "sid": sid,
-        "kind": kind,
+        "kind": "continuation" if seen_before_cutoff else "new",
         "project": proj_hint or "unknown",
         "first_ts": first_ts,
         "last_ts": last_ts,
@@ -356,11 +373,14 @@ def scan_gemini_file(store: str, sid: str, path: str, cutoff_ts: float) -> dict:
     }
 
 
-def scan_pi_file(sid: str, path: str, cutoff_ts: float) -> dict:
-    p = Path(path)
-    parent = p.parent.name
+def scan_jsonl_session(harness: str, sid: str, path: str, cutoff_ts: float) -> dict:
+    """Scan a Pi or Claude Code JSONL transcript."""
+    parent = Path(path).parent.name
     is_nm = ".no-mistakes-worktrees" in path or "no-mistakes" in parent
-    proj = infer_project(path.replace("--", "/").replace("-", "/"))
+    hint_src = (
+        path.replace("--", "/").replace("-", "/") if harness == "pi" else parent.replace("-", "/")
+    )
+    proj = infer_project(hint_src)
     if proj == "unknown":
         proj = parent[:50]
 
@@ -403,113 +423,20 @@ def scan_pi_file(sid: str, path: str, cutoff_ts: float) -> dict:
                     in_delta = False
                     continue
                 in_delta = True
-            else:
-                if not in_delta and seen_before_cutoff:
-                    continue
-                in_delta = True
-
-            new_steps += 1
-            msg = obj.get("message") if obj.get("type") == "message" else None
-            if not isinstance(msg, dict):
+            elif not in_delta:
                 continue
-            role = msg.get("role")
-            txt = extract_text_blocks(msg.get("content"))
-            if "SKILL.md" in txt:
-                for m in re.finditer(r"/([^/\s]+)/SKILL\.md", txt):
-                    skills_used[m.group(1)] += 1
-            if msg.get("isError") or (
-                role == "toolResult" and re.search(r"Command exited with code [1-9]", txt)
-            ):
-                ne = normalize_error(txt)
-                if ne:
-                    errs.append(ne)
-            if role == "user" and not is_nm:
-                clean = " ".join(txt.split()).strip()
-                if clean:
-                    user_msgs.append((ts_iso, clean[:400]))
-            elif role == "assistant":
-                for ln in txt.splitlines():
-                    s = ln.strip()
-                    if 25 < len(s) < 350 and GOTCHA_RE.search(s) and len(gotchas) < 8:
-                        gotchas.append(f"[{ts_iso}] {s}")
-
-    kind = "continuation" if seen_before_cutoff else "new"
-    return {
-        "store": "pi-nm" if is_nm else "pi",
-        "sid": sid,
-        "kind": kind,
-        "project": proj,
-        "first_ts": first_ts,
-        "last_ts": last_ts,
-        "total_steps": total_steps,
-        "new_steps": new_steps,
-        "errs": set(errs),
-        "cmd_fails": set(),
-        "gotchas": gotchas,
-        "user_msgs": user_msgs,
-        "skills_used": skills_used,
-    }
-
-
-def scan_claude_file(sid: str, path: str, cutoff_ts: float) -> dict:
-    p = Path(path)
-    parent = p.parent.name
-    is_nm = ".no-mistakes-worktrees" in path or "no-mistakes" in parent
-    proj = infer_project(parent.replace("-", "/"))
-    if proj == "unknown":
-        proj = parent[:50]
-
-    errs: list[str] = []
-    gotchas: list[str] = []
-    user_msgs: list[tuple[str, str]] = []
-    skills_used: Counter[str] = Counter()
-    first_ts = ""
-    last_ts = ""
-    total_steps = 0
-    new_steps = 0
-    seen_before_cutoff = False
-    in_delta = cutoff_ts <= 0
-
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            total_steps += 1
-            if not line.strip():
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-
-            cwd = obj.get("cwd")
-            if isinstance(cwd, str) and cwd:
-                cproj = infer_project(cwd)
-                if cproj != "unknown":
-                    proj = cproj
-
-            parsed_ts = parse_timestamp(obj.get("timestamp"))
-            ts_iso = ""
-            if parsed_ts is not None:
-                ts_iso, ts_epoch = parsed_ts
-                if not first_ts:
-                    first_ts = ts_iso
-                last_ts = ts_iso
-                if cutoff_ts > 0 and ts_epoch <= cutoff_ts:
-                    seen_before_cutoff = True
-                    in_delta = False
-                    continue
-                in_delta = True
-            else:
-                if not in_delta and seen_before_cutoff:
-                    continue
-                in_delta = True
 
             new_steps += 1
             msg = obj.get("message")
+            if harness == "pi" and obj.get("type") != "message":
+                continue
             if not isinstance(msg, dict):
                 continue
-            role = msg.get("role") or obj.get("type")
+
+            role = msg.get("role") or (obj.get("type") if harness == "claude" else None)
             content = msg.get("content")
-            if isinstance(content, list):
+
+            if harness == "claude" and isinstance(content, list):
                 for block in content:
                     if not isinstance(block, dict):
                         continue
@@ -517,32 +444,36 @@ def scan_claude_file(sid: str, path: str, cutoff_ts: float) -> dict:
                     if btype == "tool_use":
                         inp_str = str(block.get("input") or "")
                         if "SKILL.md" in inp_str:
-                            for m in re.finditer(r"/([^/\s]+)/SKILL\.md", inp_str):
+                            for m in SKILL_PATH_RE.finditer(inp_str):
                                 skills_used[m.group(1)] += 1
                     elif btype == "tool_result" and block.get("is_error"):
                         ne = normalize_error(extract_text_blocks(block.get("content")))
                         if ne:
                             errs.append(ne)
 
-            txt = extract_text_blocks(content)
+            txt = extract_text_blocks(content, skip_tool_results=(harness == "claude"))
             if "SKILL.md" in txt:
-                for m in re.finditer(r"/([^/\s]+)/SKILL\.md", txt):
+                for m in SKILL_PATH_RE.finditer(txt):
                     skills_used[m.group(1)] += 1
+
+            if harness == "pi" and (
+                msg.get("isError") or (role == "toolResult" and CMD_EXIT_RE.search(txt))
+            ):
+                ne = normalize_error(txt)
+                if ne:
+                    errs.append(ne)
+
             if role == "user" and not is_nm and not obj.get("isMeta"):
                 clean = " ".join(txt.split()).strip()
                 if clean:
                     user_msgs.append((ts_iso, clean[:400]))
             elif role == "assistant":
-                for ln in txt.splitlines():
-                    s = ln.strip()
-                    if 25 < len(s) < 350 and GOTCHA_RE.search(s) and len(gotchas) < 8:
-                        gotchas.append(f"[{ts_iso}] {s}")
+                _collect_gotchas(txt, ts_iso, gotchas, limit=8)
 
-    kind = "continuation" if seen_before_cutoff else "new"
     return {
-        "store": "claude-nm" if is_nm else "claude",
+        "store": f"{harness}-nm" if is_nm else harness,
         "sid": sid,
-        "kind": kind,
+        "kind": "continuation" if seen_before_cutoff else "new",
         "project": proj,
         "first_ts": first_ts,
         "last_ts": last_ts,
@@ -558,11 +489,12 @@ def scan_claude_file(sid: str, path: str, cutoff_ts: float) -> dict:
 
 def worker(job: tuple[str, str, str, str, float]) -> dict:
     harness, store, sid, path, cutoff_ts = job
-    if harness == "pi":
-        return scan_pi_file(sid, path, cutoff_ts)
-    if harness == "claude":
-        return scan_claude_file(sid, path, cutoff_ts)
-    return scan_gemini_file(store, sid, path, cutoff_ts)
+    try:
+        if harness in ("pi", "claude"):
+            return scan_jsonl_session(harness, sid, path, cutoff_ts)
+        return scan_gemini_file(store, sid, path, cutoff_ts)
+    except OSError:
+        return {"new_steps": 0}
 
 
 def main(argv: list[str] | None = None) -> int:
