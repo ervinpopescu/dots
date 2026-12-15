@@ -23,6 +23,7 @@ def test_path_policy_blocks_unapproved_skills_and_plaintext_secrets() -> None:
     assert hygiene.check_path_policy("dot_agents/skills/gws-docs/SKILL.md") == []
     assert hygiene.check_path_policy("dot_agents/skills/incremental-squash/SKILL.md") == []
     assert hygiene.check_path_policy("dot_agents/skills/learn/SKILL.md") == []
+    assert hygiene.check_path_policy("dot_agents/skills/session-audit/SKILL.md") == []
     assert hygiene.check_path_policy("dot_agents/skills/ship-swarm/SKILL.md") == []
 
     bad_skill = hygiene.check_path_policy("dot_agents/skills/internal-only-skill/SKILL.md")

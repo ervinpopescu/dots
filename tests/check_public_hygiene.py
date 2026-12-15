@@ -34,6 +34,7 @@ ALLOWED_PUBLIC_SKILLS = frozenset(
         "nm-apply-amend",
         "parallel-review-fix-swarm",
         "selective-amend",
+        "session-audit",
         "ship-swarm",
     }
 )
