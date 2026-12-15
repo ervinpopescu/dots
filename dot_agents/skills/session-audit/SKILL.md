@@ -21,18 +21,22 @@ to global rules, skills, and repository `AGENTS.md` / `SESSION.md` files.
 1. **Run the scanner** (`scripts/scan_sessions.py`, Python 3 stdlib only):
    - **Incremental pass** (new sessions + post-cutoff steps of continued
      sessions since the saved watermark):
+
      ```bash
      python3 ~/.agents/skills/session-audit/scripts/scan_sessions.py \
        --since auto \
        --out-dir <scratch-or-tmp-dir>
      ```
+
    - **Full-corpus pass** (or explicit cutoff):
+
      ```bash
      python3 ~/.agents/skills/session-audit/scripts/scan_sessions.py \
        --full \
        --out-dir <scratch-or-tmp-dir>
      # or: --since 2026-12-12T10:00:00Z
      ```
+
    - Pass `--save-watermark` only after an audit pass completes cleanly
      (updates `${XDG_STATE_HOME:-~/.local/state}/session-audit/watermark.json`).
 
