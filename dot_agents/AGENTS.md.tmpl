@@ -36,6 +36,9 @@
   commit prose at 72 columns.
 - Check for non-empty CLI stdout before piping into `json.load(...)`, and pass
   `rg --pcre2` when using look-ahead or look-behind regex patterns.
+- Pass stdin to `no-mistakes` with `--intent -` (never `--intent-file -`, which
+  expects a file path), and inspect runs with `no-mistakes axi status` instead
+  of guessing `state.sqlite` columns.
 
 ## Git workflow
 
@@ -81,8 +84,9 @@
 
 ## Responses & Docs
 
-- Always respond concisely in English; ask before acting on unfamiliar terms
-  or suspected STT typos (via the interactive question tool, see
+- Always respond concisely in ASD-STE100 (Simplified Technical English) for
+  replies, documentation, and external messages; ask before acting on unfamiliar
+  terms or suspected STT typos (via the interactive question tool, see
   "Decisions & Questions"). Restate full context if an earlier decision went
   unanswered.
 - Surface availability/auth failure modes explicitly before removing fallback or

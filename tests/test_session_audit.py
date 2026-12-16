@@ -134,9 +134,58 @@ def test_pi_untimed_header_and_error_extraction(tmp_path: Path) -> None:
     transcript.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
     res = scan_sessions.scan_jsonl_session("pi", "pi1", str(transcript), cutoff_ts)
     assert res["kind"] == "new"
+    assert res["is_subagent"] is False
     assert res["new_steps"] == 2
     assert res["user_msgs"] == [("2026-12-15T09:00:00Z", "run tests")]
     assert any("Command exited with code 1" in err for err in res["errs"])
+
+    sub_transcript = proj_dir / "session.jsonl"
+    sub_transcript.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    sub_res = scan_sessions.scan_jsonl_session("pi", "session", str(sub_transcript), cutoff_ts)
+    assert sub_res["is_subagent"] is True
+
+
+def test_main_separates_pi_subagent_and_derives_subagent_sid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "home"
+    ws_dir = fake_home / ".pi" / "agent" / "sessions" / "--demo-workspace--"
+    root_file = ws_dir / "2026-12-15T09-00-00Z_root-1.jsonl"
+    sub_file = (
+        ws_dir / "2026-12-15T09-00-00Z_root-1" / "sub-uuid-1234" / "run-0" / "session.jsonl"
+    )
+    sub_file.parent.mkdir(parents=True)
+
+    root_entry = {
+        "type": "message",
+        "timestamp": "2026-12-15T09:00:00Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "human root prompt"}]},
+    }
+    sub_entry = {
+        "type": "message",
+        "timestamp": "2026-12-15T09:01:00Z",
+        "message": {"role": "user", "content": [{"type": "text", "text": "subagent brief only"}]},
+    }
+    root_file.write_text(json.dumps(root_entry) + "\n", encoding="utf-8")
+    sub_file.write_text(json.dumps(sub_entry) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    out_dir = tmp_path / "out"
+    rc = scan_sessions.main(["--full", "--out-dir", str(out_dir), "--workers", "1"])
+    assert rc == 0
+
+    summary = (out_dir / "summary.txt").read_text(encoding="utf-8")
+    assert "pi:root:new: 1 sessions" in summary
+    assert "pi:subagent:new: 1 sessions" in summary
+
+    root_inputs = (out_dir / "root_user_inputs.txt").read_text(encoding="utf-8")
+    assert "human root prompt" in root_inputs
+    assert "subagent brief only" not in root_inputs
+
+    inv = json.loads((out_dir / "sessions_inventory.json").read_text(encoding="utf-8"))
+    by_sub = {item["is_subagent"]: item for item in inv}
+    assert by_sub[True]["sid"] == "sub-uuid-1234"
+    assert by_sub[True]["project"] == "--demo-workspace--"
 
 
 def test_worker_skips_missing_file_without_crashing(tmp_path: Path) -> None:
