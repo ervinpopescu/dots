@@ -474,6 +474,7 @@ def scan_jsonl_session(harness: str, sid: str, path: str, cutoff_ts: float) -> d
         "store": f"{harness}-nm" if is_nm else harness,
         "sid": sid,
         "kind": "continuation" if seen_before_cutoff else "new",
+        "is_subagent": harness == "pi" and Path(path).name == "session.jsonl",
         "project": proj,
         "first_ts": first_ts,
         "last_ts": last_ts,
@@ -576,7 +577,7 @@ def main(argv: list[str] | None = None) -> int:
         store = r["store"]
         sid = r["sid"]
         title, ws, parent = meta.get((store, sid), ("", "", ""))
-        is_sub = bool(parent)
+        is_sub = bool(parent) or bool(r.get("is_subagent"))
         bucket = f"{store}:{'subagent' if is_sub else 'root'}:{r['kind']}"
         counts[bucket] += 1
         steps_sum[bucket] += r["new_steps"]

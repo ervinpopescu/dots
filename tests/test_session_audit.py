@@ -134,9 +134,15 @@ def test_pi_untimed_header_and_error_extraction(tmp_path: Path) -> None:
     transcript.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
     res = scan_sessions.scan_jsonl_session("pi", "pi1", str(transcript), cutoff_ts)
     assert res["kind"] == "new"
+    assert res["is_subagent"] is False
     assert res["new_steps"] == 2
     assert res["user_msgs"] == [("2026-12-15T09:00:00Z", "run tests")]
     assert any("Command exited with code 1" in err for err in res["errs"])
+
+    sub_transcript = proj_dir / "session.jsonl"
+    sub_transcript.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+    sub_res = scan_sessions.scan_jsonl_session("pi", "session", str(sub_transcript), cutoff_ts)
+    assert sub_res["is_subagent"] is True
 
 
 def test_worker_skips_missing_file_without_crashing(tmp_path: Path) -> None:

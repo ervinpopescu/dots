@@ -112,6 +112,11 @@ source material and are removed as their destinations move to Home Manager.
 - Never run `chezmoi add` on `.tmpl` files (it overwrites template logic with
   static content); use `chezmoi edit`.
 - Validate Qtile config with `qtile check` before restarting or reloading Qtile.
+- If the host shell exports `GOOGLE_DAILY_USD=0`, run
+  `env -u GOOGLE_DAILY_USD just test-node` so `tests/quota-startup.test.mjs`
+  exercises the quota cap. On hosts where `/etc/zsh/zshenv` unconditionally
+  exports `ZDOTDIR`/`XDG_CONFIG_HOME`, `test_dot_zshenv_sets_xdg_and_zdotdir_defaults_under_env_i`
+  fails locally while passing in CI.
 
 ## Known Issues / TODOs
 
