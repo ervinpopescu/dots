@@ -214,7 +214,16 @@ def _walk_jsonl(
             fp = os.path.join(root, fn)
             try:
                 if cutoff_ts <= 0 or os.stat(fp).st_mtime > cutoff_ts:
-                    jobs.append((harness, harness, Path(fp).stem, fp, cutoff_ts))
+                    p = Path(fp)
+                    if harness == "pi" and p.name == "session.jsonl":
+                        sid = (
+                            p.parent.parent.name
+                            if p.parent.name.startswith("run-")
+                            else p.parent.name
+                        )
+                    else:
+                        sid = p.stem
+                    jobs.append((harness, harness, sid, fp, cutoff_ts))
             except OSError:
                 continue
     return jobs
@@ -375,14 +384,20 @@ def scan_gemini_file(store: str, sid: str, path: str, cutoff_ts: float) -> dict:
 
 def scan_jsonl_session(harness: str, sid: str, path: str, cutoff_ts: float) -> dict:
     """Scan a Pi or Claude Code JSONL transcript."""
-    parent = Path(path).parent.name
-    is_nm = ".no-mistakes-worktrees" in path or "no-mistakes" in parent
+    p = Path(path)
+    is_sub = harness == "pi" and p.name == "session.jsonl"
+    parent = p.parent.name
+    is_nm = ".no-mistakes-worktrees" in path or "no-mistakes" in path
     hint_src = (
         path.replace("--", "/").replace("-", "/") if harness == "pi" else parent.replace("-", "/")
     )
     proj = infer_project(hint_src)
     if proj == "unknown":
-        proj = parent[:50]
+        ws_part = next(
+            (part for part in p.parts if part.startswith("--") and part.endswith("--")),
+            parent,
+        )
+        proj = ws_part[:50]
 
     errs: list[str] = []
     gotchas: list[str] = []
@@ -474,7 +489,7 @@ def scan_jsonl_session(harness: str, sid: str, path: str, cutoff_ts: float) -> d
         "store": f"{harness}-nm" if is_nm else harness,
         "sid": sid,
         "kind": "continuation" if seen_before_cutoff else "new",
-        "is_subagent": harness == "pi" and Path(path).name == "session.jsonl",
+        "is_subagent": is_sub,
         "project": proj,
         "first_ts": first_ts,
         "last_ts": last_ts,
