@@ -107,6 +107,9 @@ in
   xdg.configFile = {
     "git/allowed_signers".source = ../../../dot_config/git/allowed_signers;
     "git/config".text = gitConfig;
+    # reviewr only reads this file, so a read-only store link is safe.
+    "herdr/plugins/config/persiyanov.reviewr/config.toml".source =
+      ../../../dot_config/herdr/plugins/config/persiyanov.reviewr/config.toml;
     "lazygit/config.yml".text = lazygitConfig;
     "nvim/lua/plugins/conform.lua".text = nvimConform;
     "nvim/lua/plugins/lang.lua".text = nvimLang;
