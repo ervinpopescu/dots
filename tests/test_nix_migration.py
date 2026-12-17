@@ -625,6 +625,13 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     )
     _write_file(
         dest,
+        ".config/herdr/plugins/config/persiyanov.reviewr/config.toml",
+        (
+            REPO_ROOT / "dot_config/herdr/plugins/config/persiyanov.reviewr/config.toml"
+        ).read_bytes(),
+    )
+    _write_file(
+        dest,
         ".config/git/config",
         render_template(
             (REPO_ROOT / "dot_config/git/config.tmpl").read_text(),

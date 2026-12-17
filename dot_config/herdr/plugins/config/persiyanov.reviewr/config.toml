@@ -1,0 +1,4 @@
+# Layout from 2026-12-17: reviewr split right of the agent, file list below the diff.
+toggle_placement = "split"
+toggle_direction = "right"
+navigator_position = "bottom"
