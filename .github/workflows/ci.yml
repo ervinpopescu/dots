@@ -163,15 +163,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Only the source-built Rust tools (ghzinga, zoetrope) are cached:
-      # they take 5-9 min to compile and are not on cache.nixos.org. A
-      # whole-store cache cost more than it saved (see #67).
+      # Only outputs cache.nixos.org cannot serve are cached: the Rust tools
+      # (5-9 min to compile) and unfree spotify (snapcraft download, up to
+      # 9 min). A whole-store cache cost more than it saved (see #67).
       - name: Restore source-built tools cache
         id: tools-cache
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/nix-tools-cache
-          key: nix-tools-${{ matrix.system }}-${{ hashFiles('flake.lock', 'nix/packages/**') }}
+          key: nix-tools-${{ matrix.system }}-${{ hashFiles('flake.lock', 'nix/packages/**', '.github/workflows/ci.yml') }}
 
       - uses: cachix/install-nix-action@v32
         with:
@@ -193,8 +193,11 @@ jobs:
         if: steps.tools-cache.outputs.cache-hit != 'true'
         run: |
           paths=()
-          for pkg in ghzinga zoetrope; do
-            out=$(nix eval --raw ".#packages.${{ matrix.system }}.${pkg}.outPath")
+          for attr in \
+            'packages.${{ matrix.system }}.ghzinga' \
+            'packages.${{ matrix.system }}.zoetrope' \
+            'homeConfigurations."ervin@lenovo".pkgs.spotify'; do
+            out=$(nix eval --raw ".#${attr}.outPath")
             # Only cache what this platform's checks actually built.
             if nix path-info "$out" >/dev/null 2>&1; then paths+=("$out"); fi
           done
