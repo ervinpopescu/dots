@@ -41,51 +41,61 @@ toggle_sidebar = "prefix+b"
 key = "prefix+o"
 type = "plugin_action"
 command = "sf1tzp.herdr-pane-orientation-switcher.toggle"
+description = "toggle split orientation"
 
 [[keys.command]]
 key = "prefix+g"
 type = "plugin_action"
 command = "herdr-lazygit.open"
+description = "open lazygit"
 
 [[keys.command]]
 key = "prefix+v"
 type = "plugin_action"
 command = "persiyanov.reviewr.toggle"
+description = "toggle diff review pane"
 
 [[keys.command]]
 key = "prefix+e"
 type = "plugin_action"
 command = "chmarax.herdr-nvim.toggle"
+description = "toggle neovim sidebar"
 
 [[keys.command]]
 key = "prefix+n"
 type = "plugin_action"
 command = "annotate.capture"
+description = "annotate pane output"
 
 [[keys.command]]
 key = "prefix+shift+n"
 type = "plugin_action"
 command = "annotate.copy-context"
+description = "copy annotation context"
 
 [[keys.command]]
 key = "prefix+/"
 type = "plugin_action"
 command = "nicosuave.memex.palette"
+description = "search agent sessions"
 
 [[keys.command]]
 key = "prefix+f"
 type = "plugin_action"
 command = "herdr-bar.open"
+description = "open command bar"
 
 [[keys.command]]
 key = "prefix+p"
 type = "plugin_action"
 command = "ray.plugin-manager.open"
+description = "open plugin manager"
 
 [[keys.command]]
 key = "prefix+shift+l"
 type = "plugin_action"
 command = "herdr-spreader.apply"
+description = "apply project layout"
 
 [[keys.command]]
 key = "prefix+q"
