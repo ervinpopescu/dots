@@ -26,6 +26,7 @@ build tools.
 | memex                     | Search and resume agent sessions                  | prefix+/                 |
 | ghzinga                   | Open GitHub issue and PR links                    | Ctrl-click link handler  |
 | herdr-bar                 | Fuzzy tab, pane, and agent picker                 | prefix+f                 |
+| herdr-auto-title          | Auto-name tabs and panes (keeps manual names)     | no key                   |
 | Heeler                    | Pair a mobile device                              | action invocation only   |
 | Ovis                      | Browser and phone access to panes, with SSH hosts | no key                   |
 | herdr-lazygit             | Open lazygit beside the current work              | prefix+g                 |

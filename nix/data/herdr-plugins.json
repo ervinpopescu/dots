@@ -82,5 +82,11 @@
     "notes": "Toggle two-pane split between side-by-side and stacked; shell plugin with zoom-aware split actions.",
     "ref": "8dbc919055a150cc6d2ef0dd44ebbc92aa683229",
     "source": "sf1tzp/herdr-pane-orientation-switcher"
+  },
+  {
+    "id": "herdr.auto-title",
+    "notes": "Auto-names tabs and panes from branch, process, or agent session topic; manual names are kept. herdr-bar yields to it.",
+    "ref": "32bd1b8c571b97e73287eb3c341823cfc6a826df",
+    "source": "kryptamine/herdr-auto-title"
   }
 ]
