@@ -43,7 +43,10 @@ let
     mouse-hide-while-typing = true
     shell-integration-features = no-cursor,no-title
     ${lib.optionalString isCloudtop "command = zsh\n"}
-    window-decoration = none
+    ${
+      # Borderless macOS windows cannot enter native fullscreen; hide the titlebar instead.
+      if capabilities.isMacbook then "macos-titlebar-style = hidden" else "window-decoration = none"
+    }
     background-opacity = 0.95
     maximize = true
     window-padding-x = 10
