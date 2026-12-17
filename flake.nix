@@ -288,8 +288,11 @@
         system:
         let
           hmTools = hmToolsFor system;
+          standaloneTools = (pkgsFor system).callPackage ./nix/packages { };
         in
         {
+          # Source-built tools; CI caches these outputs by attribute name.
+          inherit (standaloneTools) ghzinga zoetrope;
           bootstrap = bootstrapFor system;
           hm-apply = hmTools.applyCommand;
           hm-plan = hmTools.planCommand;
