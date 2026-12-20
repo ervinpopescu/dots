@@ -1816,6 +1816,37 @@ def test_gemini_system_prefix_tracked_as_extension() -> None:
     assert "before_provider_request" in gemini_ext.read_text()
 
 
+def test_context_retention_tracked_as_extension(tmp_path: Path) -> None:
+    """Verify dots deploys context-retention.ts as a runnable Pi extension."""
+    ext = REPO_ROOT / "dot_pi/private_agent/extensions/context-retention.ts"
+    assert ext.is_file()
+
+    hm_dir = tmp_path / "hm"
+    hm_dir.mkdir()
+    _materialize_nix_profile("cloudtop", hm_dir)
+    deployed = hm_dir / ".pi/agent/extensions/context-retention.ts"
+    assert deployed.is_file()
+    assert deployed.read_bytes() == ext.read_bytes()
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        probe = (
+            "const mod = await import(process.argv[1]);"
+            "const events = [];"
+            "mod.default({ on(name) { events.push(name); } });"
+            "process.stdout.write(JSON.stringify(events));"
+        )
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", probe, deployed.as_uri()],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        events = json.loads(proc.stdout)
+        assert "context" in events
+        assert "session_before_compact" not in events
+
+
 def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
     """Verify agents.nix and legacy-static.nix sync Pi, Claude, Gemini, and
     Karabiner JSON configs as writable files and exercise sync-writable-json.sh."""
