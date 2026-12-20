@@ -1,0 +1,197 @@
+/* Universal EPUB 3.3 stylesheet: dark-mode safe, reader-friendly defaults. */
+
+html {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  margin: 0 5%;
+  padding: 0;
+  line-height: 1.5;
+  text-align: justify;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-weight: bold;
+  line-height: 1.25;
+  text-align: center;
+  text-indent: 0;
+  hyphens: none;
+  -webkit-hyphens: none;
+  page-break-after: avoid;
+  break-after: avoid;
+}
+
+h1 {
+  font-size: 1.6em;
+  margin: 2em 0 1.2em;
+}
+
+h2 {
+  font-size: 1.3em;
+  margin: 1.6em 0 0.9em;
+}
+
+h3 {
+  font-size: 1.1em;
+  margin: 1.2em 0 0.6em;
+}
+
+p {
+  margin: 0;
+  text-indent: 1.25em;
+  orphans: 2;
+  widows: 2;
+}
+
+h1 + p,
+h2 + p,
+h3 + p,
+hr + p,
+blockquote + p,
+figure + p,
+p.first,
+p.noindent {
+  text-indent: 0;
+}
+
+p.center {
+  text-align: center;
+  text-indent: 0;
+  margin: 0.8em 0;
+}
+
+p.right {
+  text-align: right;
+  text-indent: 0;
+  margin: 0.6em 0;
+}
+
+p.scene-break {
+  text-align: center;
+  text-indent: 0;
+  margin: 1.2em 0;
+  letter-spacing: 0.3em;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid currentColor;
+  opacity: 0.35;
+  width: 30%;
+  margin: 1.4em auto;
+}
+
+blockquote {
+  margin: 1em 1.5em;
+  text-indent: 0;
+}
+
+blockquote.verse {
+  margin: 1em 1.5em;
+  text-align: left;
+  font-style: italic;
+}
+
+blockquote.verse p {
+  text-indent: -1em;
+  padding-left: 1em;
+  text-align: left;
+  margin: 0.15em 0;
+}
+
+blockquote.verse p.stanza-break {
+  margin-top: 0.8em;
+}
+
+figure {
+  margin: 1.2em auto;
+  text-align: center;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+figcaption {
+  font-size: 0.9em;
+  font-style: italic;
+  text-align: center;
+  text-indent: 0;
+  margin-top: 0.4em;
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+}
+
+.cover-page {
+  margin: 0;
+  padding: 0;
+  text-align: center;
+}
+
+.cover-page img {
+  max-width: 100%;
+  max-height: 95vh;
+  height: auto;
+}
+
+table {
+  border-collapse: collapse;
+  margin: 1em auto;
+  max-width: 100%;
+  font-size: 0.92em;
+}
+
+th,
+td {
+  border: 1px solid currentColor;
+  padding: 0.35em 0.55em;
+  text-align: left;
+  vertical-align: top;
+}
+
+sup {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: super;
+}
+
+sub {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: sub;
+}
+
+a.noteref {
+  text-decoration: none;
+}
+
+aside.footnote,
+section.footnotes {
+  font-size: 0.9em;
+  margin-top: 1.2em;
+}
+
+nav#toc ol {
+  list-style-type: none;
+  padding-left: 1.2em;
+}
+
+nav#toc > ol {
+  padding-left: 0;
+}
+
+nav#toc li {
+  margin: 0.3em 0;
+}
+
+.underline {
+  text-decoration: underline;
+}

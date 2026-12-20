@@ -1,0 +1,557 @@
+"""Tests for the ebook_pipeline package in dot_agents/skills/ebook-pipeline/."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SKILL_DIR = REPO_ROOT / "dot_agents" / "skills" / "ebook-pipeline"
+sys.path.insert(0, str(SKILL_DIR))
+
+ep = importlib.import_module("ebook_pipeline")
+djvu_mod = importlib.import_module("ebook_pipeline.djvu")
+extract_mod = importlib.import_module("ebook_pipeline.extract")
+xhtml_mod = importlib.import_module("ebook_pipeline.xhtml")
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        [sys.executable, str(SKILL_DIR / "scripts" / "ebook_pipeline.py"), "--help"],
+        [sys.executable, "-m", "ebook_pipeline", "--help"],
+    ],
+)
+def test_entry_points_expose_cli(cmd: list[str]) -> None:
+    res = subprocess.run(cmd, capture_output=True, text=True, cwd=SKILL_DIR, check=False)
+    assert res.returncode == 0, res.stderr
+    for sub in ("inspect", "extract", "build-epub", "build-djvu", "verify"):
+        assert sub in res.stdout
+
+
+def test_normalize_romanian_diacritics_preserves_utf8() -> None:
+    src = "Şi ţara Pământului de Mijloc - Húrin, Túrin, Númenor, Lórien."
+    out = ep.normalize_romanian_diacritics(src)
+    assert "ş" not in out and "ţ" not in out and "Ş" not in out and "Ţ" not in out
+    assert out.startswith("Și țara Pământului")
+    assert "Húrin, Túrin, Númenor, Lórien" in out
+
+
+def test_dehyphenate_rejoins_breaks_and_keeps_genuine_hyphens() -> None:
+    src = "într-\no poveste minuna-\ntă s-a întors din Pământul-de-Mijloc"
+    out = ep.dehyphenate_linebreaks(src)
+    assert "într-o" in out
+    assert "minunată" in out
+    assert "s-a" in out
+    assert "Pământul-de-Mijloc" in out
+
+
+def test_build_epub_valid_structure_nested_ncx_and_audit(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    ch_dir = work / "chapters"
+    st_dir = work / "styles"
+    ch_dir.mkdir(parents=True)
+    st_dir.mkdir(parents=True)
+    shutil.copy2(ep.TEMPLATE_CSS, st_dir / "universal.css")
+
+    ch1 = ep.wrap_xhtml_document(
+        "Partea I",
+        "<h1>Partea I</h1>\n<p>Introducere.</p>",
+        lang="ro",
+        epub_type="part",
+    )
+    ch2 = ep.wrap_xhtml_document(
+        "Capitolul I",
+        "<h2>Capitolul I</h2>\n"
+        "<p>Şi Húrin privi spre Númenor şi Lórien.</p>\n"
+        '<blockquote class="verse"><p>Un inel să le stăpânească,</p>'
+        "<p>Un inel să le găsească.</p></blockquote>",
+        lang="ro",
+        epub_type="chapter",
+    )
+    (ch_dir / "ch001.xhtml").write_text(ch1, encoding="utf-8")
+    (ch_dir / "ch002.xhtml").write_text(ch2, encoding="utf-8")
+    meta = {
+        "title": "Test Book",
+        "author": "Test Author",
+        "language": "ro",
+        "identifier": "urn:uuid:12345678-1234-5678-1234-567812345678",
+        "cover": None,
+        "source_words": 20,
+        "source_internal_links": 0,
+        # Level jump 1 -> 3 must clamp cleanly to 1 -> 2 without invalid <ol> nesting.
+        "chapters": [
+            {"file": "ch001.xhtml", "title": "Partea I", "level": 1, "epub_type": "part"},
+            {"file": "ch002.xhtml", "title": "Capitolul I", "level": 3, "epub_type": "chapter"},
+        ],
+    }
+    (work / "book.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+    ep.normalize_workspace(work, lang="ro")
+    report = ep.audit_workspace(work)
+    assert report["cedilla_count"] == 0
+    assert report["missing_images"] == []
+    assert report["broken_links"] == []
+    assert report["suspect_ocr_chapters"] == []
+
+    out_epub = tmp_path / "out.epub"
+    ep.build_epub(work, out_epub)
+    assert out_epub.is_file()
+
+    with zipfile.ZipFile(out_epub) as zf:
+        names = zf.namelist()
+        assert names[0] == "mimetype"
+        assert zf.getinfo("mimetype").compress_type == zipfile.ZIP_STORED
+        assert zf.read("mimetype") == b"application/epub+zip"
+        ncx = zf.read("OEBPS/toc.ncx").decode("utf-8")
+        assert 'name="dtb:depth" content="2"' in ncx
+        # Nested navPoint: np-2 appears inside np-1 before the closing </navPoint>.
+        assert ncx.index('id="np-2"') < ncx.index("</navPoint>")
+        ch_text = zf.read("OEBPS/chapters/ch002.xhtml").decode("utf-8")
+        assert "Și Húrin privi spre Númenor și Lórien." in ch_text
+
+    if shutil.which("epubcheck"):
+        ec = subprocess.run(
+            ["epubcheck", str(out_epub)], capture_output=True, text=True, check=False
+        )
+        assert ec.returncode == 0, ec.stdout + "\n" + ec.stderr
+
+
+def test_split_large_xhtml_preserves_multiline_table() -> None:
+    table = "<table>\n<tr><td>A</td><td>B</td></tr>\n<tr><td>C</td><td>D</td></tr>\n</table>"
+    big = "\n".join([f"<p>Paragraf {i} {'x' * 80}</p>" for i in range(15)] + [table])
+    chunks = ep.split_large_xhtml_blocks([("Capitol", big)], max_bytes=900)
+    assert len(chunks) >= 2
+    # Table must stay intact inside one chunk (never cut mid-table).
+    table_chunks = [b for _, b in chunks if "<table" in b]
+    assert len(table_chunks) == 1
+    assert "</table>" in table_chunks[0]
+
+
+def test_djvu_text_and_outline_sexp() -> None:
+    txt = djvu_mod._page_words_to_djvu_txt(
+        [(10.0, 20.0, 50.0, 35.0, "Şi"), (60.0, 20.0, 120.0, 35.0, "Númenor")],
+        pdf_w=200.0,
+        pdf_h=300.0,
+        img_w=400,
+        img_h=600,
+        lang="ro",
+    )
+    assert '(word 20 530 100 560 "Și")' in txt
+    assert '(word 120 530 240 560 "Númenor")' in txt
+
+    outline = djvu_mod._build_djvu_outline_sexp([{"title": "Capitolul I", "page": 3}])
+    assert '("Capitolul I" "#3")' in outline
+
+
+def test_map_bounded_keeps_order_and_caps_producer_lead() -> None:
+    done: list[int] = []
+    max_lead = 0
+
+    def produce():
+        nonlocal max_lead
+        for i in range(30):
+            max_lead = max(max_lead, i - len(done))
+            yield i
+
+    def work(i: int) -> int:
+        done.append(i)
+        return i * 2
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        out = djvu_mod._map_bounded(ex, produce(), work, 4)
+    assert out == [i * 2 for i in range(30)]
+    assert max_lead <= 4
+
+
+def test_build_epub_handles_pre_1980_css_and_keeps_normal_file_mode(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    (work / "chapters").mkdir(parents=True)
+    (work / "styles").mkdir()
+    css = work / "styles" / "universal.css"
+    shutil.copyfile(ep.TEMPLATE_CSS, css)
+    os.utime(css, (0, 0))  # Nix-store style 1970 mtime
+    (work / "chapters" / "ch001.xhtml").write_text(
+        ep.wrap_xhtml_document("Ch", "<p>Text</p>", lang="en"), encoding="utf-8"
+    )
+    meta = {"title": "T", "chapters": [{"file": "ch001.xhtml", "title": "Ch", "level": 1}]}
+    (work / "book.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    out_epub = tmp_path / "out.epub"
+    ep.build_epub(work, out_epub)
+    ref = tmp_path / "ref.txt"
+    ref.write_text("", encoding="utf-8")
+    assert stat.S_IMODE(out_epub.stat().st_mode) == stat.S_IMODE(ref.stat().st_mode)
+    with zipfile.ZipFile(out_epub) as zf:
+        assert zf.testzip() is None
+
+
+def test_strip_page_numbers_keeps_following_text() -> None:
+    out = xhtml_mod._sanitize_xml_stdlib(
+        "<p>Intro</p><p>12</p>tail words<p>More</p>", lang="en", strip_page_numbers=True
+    )
+    assert "tail words" in out
+    assert "<p>12</p>" not in out
+
+
+def test_resolve_workspace_links_preserves_id_and_blocks_ambiguous_bare_ids(
+    tmp_path: Path,
+) -> None:
+    work = tmp_path / "work"
+    ch_dir = work / "chapters"
+    ch_dir.mkdir(parents=True)
+    (ch_dir / "ch001.xhtml").write_text(
+        ep.wrap_xhtml_document(
+            "Ch 1",
+            '<p>See <a href="#fn1">note</a>, <a href="#dup">ambiguous</a>, '
+            '<a href="ch002.xhtml#missing" id="keepme">badfrag</a>, '
+            '<a href="file:///bad">file</a>.</p>',
+        ),
+        encoding="utf-8",
+    )
+    (ch_dir / "ch002.xhtml").write_text(
+        ep.wrap_xhtml_document("Notes", '<p id="fn1">Footnote body.</p><p id="dup">A</p>'),
+        encoding="utf-8",
+    )
+    (ch_dir / "ch003.xhtml").write_text(
+        ep.wrap_xhtml_document("More", '<p id="dup">B</p>'),
+        encoding="utf-8",
+    )
+    stats = extract_mod._resolve_workspace_links(
+        work, ["ch001.xhtml", "ch002.xhtml", "ch003.xhtml"]
+    )
+    out = (ch_dir / "ch001.xhtml").read_text(encoding="utf-8")
+    assert 'href="ch002.xhtml#fn1"' in out
+    # Ambiguous bare #dup must not be blindly redirected to ch002.
+    assert "#dup" not in out
+    # Missing fragment must not redirect to top of ch002, and id="keepme" must survive.
+    assert '<span id="keepme">badfrag</span>' in out
+    assert "file:///bad" not in out
+    assert stats["unwrapped_links"] == 3
+    reasons = {r["href"]: r["reason"] for r in stats["removed_links"]}
+    assert reasons == {
+        "#dup": "ambiguous_fragment",
+        "ch002.xhtml#missing": "missing_target_fragment",
+        "file:///bad": "illegal_href",
+    }
+
+
+def test_safe_chapter_path_rejects_traversal_and_symlinks(tmp_path: Path) -> None:
+    ch_dir = tmp_path / "chapters"
+    ch_dir.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("nope", encoding="utf-8")
+    link = ch_dir / "evil.xhtml"
+    link.symlink_to(outside)
+
+    with pytest.raises(ValueError):
+        ep.safe_chapter_path(ch_dir, "../secret.txt")
+    with pytest.raises(ValueError):
+        ep.safe_chapter_path(ch_dir, "evil.xhtml")
+
+
+def test_extract_refuses_overwrite_without_force_and_audit_catches_braces(tmp_path: Path) -> None:
+    work = tmp_path / "existing"
+    work.mkdir()
+    (work / "marker.txt").write_text("manual edits", encoding="utf-8")
+    dummy = tmp_path / "book.epub"
+    dummy.write_bytes(b"not-a-zip")
+
+    with pytest.raises(FileExistsError):
+        ep.extract_source(dummy, work, force=False)
+    assert (work / "marker.txt").read_text(encoding="utf-8") == "manual edits"
+    # --force must not replace a directory that is not an ebook workspace.
+    with pytest.raises(FileExistsError, match="no book.json"):
+        ep.extract_source(dummy, work, force=True)
+    assert (work / "marker.txt").read_text(encoding="utf-8") == "manual edits"
+
+    # Audit catches `{` inside OCR words like JSo{ia and same-file broken #fragments.
+    w2 = tmp_path / "audit_w"
+    (w2 / "chapters").mkdir(parents=True)
+    (w2 / "chapters/ch001.xhtml").write_text(
+        ep.wrap_xhtml_document("Ch1", '<p>JSo{ia <a href="#nope">ref</a></p>'),
+        encoding="utf-8",
+    )
+    (w2 / "book.json").write_text(
+        json.dumps(
+            {
+                "title": "Test",
+                "author": "Unknown",
+                "language": "ro",
+                "source_words": 2,
+                "source_internal_links": 1,
+                "chapters": [{"file": "ch001.xhtml", "title": "Ch1", "level": 1}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep = ep.audit_workspace(w2)
+    assert rep["broken_links"] == [{"file": "ch001.xhtml", "href": "#nope"}]
+    assert len(rep["suspect_ocr_chapters"]) == 1
+
+
+def test_sanitize_id_disambiguates_non_ascii_and_extract_blocks_source_overlap(
+    tmp_path: Path,
+) -> None:
+    assert ep.sanitize_id("ș") != ep.sanitize_id("ț")
+    assert ep.sanitize_id("1") != ep.sanitize_id("id_1")
+    assert ep.sanitize_id("plain_id-1") == "plain_id-1"
+
+    out_dir = tmp_path / "work"
+    out_dir.mkdir()
+    src_inside = out_dir / "book.epub"
+    src_inside.write_bytes(b"dummy")
+    with pytest.raises(ValueError, match="must not contain"):
+        ep.extract_source(src_inside, out_dir, force=True)
+
+
+def test_stdlib_sanitizer_strips_scripts_and_unsafe_attrs() -> None:
+    raw = (
+        '<p onclick="evil()" style="color:red">Hello '
+        '<a href="javascript:alert(1)">bad</a> '
+        '<a href="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;">data</a></p>'
+        "<script>alert(1)</script>"
+    )
+    out = xhtml_mod._sanitize_xml_stdlib(raw, lang="en")
+    assert "<script" not in out
+    assert "onclick" not in out
+    assert "style=" not in out
+    assert "javascript:" not in out
+    assert "data:text/html" not in out
+    assert "Hello" in out
+
+
+def test_normalize_workspace_preserves_removed_links_across_reruns(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    (work / "chapters").mkdir(parents=True)
+    (work / "chapters/ch001.xhtml").write_text(
+        ep.wrap_xhtml_document(
+            "Ch1",
+            '<p><a href="missing.xhtml#x">dead1</a> and <a href="missing.xhtml#x">dead2</a></p>',
+            lang="en",
+        ),
+        encoding="utf-8",
+    )
+    (work / "book.json").write_text(
+        json.dumps(
+            {
+                "title": "Rerun Test",
+                "author": "Test",
+                "language": "en",
+                "chapters": [{"file": "ch001.xhtml", "title": "Ch1", "level": 1}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    res1 = ep.normalize_workspace(work, lang="en")
+    res2 = ep.normalize_workspace(work, lang="en")
+    rep = ep.audit_workspace(work)
+    expected = [
+        {"file": "ch001.xhtml", "href": "missing.xhtml#x", "reason": "missing_target_file"},
+        {"file": "ch001.xhtml", "href": "missing.xhtml#x", "reason": "missing_target_file"},
+    ]
+    assert res1["removed_links"] == expected
+    assert res2["removed_links"] == expected
+    assert rep["removed_links"] == expected
+
+
+def test_adversarial_id_collision_routes_both_links_to_distinct_targets(tmp_path: Path) -> None:
+    colliding = ep.sanitize_id("1")
+    raw = (
+        f'<p><a href="#1">to-num</a> and <a href="#{colliding}">to-literal</a></p>'
+        f'<p id="1">Numeric target</p><p id="{colliding}">Literal target</p>'
+    )
+    sanitizers = [("stdlib", xhtml_mod._sanitize_xml_stdlib)]
+    if importlib.util.find_spec("bs4") is not None:
+        sanitizers.append(("bs4", ep.sanitize_html_fragment))
+
+    for _, fn in sanitizers:
+        clean = fn(raw, lang="en")
+        assert f'id="{colliding}"' in clean
+        assert f'href="#{colliding}"' in clean
+        assert f'id="{colliding}_2"' in clean
+        assert f'href="#{colliding}_2"' in clean
+
+    if importlib.util.find_spec("bs4") is None:
+        return
+
+    src_epub = tmp_path / "collide.epub"
+    with zipfile.ZipFile(src_epub, "w") as zf:
+        zf.writestr("mimetype", b"application/epub+zip", zipfile.ZIP_STORED)
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OPS/pkg.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "OPS/pkg.opf",
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Collide</dc:title><dc:creator>Test</dc:creator>"
+            "<dc:language>en</dc:language></metadata><manifest>"
+            '<item id="c1" href="p1.html" media-type="application/xhtml+xml"/>'
+            '<item id="c2" href="notes.html" media-type="application/xhtml+xml"/>'
+            '</manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>',
+        )
+        zf.writestr(
+            "OPS/p1.html",
+            f'<html><body><p><a href="notes.html#1">n1</a> '
+            f'<a href="notes.html#{colliding}">n2</a></p></body></html>',
+        )
+        zf.writestr(
+            "OPS/notes.html",
+            f'<html><body><p id="1">First</p><p id="{colliding}">Second</p></body></html>',
+        )
+
+    work = tmp_path / "work"
+    ep.extract_source(src_epub, work, lang="en")
+    ep.normalize_workspace(work, lang="en")
+    rep = ep.audit_workspace(work)
+    assert rep["broken_links"] == []
+    assert rep["lost_internal_links"] == 0
+    ch1 = (work / "chapters/ch001.xhtml").read_text(encoding="utf-8")
+    ch2 = (work / "chapters/ch002.xhtml").read_text(encoding="utf-8")
+    assert f'href="ch002.xhtml#{colliding}_2"' in ch1
+    assert f'href="ch002.xhtml#{colliding}"' in ch1
+    assert f'id="{colliding}_2">First' in ch2
+    assert f'id="{colliding}">Second' in ch2
+
+
+def test_epub_extract_preserves_cross_file_links_and_backlinks(tmp_path: Path) -> None:
+    if importlib.util.find_spec("bs4") is None:
+        pytest.skip("bs4 not installed in stdlib-only test venv")
+
+    src_epub = tmp_path / "source.epub"
+    with zipfile.ZipFile(src_epub, "w") as zf:
+        zf.writestr("mimetype", b"application/epub+zip", zipfile.ZIP_STORED)
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OPS/pkg.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "OPS/pkg.opf",
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Cross Ref Book</dc:title><dc:creator>Author One</dc:creator>"
+            "<dc:creator>Author Two</dc:creator><dc:language>en</dc:language></metadata>"
+            "<manifest>"
+            '<item id="c1" href="text/p1.html" media-type="application/xhtml+xml"/>'
+            '<item id="c2" href="text/notes.html" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            '<spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>',
+        )
+        zf.writestr(
+            "OPS/text/p1.html",
+            '<html><body><h1>Part 1</h1><p>Text<a id="ref1" href="notes.html#n1">1</a>'
+            ' and <a id="shared" href="#shared">self</a>.</p></body></html>',
+        )
+        zf.writestr(
+            "OPS/text/notes.html",
+            '<html><body><h1>Notes</h1><p id="n1">Note text '
+            '<a href="p1.html#ref1">back</a></p><p id="shared">dup</p></body></html>',
+        )
+
+    work = tmp_path / "work"
+    meta = ep.extract_source(src_epub, work, lang="en")
+    assert meta["author"] == "Author One; Author Two"
+    ep.normalize_workspace(work, lang="en")
+    rep = ep.audit_workspace(work)
+    assert rep["broken_links"] == []
+    assert rep["lost_internal_links"] == 0
+    assert rep["final_internal_links"] == 3
+    ch1 = (work / "chapters/ch001.xhtml").read_text(encoding="utf-8")
+    ch2 = (work / "chapters/ch002.xhtml").read_text(encoding="utf-8")
+    assert 'href="ch002.xhtml#n1"' in ch1
+    assert 'href="ch001.xhtml#ref1"' in ch2
+
+    out_epub = tmp_path / "built.epub"
+    ep.build_epub(work, out_epub)
+    with zipfile.ZipFile(out_epub) as zf:
+        opf = zf.read("OEBPS/content.opf").decode("utf-8")
+        assert "<dc:creator>Author One</dc:creator>" in opf
+        assert "<dc:creator>Author Two</dc:creator>" in opf
+
+
+def test_foreign_svg_and_mathml_sanitization_and_opf_properties(tmp_path: Path) -> None:
+    raw = (
+        '<p><a href="data:text/html;base64,PGI+eDwvYj4=">unsafe</a></p>'
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" onload="evil()">'
+        '<script>bad()</script><rect width="10" height="10" onclick="bad()" /></svg>'
+        '<math xmlns="http://www.w3.org/1998/Math/MathML" onmouseover="bad()">'
+        "<mi>x</mi></math>"
+    )
+    sanitizers = [("stdlib", xhtml_mod._sanitize_xml_stdlib)]
+    if importlib.util.find_spec("bs4") is not None:
+        sanitizers.append(("bs4", ep.sanitize_html_fragment))
+
+    for mode, fn in sanitizers:
+        clean = fn(raw, lang="en")
+        assert "<script" not in clean
+        assert "onload" not in clean
+        assert "onclick" not in clean
+        assert "onmouseover" not in clean
+        assert "data:text/html" not in clean
+        assert "svg" in clean and "rect" in clean and "math" in clean and ">x<" in clean
+        assert 'viewBox="0 0 10 10"' in clean
+
+        work = tmp_path / f"work_{mode}"
+        (work / "chapters").mkdir(parents=True)
+        (work / "chapters/ch001.xhtml").write_text(
+            ep.wrap_xhtml_document("Diagrams", clean, lang="en"),
+            encoding="utf-8",
+        )
+        (work / "book.json").write_text(
+            json.dumps(
+                {
+                    "title": "Diagrams",
+                    "author": "A; B",
+                    "language": "en",
+                    "chapters": [{"file": "ch001.xhtml", "title": "Diagrams", "level": 1}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        out_epub = tmp_path / f"diag_{mode}.epub"
+        ep.build_epub(work, out_epub)
+        with zipfile.ZipFile(out_epub) as zf:
+            opf = zf.read("OEBPS/content.opf").decode("utf-8")
+            assert 'properties="svg mathml"' in opf
+
+
+def test_rotated_pdf_display_words_match_pixmap() -> None:
+    if importlib.util.find_spec("pymupdf") is None:
+        pytest.skip("pymupdf not installed in stdlib-only test venv")
+    import pymupdf  # type: ignore[import-not-found]
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=200, height=300)
+    page.insert_text((20, 40), "TOPLEFT")
+    page.set_rotation(90)
+    buf = doc.tobytes()
+    doc.close()
+
+    doc2 = pymupdf.open("pdf", buf)
+    p2 = doc2[0]
+    words = djvu_mod._extract_pdf_display_words(p2)
+    doc2.close()
+    assert len(words) == 1
+    x0, y0, x1, y1, text = words[0]
+    assert text == "TOPLEFT"
+    # After 90 deg CW rotation of (200x300) -> (300x200), top-left moves to top-right.
+    assert x0 > 240 and x1 <= 285
+    assert y0 >= 15 and y1 <= 80
