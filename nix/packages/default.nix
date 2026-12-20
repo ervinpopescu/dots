@@ -5,6 +5,16 @@
   git,
   fetchurl,
   stdenvNoCC,
+  makeWrapper,
+  python3,
+  djvulibre,
+  epubcheck,
+  ghostscript,
+  imagemagick,
+  ocrmypdf,
+  pandoc,
+  poppler-utils,
+  tesseract,
 }:
 let
   crabboxArchives = {
@@ -88,4 +98,60 @@ in
       platforms = builtins.attrNames crabboxArchives;
     };
   };
+
+  ebook-pipeline =
+    let
+      tesseractWithLangs = tesseract.override {
+        enableLanguages = [
+          "eng"
+          "ron"
+        ];
+      };
+      pyEnv = python3.withPackages (ps: [
+        ps.beautifulsoup4
+        ps.lxml
+        ps.pillow
+        ps.pymupdf
+        ps.striprtf
+      ]);
+      skillDir = ../../dot_agents/skills/ebook-pipeline;
+      # Only package sources and the CSS template; never local __pycache__.
+      src = lib.fileset.toSource {
+        root = skillDir;
+        fileset = lib.fileset.unions [
+          (lib.fileset.fileFilter (f: f.hasExt "py") (skillDir + "/ebook_pipeline"))
+          (skillDir + "/templates/universal.css")
+        ];
+      };
+      runtimePath = lib.makeBinPath [
+        djvulibre
+        epubcheck
+        ghostscript
+        imagemagick
+        ocrmypdf
+        pandoc
+        poppler-utils
+        tesseractWithLangs
+      ];
+    in
+    stdenvNoCC.mkDerivation {
+      pname = "ebook-pipeline";
+      version = "1.0.0";
+      inherit src;
+      nativeBuildInputs = [ makeWrapper ];
+      installPhase = ''
+        mkdir -p "$out/share/ebook-pipeline"
+        cp -r ebook_pipeline templates "$out/share/ebook-pipeline/"
+        makeWrapper "${pyEnv}/bin/python3" "$out/bin/ebook-pipeline" \
+          --add-flags "-m ebook_pipeline" \
+          --prefix PYTHONPATH : "$out/share/ebook-pipeline" \
+          --prefix PATH : "${runtimePath}" \
+          --set-default TESSDATA_PREFIX "${tesseractWithLangs}/share/tessdata"
+      '';
+      meta = {
+        description = "Deterministic EPUB 3.3 and searchable DjVu ebook pipeline";
+        license = lib.licenses.mit;
+        mainProgram = "ebook-pipeline";
+      };
+    };
 }
