@@ -292,7 +292,7 @@
         in
         {
           # Source-built tools; CI caches these outputs by attribute name.
-          inherit (standaloneTools) ghzinga zoetrope;
+          inherit (standaloneTools) ebook-pipeline ghzinga zoetrope;
           bootstrap = bootstrapFor system;
           hm-apply = hmTools.applyCommand;
           hm-plan = hmTools.planCommand;

@@ -6,6 +6,7 @@
 }:
 let
   template = import ../../lib/template.nix { inherit lib; };
+  standaloneTools = pkgs.callPackage ../../packages { };
 
   aslanSecretFile = ../../../secrets/aslan.yaml;
   hasAslanSecret = builtins.pathExists aslanSecretFile;
@@ -22,6 +23,7 @@ in
 {
   # Aslan's root-owned /etc and system units are managed by archnet-cfg.
   # Home Manager only owns ervin's user environment here.
+  home.packages = [ standaloneTools.ebook-pipeline ];
 
   sops = lib.optionalAttrs hasAslanSecret {
     age.keyFile = lib.mkDefault "${config.home.homeDirectory}/.config/sops/age/keys.txt";
