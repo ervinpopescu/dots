@@ -331,6 +331,18 @@ export function computeUsageTotals(entries: readonly SessionEntryLike[]): UsageT
 	return { input, output, cacheRead, cacheWrite, cost, latestPromptTokens };
 }
 
+// Decode rate: output tokens over first-stream-event to message end, so time to first token is excluded.
+export function tokensPerSecond(
+	outputTokens: number,
+	startMs: number | undefined,
+	endMs: number,
+): number | undefined {
+	if (startMs === undefined || outputTokens <= 0) return undefined;
+	const seconds = (endMs - startMs) / 1_000;
+	// Non-streamed or cached replies arrive at once and give a meaningless rate.
+	return seconds >= 0.1 ? outputTokens / seconds : undefined;
+}
+
 export function fishPath(fullPath: string, homeDir = env.HOME || ""): string {
 	const home = homeDir.replace(/\/+$/, "");
 	let p = fullPath;
@@ -342,7 +354,8 @@ export function fishPath(fullPath: string, homeDir = env.HOME || ""): string {
 	for (let i = 0; i < parts.length - 1; i++) {
 		if (parts[i] === "") result.push("");
 		else if (parts[i] === "~") result.push("~");
-		else result.push(parts[i].charAt(0));
+		// Like fish, keep the dot of hidden directories plus one letter.
+		else result.push(parts[i].slice(0, parts[i].startsWith(".") ? 2 : 1));
 	}
 	result.push(parts[parts.length - 1]);
 	return result.join("/");
@@ -366,6 +379,8 @@ export default function (pi: ExtensionAPI) {
 	let usageRequestProvider: string | undefined;
 	let geminiProjectId: string | undefined;
 	let geminiTokenCache: { accessToken: string; expiresAt: number } | undefined;
+	let streamStartMs: number | undefined;
+	let lastTokensPerSecond: number | undefined;
 	let cachedTotals:
 		| {
 				sessionId: string | undefined;
@@ -688,6 +703,28 @@ export default function (pi: ExtensionAPI) {
 		refreshProviderUsage?.(ctx);
 	});
 
+	pi.on("message_start", (event) => {
+		if (event.message.role === "assistant") streamStartMs = undefined;
+	});
+
+	pi.on("message_update", () => {
+		streamStartMs ??= Date.now();
+	});
+
+	pi.on("message_end", (event) => {
+		if (event.message.role !== "assistant") return;
+		const rate = tokensPerSecond(
+			event.message.usage?.output ?? 0,
+			streamStartMs,
+			Date.now(),
+		);
+		streamStartMs = undefined;
+		if (rate !== undefined) {
+			lastTokensPerSecond = rate;
+			footerTui?.requestRender();
+		}
+	});
+
 	pi.on("session_tree", () => {
 		cachedTotals = undefined;
 		footerTui?.requestRender();
@@ -695,6 +732,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		cachedTotals = undefined;
+		lastTokensPerSecond = undefined;
 		activeModel = ctx.model;
 		let diffTimer: ReturnType<typeof setInterval> | undefined;
 		let resetTimer: ReturnType<typeof setInterval> | undefined;
@@ -798,6 +836,11 @@ export default function (pi: ExtensionAPI) {
 					if (cacheRead > 0) tokensStr += ` R${fmt(cacheRead)}`;
 					if (cacheWrite > 0) tokensStr += ` W${fmt(cacheWrite)}`;
 					parts.push(`${dim}${tokensStr}${reset}`);
+
+					// Decode speed of the last assistant reply
+					if (lastTokensPerSecond !== undefined) {
+						parts.push(`${dim}${Math.round(lastTokensPerSecond)} tok/s${reset}`);
+					}
 
 					// Context
 					const contextWindow = model?.contextWindow || 0;
