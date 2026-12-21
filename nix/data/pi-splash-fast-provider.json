@@ -1,0 +1,41 @@
+{
+  "api": "openai-completions",
+  "apiKey": "none",
+  "baseUrl": "http://127.0.0.1:8082/v1",
+  "models": [
+    {
+      "compat": {
+        "supportsMidConvoSystemMessages": true
+      },
+      "contextWindow": 131072,
+      "cost": {
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "input": 0,
+        "output": 0
+      },
+      "id": "qwen3.6-35b-a3b",
+      "input": ["text"],
+      "maxTokens": 16384,
+      "name": "Qwen3.6 35B A3B IQ3_XXS + DFlash2 (Splash Fast; 1 local engine max on 24 GB RAM, start via llm qwen36)",
+      "reasoning": true,
+      "samplingParams": {
+        "presence_penalty": 1.5,
+        "temperature": 0.6,
+        "top_k": 20,
+        "top_p": 0.95
+      },
+      "samplingParamsByThinkingLevel": {
+        "off": {
+          "presence_penalty": 1.5,
+          "temperature": 0.7,
+          "top_k": 20,
+          "top_p": 0.8
+        }
+      },
+      "thinkingLevelMap": {
+        "off": "none"
+      }
+    }
+  ]
+}

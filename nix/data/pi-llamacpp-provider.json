@@ -4,80 +4,6 @@
   "baseUrl": "http://127.0.0.1:8080/v1",
   "models": [
     {
-      "contextWindow": 131072,
-      "cost": {
-        "cacheRead": 0,
-        "cacheWrite": 0,
-        "input": 0,
-        "output": 0
-      },
-      "id": "qwen4-35b-a3b",
-      "input": ["text", "image"],
-      "maxTokens": 16384,
-      "name": "Qwen4 35B A3B IQ2_M + MTP + Vision (router)",
-      "reasoning": true,
-      "samplingParams": {
-        "min_p": 0.01,
-        "presence_penalty": 1.5,
-        "temperature": 0.6,
-        "top_k": 20,
-        "top_p": 0.95
-      },
-      "samplingParamsByThinkingLevel": {
-        "off": {
-          "min_p": 0.01,
-          "presence_penalty": 1.5,
-          "temperature": 0.7,
-          "top_k": 20,
-          "top_p": 0.8
-        }
-      },
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": "low",
-        "medium": "high",
-        "minimal": "low",
-        "xhigh": "xhigh"
-      }
-    },
-    {
-      "contextWindow": 131072,
-      "cost": {
-        "cacheRead": 0,
-        "cacheWrite": 0,
-        "input": 0,
-        "output": 0
-      },
-      "id": "qwen4-35b-a3b-uncensored",
-      "input": ["text", "image"],
-      "maxTokens": 16384,
-      "name": "Qwen4 35B A3B IQ2_M + Uncensor LoRA + MTP + Vision (router)",
-      "reasoning": true,
-      "samplingParams": {
-        "min_p": 0.01,
-        "presence_penalty": 1.5,
-        "temperature": 0.6,
-        "top_k": 20,
-        "top_p": 0.95
-      },
-      "samplingParamsByThinkingLevel": {
-        "off": {
-          "min_p": 0.01,
-          "presence_penalty": 1.5,
-          "temperature": 0.7,
-          "top_k": 20,
-          "top_p": 0.8
-        }
-      },
-      "thinkingLevelMap": {
-        "high": "high",
-        "low": "low",
-        "medium": "high",
-        "minimal": "low",
-        "xhigh": "xhigh"
-      }
-    },
-    {
       "compat": {
         "chatTemplateKwargs": {
           "enable_thinking": {
@@ -98,7 +24,7 @@
       "id": "gemma4-26b-heretic",
       "input": ["text"],
       "maxTokens": 16384,
-      "name": "Gemma 4 26B-A4B Heretic (router)",
+      "name": "Gemma 4 26B-A4B Heretic Q8_0 KV (router; 1 local engine max on 24 GB RAM, start via llm gemma)",
       "reasoning": true,
       "samplingParams": {
         "min_p": 0.0,

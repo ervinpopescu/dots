@@ -1,0 +1,215 @@
+#!/bin/bash
+# gen-image - offline Apple Silicon image generation/editing via mflux FLUX.2-klein-4B Q4.
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:$PATH"
+MODEL_DIR="${GEN_IMAGE_MODEL:-$HOME/models/image/flux2-klein-4b-q4}"
+
+output="image.png"
+width=1024
+height=1024
+steps=4
+seed=""
+low_ram=0
+keep_llm=0
+prompt=""
+edit_images=("")
+edit_image_count=0
+
+usage() {
+  cat <<'EOF'
+usage: gen-image [options] "<prompt>"
+
+Generate or edit an image offline using FLUX.2-klein-4B Q4 (mflux).
+Releases local LLM memory first so 24 GB unified RAM stays free.
+
+options:
+  -o, --output PATH   Output PNG path (default: image.png)
+  -W, --width PX      Width in pixels, multiple of 16 (default: 1024)
+  -H, --height PX     Height in pixels, multiple of 16 (default: 1024)
+  -s, --steps N       Inference steps (default: 4)
+  --seed N            Random seed
+  -e, --edit PATH     Source image for edit mode (repeatable)
+  --low-ram           Enable mflux --low-ram mode
+  --keep-llm          Do not release local LLM memory before running
+  -h, --help          Show this help
+EOF
+}
+
+need_arg() {
+  if [[ $# -lt 2 || -z "$2" ]]; then
+    echo "error: $1 requires a value" >&2
+    exit 2
+  fi
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o | --output)
+      need_arg "$@"
+      output="$2"
+      shift 2
+      ;;
+    -W | --width)
+      need_arg "$@"
+      width="$2"
+      shift 2
+      ;;
+    -H | --height)
+      need_arg "$@"
+      height="$2"
+      shift 2
+      ;;
+    -s | --steps)
+      need_arg "$@"
+      steps="$2"
+      shift 2
+      ;;
+    --seed)
+      need_arg "$@"
+      seed="$2"
+      shift 2
+      ;;
+    -e | --edit)
+      need_arg "$@"
+      img="$2"
+      [[ "$img" == -* ]] && img="./$img"
+      edit_images+=("$img")
+      edit_image_count=$((edit_image_count + 1))
+      shift 2
+      ;;
+    --low-ram)
+      low_ram=1
+      shift
+      ;;
+    --keep-llm)
+      keep_llm=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      if [[ -z "$prompt" ]]; then
+        prompt="$1"
+      else
+        prompt="$prompt $1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [[ $# -gt 0 ]]; then
+  if [[ -z "$prompt" ]]; then
+    prompt="$*"
+  else
+    prompt="$prompt $*"
+  fi
+fi
+
+if [[ -z "$prompt" ]]; then
+  echo "error: prompt is required" >&2
+  usage >&2
+  exit 2
+fi
+
+if [[ "$edit_image_count" -gt 0 ]]; then
+  for img in "${edit_images[@]:1}"; do
+    if [[ ! -f "$img" ]]; then
+      echo "error: edit image not found: $img" >&2
+      exit 2
+    fi
+  done
+fi
+
+if [[ ! -d "$MODEL_DIR" ]]; then
+  echo "error: model directory not found: $MODEL_DIR" >&2
+  exit 1
+fi
+
+if [[ "$edit_image_count" -gt 0 ]]; then
+  bin="mflux-generate-flux2-edit"
+else
+  bin="mflux-generate-flux2"
+fi
+
+if ! command -v "$bin" >/dev/null 2>&1; then
+  echo "error: $bin not found (install with: uv tool install --upgrade mflux)" >&2
+  exit 1
+fi
+
+if [[ ! "$width" =~ ^[1-9][0-9]*$ ]] || ((width % 16 != 0)); then
+  echo "error: width must be a positive integer divisible by 16" >&2
+  exit 2
+fi
+if [[ ! "$height" =~ ^[1-9][0-9]*$ ]] || ((height % 16 != 0)); then
+  echo "error: height must be a positive integer divisible by 16" >&2
+  exit 2
+fi
+if [[ ! "$steps" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: steps must be a positive integer" >&2
+  exit 2
+fi
+if [[ -n "$seed" && ! "$seed" =~ ^[0-9]+$ ]]; then
+  echo "error: seed must be a non-negative integer" >&2
+  exit 2
+fi
+# shortcut: single-user output path check is not atomic against concurrent writers, generate into a temp dir and link atomically if parallel gen-image calls are added
+if [[ -e "$output" || -L "$output" ]]; then
+  echo "error: output path already exists: $output (choose a new path)" >&2
+  exit 2
+fi
+
+if [[ "$keep_llm" -eq 0 ]]; then
+  if ! command -v llm >/dev/null 2>&1; then
+    echo "error: llm helper not found (pass --keep-llm to skip memory release)" >&2
+    exit 1
+  fi
+  llm off >/dev/null
+fi
+
+mkdir -p -- "$(dirname -- "$output")"
+
+# Escape braces so mflux's str.format(seed=...) treats output literally.
+ob='{' cb='}'
+mflux_output="${output//"$ob"/$ob$ob}"
+mflux_output="${mflux_output//"$cb"/$cb$cb}"
+
+args=(
+  --model "$MODEL_DIR"
+  --base-model flux2-klein-4b
+  --prompt="$prompt"
+  --width "$width"
+  --height "$height"
+  --steps "$steps"
+  --output="$mflux_output"
+)
+
+if [[ -n "$seed" ]]; then
+  args+=(--seed "$seed")
+fi
+
+if [[ "$low_ram" -eq 1 ]]; then
+  args+=(--low-ram)
+fi
+
+if [[ "$edit_image_count" -gt 0 ]]; then
+  args+=(--image-paths "${edit_images[@]:1}")
+fi
+
+HF_HUB_OFFLINE=1 "$bin" "${args[@]}"
+if [[ ! -f "$output" ]]; then
+  echo "error: $bin exited 0 without creating $output" >&2
+  exit 1
+fi

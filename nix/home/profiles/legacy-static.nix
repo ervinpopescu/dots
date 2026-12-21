@@ -102,7 +102,10 @@ let
     "karabiner"
   ];
 
-  macbookBinEntries = [ "llm" ];
+  macbookBinEntries = [
+    "gen-image"
+    "llm"
+  ];
 
   desktopBinEntries = [
     "alacritty-nemo"
@@ -216,8 +219,7 @@ let
 
   launchAgentEntries = builtins.readDir ../../../Library/LaunchAgents;
 
-  # Always-on llama-server router; Home Manager provides the plist (like
-  # its own launchd agents) templated with the home directory.
+  # On-demand llama-server router LaunchAgent from Library/LaunchAgents/*.tmpl (Splash LaunchAgents live in macbook.nix).
   launchAgentFiles = lib.optionalAttrs capabilities.isMacbook (
     lib.listToAttrs (
       map (name: {

@@ -1,4 +1,111 @@
-{ ... }:
+{
+  config,
+  lib,
+  ...
+}:
+let
+  home = config.home.homeDirectory;
+
+  mkSplashPlist =
+    {
+      label,
+      model,
+      servedName,
+      modelDir,
+      draftModel,
+      port,
+      extraArgs,
+      runAtLoad,
+      logFile,
+    }:
+    lib.generators.toPlist { escape = true; } {
+      Label = label;
+      EnvironmentVariables.PATH = "/opt/homebrew/bin:/usr/bin:/bin";
+      ProgramArguments = [
+        "/opt/homebrew/bin/splash"
+        "serve"
+        "--model"
+        model
+        "--served-model-name"
+        servedName
+        "--announce-served-name"
+        "--model-dir"
+        modelDir
+        "--draft-model"
+        draftModel
+      ]
+      ++ extraArgs
+      ++ [
+        "--host"
+        "127.0.0.1"
+        "--port"
+        port
+        "--max-context"
+        "128K"
+        "--max-concurrent-requests"
+        "1"
+        "--state-format"
+        "bf16"
+        "--idle-release"
+        "5m"
+        "--max-cache-disk"
+        "0"
+        "--sampling-default"
+        "temperature=0.6"
+        "--sampling-default"
+        "top_p=0.95"
+        "--sampling-default"
+        "top_k=20"
+      ]
+      ++ lib.optionals (servedName == "qwen4-35b-a3b") [
+        "--sampling-default"
+        "min_p=0.01"
+      ]
+      ++ [
+        "--sampling-default"
+        "presence_penalty=1.5"
+        "--no-webui"
+      ];
+      RunAtLoad = runAtLoad;
+      KeepAlive = false;
+      ThrottleInterval = 30;
+      StandardOutPath = logFile;
+      StandardErrorPath = logFile;
+    };
+in
 {
   imports = [ ./desktop.nix ];
+
+  home.file = {
+    "Library/LaunchAgents/local.splash.qwen4.plist".text = mkSplashPlist {
+      label = "local.splash.qwen4";
+      model = "local/qwen4-35b-a3b";
+      servedName = "qwen4-35b-a3b";
+      modelDir = "${home}/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf";
+      draftModel = "${home}/models/qwen4-35b-a3b/splash-dflash2";
+      port = "8081";
+      extraArgs = [
+        "--mmproj"
+        "${home}/models/qwen4-35b-a3b/mmproj-F16.gguf"
+        "--lora"
+        "${home}/models/lora/qwen4-heretic-v2-trial25"
+        "--kv-format"
+        "nvfp4"
+      ];
+      runAtLoad = true;
+      logFile = "${home}/models/logs/splash.log";
+    };
+
+    "Library/LaunchAgents/local.splash.qwen36.plist".text = mkSplashPlist {
+      label = "local.splash.qwen36";
+      model = "local/qwen3.6-35b-a3b";
+      servedName = "qwen3.6-35b-a3b";
+      modelDir = "${home}/models/qwen36-35b-a3b/Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf";
+      draftModel = "${home}/models/qwen36-35b-a3b/splash-dflash2";
+      port = "8082";
+      extraArgs = [ "--language-only" ];
+      runAtLoad = false;
+      logFile = "${home}/models/logs/splash-qwen36.log";
+    };
+  };
 }

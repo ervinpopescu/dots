@@ -32,6 +32,7 @@ ALLOWED_PUBLIC_SKILLS = frozenset(
         "gws-docs",
         "incremental-squash",
         "learn",
+        "local-image-gen",
         "nm-apply-amend",
         "parallel-review-fix-swarm",
         "selective-amend",
