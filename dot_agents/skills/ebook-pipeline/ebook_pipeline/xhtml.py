@@ -171,6 +171,8 @@ def sanitize_html_fragment(
 
     if id_map is None:
         raw_ids: list[str] = []
+        if body.get("id"):
+            raw_ids.append(str(body["id"]))
         for node in body.find_all(True):
             if not isinstance(node, Tag) or node.attrs is None:
                 continue
@@ -387,7 +389,7 @@ def sanitize_html_fragment(
         if not txt:
             p_tag.decompose()
             continue
-        if strip_page_numbers and re.fullmatch(r"\d{1,4}", txt):
+        if strip_page_numbers and not p_tag.find("a") and re.fullmatch(r"\d{1,4}", txt):
             p_tag.decompose()
             continue
         if re.fullmatch(r"[\*\-\u2014\u2013\u2022\s]{3,}", txt) and "*" in txt:
@@ -405,6 +407,12 @@ def sanitize_html_fragment(
         seen_ids.add(el["id"])
 
     inner_parts: list[str] = []
+    raw_body_id = body.get("id")
+    if raw_body_id:
+        mapped_body_id = id_map.get(str(raw_body_id), sanitize_id(str(raw_body_id)))
+        if mapped_body_id not in seen_ids:
+            inner_parts.append(f'<span id="{xml_escape_attr(mapped_body_id)}"></span>')
+            seen_ids.add(mapped_body_id)
     for child in body.contents:
         if isinstance(child, NavigableString):
             s = str(child).strip()

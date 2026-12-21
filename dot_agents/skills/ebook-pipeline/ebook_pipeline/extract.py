@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from .constants import MEDIA_TYPES, TEMPLATE_CSS
 from .text import (
@@ -115,55 +116,77 @@ def extract_source(
     return meta
 
 
+def _resolve_zip_path(base_dir: str, raw_href: str, names: set[str] | None = None) -> str:
+    """Resolve an EPUB relative href against base_dir, unquoting percent-encoded paths."""
+    raw_clean = raw_href.strip()
+    decoded = unquote(raw_clean)
+    cand_decoded = os.path.normpath(os.path.join(base_dir, decoded))
+    if names is not None and cand_decoded not in names and decoded != raw_clean:
+        cand_raw = os.path.normpath(os.path.join(base_dir, raw_clean))
+        if cand_raw in names:
+            return cand_raw
+    return cand_decoded
+
+
 def _find_opf_path(z: zipfile.ZipFile) -> str:
     """Resolve the OPF rootfile path from META-INF/container.xml."""
-    names = z.namelist()
+    names = set(z.namelist())
     if "META-INF/container.xml" in names:
         root = ET.fromstring(z.read("META-INF/container.xml"))
         for rf in root.iter():
             if rf.tag.endswith("rootfile") and rf.attrib.get("full-path"):
-                fp = rf.attrib["full-path"]
+                fp = _resolve_zip_path("", rf.attrib["full-path"], names)
                 if fp in names:
                     return fp
-    return next(n for n in names if n.lower().endswith(".opf"))
+    return next(n for n in z.namelist() if n.lower().endswith(".opf"))
 
 
 def _read_epub_toc_entries(
     z: zipfile.ZipFile,
     opf_soup: Any,
     opf_dir: str,
-) -> dict[str, tuple[str, int]]:
-    """Read EPUB 3 nav.xhtml (preferred) or NCX TOC titles and levels by normalized archive path."""
+) -> list[dict[str, Any]]:
+    """Read EPUB 3 nav.xhtml (preferred) or NCX TOC entries with paths, fragments, and levels."""
     BeautifulSoup = _require_bs4()
     names = set(z.namelist())
-    entries: dict[str, tuple[str, int]] = {}
+    entries: list[dict[str, Any]] = []
 
     # 1. Try EPUB 3 nav document first.
     for item in opf_soup.find_all("item"):
         props = (item.get("properties") or "").split()
         if "nav" in props and item.get("href"):
-            nav_full = (
-                os.path.normpath(os.path.join(opf_dir, item["href"])) if opf_dir else item["href"]
-            )
+            nav_full = _resolve_zip_path(opf_dir, str(item["href"]), names)
             if nav_full in names:
                 nav_dir = os.path.dirname(nav_full)
                 nav_soup = BeautifulSoup(z.read(nav_full), "xml")
                 toc_nav = nav_soup.find("nav", attrs={"epub:type": "toc"}) or nav_soup.find("nav")
                 if toc_nav:
 
-                    def _walk_ol(ol_el: Any, depth: int, nav_dir: str = nav_dir) -> None:
+                    def _walk_ol(
+                        ol_el: Any,
+                        depth: int,
+                        nav_dir: str = nav_dir,
+                        nav_full: str = nav_full,
+                    ) -> None:
                         for li in ol_el.find_all("li", recursive=False):
                             a = li.find("a", recursive=False)
                             if a and a.get("href"):
-                                src_f = a["href"].split("#", 1)[0]
+                                src_f, _, raw_frag = str(a["href"]).partition("#")
                                 full = (
-                                    os.path.normpath(os.path.join(nav_dir, src_f))
-                                    if nav_dir
-                                    else src_f
+                                    _resolve_zip_path(nav_dir, src_f, names)
+                                    if src_f
+                                    else nav_full
                                 )
-                                entries.setdefault(
-                                    full, (a.get_text(" ", strip=True), min(depth, 3))
-                                )
+                                title_txt = a.get_text(" ", strip=True)
+                                if title_txt:
+                                    entries.append(
+                                        {
+                                            "title": title_txt,
+                                            "source_path": full,
+                                            "fragment": unquote(raw_frag),
+                                            "level": min(depth, 6),
+                                        }
+                                    )
                             for child_ol in li.find_all("ol", recursive=False):
                                 _walk_ol(child_ol, depth + 1)
 
@@ -173,8 +196,8 @@ def _read_epub_toc_entries(
                 if entries:
                     return entries
 
-    # 2. Fallback to NCX navMap preserving nested navPoint depth.
-    ncx_paths = [n for n in names if n.lower().endswith(".ncx")]
+    # 2. Fallback to NCX navMap preserving nested navPoint depth and #fragments.
+    ncx_paths = [n for n in z.namelist() if n.lower().endswith(".ncx")]
     if ncx_paths:
         ncx_dir = os.path.dirname(ncx_paths[0])
         ncx_soup = BeautifulSoup(z.read(ncx_paths[0]), "xml")
@@ -186,11 +209,18 @@ def _read_epub_toc_entries(
                     lbl = np.find("navLabel", recursive=False)
                     cnt = np.find("content", recursive=False)
                     if lbl and cnt and cnt.get("src"):
-                        src_f = cnt["src"].split("#", 1)[0]
-                        full = (
-                            os.path.normpath(os.path.join(ncx_dir, src_f)) if ncx_dir else src_f
-                        )
-                        entries.setdefault(full, (lbl.get_text(" ", strip=True), min(depth, 3)))
+                        src_f, _, raw_frag = str(cnt["src"]).partition("#")
+                        full = _resolve_zip_path(ncx_dir, src_f, names)
+                        title_txt = lbl.get_text(" ", strip=True)
+                        if title_txt:
+                            entries.append(
+                                {
+                                    "title": title_txt,
+                                    "source_path": full,
+                                    "fragment": unquote(raw_frag),
+                                    "level": min(depth, 6),
+                                }
+                            )
                     _walk_np(np, depth + 1)
 
             _walk_np(nav_map, 1)
@@ -239,6 +269,7 @@ def _extract_from_epub(source: Path, out_dir: Path, lang: str) -> dict[str, Any]
             if meta_tag.get("name") == "cover" and meta_tag.get("content"):
                 cover_id = str(meta_tag["content"])
 
+        names_set = set(names)
         for item in opf_soup.find_all("item"):
             iid = item.get("id")
             href = item.get("href")
@@ -246,9 +277,9 @@ def _extract_from_epub(source: Path, out_dir: Path, lang: str) -> dict[str, Any]
             props = (item.get("properties") or "").split()
             if not iid or not href:
                 continue
-            full = os.path.normpath(os.path.join(opf_dir, href)) if opf_dir else href
+            full = _resolve_zip_path(opf_dir, str(href), names_set)
             id_to_href[iid] = full
-            if mtype.startswith("image/") and full in names:
+            if mtype.startswith("image/") and full in names_set:
                 safe_name = _unique_img_name(Path(full).name, img_dir)
                 (img_dir / safe_name).write_bytes(z.read(full))
                 img_remap[full] = f"../images/{safe_name}"
@@ -256,11 +287,14 @@ def _extract_from_epub(source: Path, out_dir: Path, lang: str) -> dict[str, Any]
                 if "cover-image" in props or iid == cover_id:
                     cover_img = safe_name
 
-        toc_entries = _read_epub_toc_entries(z, opf_soup, opf_dir)
+        raw_toc_entries = _read_epub_toc_entries(z, opf_soup, opf_dir)
+        toc_by_path: dict[str, tuple[str, int]] = {}
+        for entry in raw_toc_entries:
+            toc_by_path.setdefault(entry["source_path"], (entry["title"], entry["level"]))
         spine_files = [
             id_to_href[ir["idref"]]
             for ir in opf_soup.find_all("itemref")
-            if ir.get("idref") in id_to_href and id_to_href[ir["idref"]] in names
+            if ir.get("idref") in id_to_href and id_to_href[ir["idref"]] in names_set
         ]
 
         # Pre-parse spine files and reserve per-document injective ID maps so
@@ -300,11 +334,11 @@ def _extract_from_epub(source: Path, out_dir: Path, lang: str) -> dict[str, Any]
                 src = img_el.get(attr_name)
                 if not src:
                     continue
-                resolved = os.path.normpath(os.path.join(sp_dir, src)) if sp_dir else src
+                resolved = _resolve_zip_path(sp_dir, str(src), names_set)
                 if resolved in img_remap:
                     img_el[attr_name] = img_remap[resolved]
-                elif Path(src).name in img_remap:
-                    img_el[attr_name] = img_remap[Path(src).name]
+                elif Path(unquote(str(src))).name in img_remap:
+                    img_el[attr_name] = img_remap[Path(unquote(str(src))).name]
                 else:
                     unresolved_images.append({"source": full, "src": src})
                     img_el.decompose()
@@ -316,14 +350,13 @@ def _extract_from_epub(source: Path, out_dir: Path, lang: str) -> dict[str, Any]
                 if href.startswith(("http://", "https://", "mailto:", "file:")):
                     continue
                 if href.startswith("#"):
-                    raw_frag = href[1:]
+                    raw_frag = unquote(href[1:])
                     frag = cur_id_map.get(raw_frag, sanitize_id(raw_frag)) if raw_frag else ""
                     a_el["href"] = f"__SRC__:{full}#{frag}" if frag else f"__SRC__:{full}"
                 else:
                     base_h, _, raw_frag = href.partition("#")
-                    resolved_h = (
-                        os.path.normpath(os.path.join(sp_dir, base_h)) if sp_dir else base_h
-                    )
+                    raw_frag = unquote(raw_frag)
+                    resolved_h = _resolve_zip_path(sp_dir, base_h, names_set) if base_h else full
                     target_map = doc_id_maps.get(resolved_h, {})
                     frag = target_map.get(raw_frag, sanitize_id(raw_frag)) if raw_frag else ""
                     a_el["href"] = (
@@ -343,7 +376,7 @@ def _extract_from_epub(source: Path, out_dir: Path, lang: str) -> dict[str, Any]
             if _is_cover_only_html(clean_body, cover_img):
                 continue
 
-            toc_title, toc_level = toc_entries.get(full, ("", 1))
+            toc_title, toc_level = toc_by_path.get(full, ("", 1))
             ch_title = toc_title or _infer_heading_from_html(clean_body) or f"Section {idx}"
             extracted_items.append(
                 {
@@ -400,7 +433,27 @@ def _extract_from_epub(source: Path, out_dir: Path, lang: str) -> dict[str, Any]
         )
         chapters.append({"file": fname, "title": ctitle, "level": lvl, "epub_type": "chapter"})
 
-    return {
+    toc_out: list[dict[str, Any]] = []
+    for entry in raw_toc_entries:
+        src_p = entry["source_path"]
+        raw_frag = entry["fragment"]
+        target_map = doc_id_maps.get(src_p, {})
+        frag = target_map.get(raw_frag, sanitize_id(raw_frag)) if raw_frag else ""
+        if frag and (src_p, frag) in source_frag_to_out:
+            href = f"{source_frag_to_out[(src_p, frag)]}#{frag}"
+        elif src_p in source_to_first_out:
+            href = source_to_first_out[src_p]
+        else:
+            continue
+        toc_out.append(
+            {
+                "title": normalize_text(entry["title"], lang=lang, dehyphenate=False),
+                "href": href,
+                "level": entry["level"],
+            }
+        )
+
+    result: dict[str, Any] = {
         "title": normalize_text(title, lang=lang, dehyphenate=False),
         "author": author,
         "cover": cover_img,
@@ -409,6 +462,9 @@ def _extract_from_epub(source: Path, out_dir: Path, lang: str) -> dict[str, Any]
         "unresolved_images": unresolved_images,
         "chapters": chapters,
     }
+    if toc_out:
+        result["toc"] = toc_out
+    return result
 
 
 def _extract_from_docx(source: Path, out_dir: Path, lang: str) -> dict[str, Any]:

@@ -31,6 +31,9 @@ def normalize_workspace(
     eff_lang = lang or meta.get("language", "ro")
     meta["language"] = eff_lang
     meta["title"] = normalize_text(meta["title"], lang=eff_lang, dehyphenate=False)
+    for entry in meta.get("toc", []):
+        if entry.get("title"):
+            entry["title"] = normalize_text(entry["title"], lang=eff_lang, dehyphenate=False)
 
     ch_dir = work_dir / "chapters"
     updated = 0

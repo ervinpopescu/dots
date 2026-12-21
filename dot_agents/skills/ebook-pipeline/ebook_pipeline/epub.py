@@ -32,25 +32,56 @@ def _body_inner(html_text: str) -> str:
 
 
 def _normalize_toc_levels(chapters: list[dict[str, Any]]) -> list[tuple[dict[str, Any], int]]:
-    """Clamp chapter TOC levels so jumps never exceed +1 (prevents invalid nested <ol>)."""
+    """Clamp TOC levels so jumps never exceed +1 (prevents invalid nested <ol>)."""
     out: list[tuple[dict[str, Any], int]] = []
     prev_lvl = 0
     for ch in chapters:
-        raw_lvl = max(1, min(3, int(ch.get("level", 1))))
+        raw_lvl = max(1, min(6, int(ch.get("level", 1))))
         clamped = 1 if prev_lvl == 0 else min(raw_lvl, prev_lvl + 1)
         out.append((ch, clamped))
         prev_lvl = clamped
     return out
 
 
+def _toc_href(entry: dict[str, Any]) -> str:
+    return str(entry.get("href") or entry["file"])
+
+
+def _resolve_toc_entries(
+    meta: dict[str, Any],
+    resolved_chapters: list[tuple[dict[str, Any], Path]],
+) -> list[dict[str, Any]]:
+    """Use meta['toc'] (validated against chapter files and IDs) when present, else chapters."""
+    raw_toc = meta.get("toc")
+    if not raw_toc:
+        return list(meta["chapters"])
+    ids_by_file: dict[str, set[str]] = {}
+    for ch, cp in resolved_chapters:
+        ids_by_file[ch["file"]] = set(
+            re.findall(r'\bid="([^"]+)"', cp.read_text(encoding="utf-8"))
+        )
+    valid: list[dict[str, Any]] = []
+    for item in raw_toc:
+        href = str(item.get("href") or item.get("file") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not href or not title:
+            continue
+        base, _, frag = href.partition("#")
+        if base not in ids_by_file:
+            continue
+        clean_href = f"{base}#{frag}" if (frag and frag in ids_by_file[base]) else base
+        valid.append({"title": title, "href": clean_href, "level": int(item.get("level", 1))})
+    return valid or list(meta["chapters"])
+
+
 def _build_nav_list_html(chapters: list[dict[str, Any]]) -> str:
-    """Build valid nested <ol> TOC HTML supporting clamped level 1..3 hierarchy."""
+    """Build valid nested <ol> TOC HTML supporting clamped hierarchy."""
     normalized = _normalize_toc_levels(chapters)
     lines: list[str] = ["<ol>"]
     stack_level = 1
     first_item = True
     for ch, lvl in normalized:
-        href = f"chapters/{xml_escape_attr(ch['file'])}"
+        href = f"chapters/{xml_escape_attr(_toc_href(ch))}"
         lbl = xml_escape_text(ch["title"])
         if first_item:
             lines.append(f'  <li><a href="{href}">{lbl}</a>')
@@ -78,23 +109,32 @@ def _build_nav_list_html(chapters: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _build_ncx_xml(meta: dict[str, Any]) -> str:
-    """Build hierarchical toc.ncx matching the clamped chapter hierarchy and real depth."""
+def _build_ncx_xml(meta: dict[str, Any], toc_entries: list[dict[str, Any]] | None = None) -> str:
+    """Build hierarchical toc.ncx matching the clamped TOC hierarchy and real depth."""
     uid = xml_escape_attr(meta["identifier"])
     title = xml_escape_text(meta["title"])
-    normalized = _normalize_toc_levels(meta["chapters"])
+    normalized = _normalize_toc_levels(
+        toc_entries if toc_entries is not None else meta["chapters"]
+    )
     max_depth = max((lvl for _, lvl in normalized), default=1)
 
     lines: list[str] = []
     open_stack: list[int] = []
+    play_order_by_src: dict[str, int] = {}
+    next_play_order = 1
     for idx, (ch, lvl) in enumerate(normalized, start=1):
         while open_stack and open_stack[-1] >= lvl:
             closed_lvl = open_stack.pop()
             lines.append("  " * (closed_lvl + 1) + "</navPoint>")
         indent = "  " * (lvl + 1)
         lbl = xml_escape_text(ch["title"])
-        src = xml_escape_attr(f"chapters/{ch['file']}")
-        lines.append(f'{indent}<navPoint id="np-{idx}" playOrder="{idx}">')
+        src = xml_escape_attr(f"chapters/{_toc_href(ch)}")
+        play_order = play_order_by_src.get(src)
+        if play_order is None:
+            play_order = next_play_order
+            play_order_by_src[src] = play_order
+            next_play_order += 1
+        lines.append(f'{indent}<navPoint id="np-{idx}" playOrder="{play_order}">')
         lines.append(f"{indent}  <navLabel><text>{lbl}</text></navLabel>")
         lines.append(f'{indent}  <content src="{src}" />')
         open_stack.append(lvl)
@@ -238,6 +278,7 @@ def build_epub(work_dir: Path, out_epub: Path) -> Path:
     first_ch_href = f"chapters/{xml_escape_attr(body_ch['file'])}"
     toc_label = "Cuprins" if lang.lower().startswith("ro") else "Table of Contents"
     start_label = "Începutul lecturii" if lang.lower().startswith("ro") else "Start of Content"
+    toc_entries = _resolve_toc_entries(meta, resolved_chapters)
     nav_xhtml = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         "<!DOCTYPE html>\n"
@@ -251,7 +292,7 @@ def build_epub(work_dir: Path, out_epub: Path) -> Path:
         "<body>\n"
         f'<nav epub:type="toc" id="toc">\n'
         f"  <h1>{xml_escape_text(toc_label)}</h1>\n"
-        f"{_build_nav_list_html(chapters)}\n"
+        f"{_build_nav_list_html(toc_entries)}\n"
         "</nav>\n"
         '<nav epub:type="landmarks" id="landmarks" hidden="hidden">\n'
         "  <ol>\n"
@@ -263,7 +304,7 @@ def build_epub(work_dir: Path, out_epub: Path) -> Path:
         "</html>\n"
     )
 
-    ncx_xml = _build_ncx_xml(meta)
+    ncx_xml = _build_ncx_xml(meta, toc_entries=toc_entries)
     container_xml = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n'
