@@ -1,0 +1,48 @@
+{
+  "api": "openai-completions",
+  "apiKey": "none",
+  "baseUrl": "http://127.0.0.1:8081/v1",
+  "models": [
+    {
+      "compat": {
+        "supportsMidConvoSystemMessages": true
+      },
+      "contextWindow": 131072,
+      "cost": {
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "input": 0,
+        "output": 0
+      },
+      "id": "qwen4-35b-a3b",
+      "input": ["text", "image"],
+      "maxTokens": 16384,
+      "name": "Qwen4 35B A3B IQ3_XXS + Heretic LoRA + DFlash2 + Vision (Splash; 1 local engine max on 24 GB RAM, switch via llm qwen4)",
+      "reasoning": true,
+      "samplingParams": {
+        "min_p": 0.01,
+        "presence_penalty": 1.5,
+        "temperature": 0.6,
+        "top_k": 20,
+        "top_p": 0.95
+      },
+      "samplingParamsByThinkingLevel": {
+        "off": {
+          "min_p": 0.01,
+          "presence_penalty": 1.5,
+          "temperature": 0.7,
+          "top_k": 20,
+          "top_p": 0.8
+        }
+      },
+      "thinkingLevelMap": {
+        "high": "high",
+        "low": "low",
+        "medium": "high",
+        "minimal": "low",
+        "off": "none",
+        "xhigh": "xhigh"
+      }
+    }
+  ]
+}

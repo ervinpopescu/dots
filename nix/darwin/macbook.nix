@@ -60,6 +60,7 @@ _: {
     # removed automatically during activation.
     onActivation.cleanup = "none";
     taps = [
+      "incoai/tap"
       "olets/tap"
     ];
     # Cross-platform CLI/dev tools and terminals (alacritty, bat, claude-code,
@@ -96,6 +97,7 @@ _: {
       "grep"
       "hyperfine"
       "imagemagick"
+      "incoai/tap/splash"
       "iproute2mac"
       "libraw"
       "llama.cpp"
@@ -110,7 +112,6 @@ _: {
       }
       "nvm"
       "olets/tap/zsh-abbr"
-      "ollama"
       "pandoc"
       "parallel"
       "pipx"

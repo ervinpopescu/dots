@@ -153,9 +153,11 @@ let
         "claude-sonnet-5-5".contextWindow = 500000;
       };
     }
-    # Local llama-server router (Library/LaunchAgents/local.llama-server.router).
+    # Local inference servers (Splash Qwen4 :8081, Splash Qwen3.6 :8082, llama-server router :8080).
     // lib.optionalAttrs isMacbook {
       llamacpp = builtins.fromJSON (builtins.readFile ../../data/pi-llamacpp-provider.json);
+      splash = builtins.fromJSON (builtins.readFile ../../data/pi-splash-provider.json);
+      "splash-fast" = builtins.fromJSON (builtins.readFile ../../data/pi-splash-fast-provider.json);
     };
   };
 

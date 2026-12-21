@@ -26,88 +26,8 @@
       "apiKey": "none",
       "models": [
         {
-          "id": "qwen4-35b-a3b",
-          "name": "Qwen4 35B A3B IQ2_M + MTP + Vision (router)",
-          "reasoning": true,
-          "input": [
-            "text",
-            "image"
-          ],
-          "contextWindow": 131072,
-          "maxTokens": 16384,
-          "cost": {
-            "input": 0,
-            "output": 0,
-            "cacheRead": 0,
-            "cacheWrite": 0
-          },
-          "thinkingLevelMap": {
-            "minimal": "low",
-            "low": "low",
-            "medium": "high",
-            "high": "high",
-            "xhigh": "xhigh"
-          },
-          "samplingParams": {
-            "temperature": 0.6,
-            "top_p": 0.95,
-            "top_k": 20,
-            "min_p": 0.01,
-            "presence_penalty": 1.5
-          },
-          "samplingParamsByThinkingLevel": {
-            "off": {
-              "temperature": 0.7,
-              "top_p": 0.8,
-              "top_k": 20,
-              "min_p": 0.01,
-              "presence_penalty": 1.5
-            }
-          }
-        },
-        {
-          "id": "qwen4-35b-a3b-uncensored",
-          "name": "Qwen4 35B A3B IQ2_M + Uncensor LoRA + MTP + Vision (router)",
-          "reasoning": true,
-          "input": [
-            "text",
-            "image"
-          ],
-          "contextWindow": 131072,
-          "maxTokens": 16384,
-          "cost": {
-            "input": 0,
-            "output": 0,
-            "cacheRead": 0,
-            "cacheWrite": 0
-          },
-          "thinkingLevelMap": {
-            "minimal": "low",
-            "low": "low",
-            "medium": "high",
-            "high": "high",
-            "xhigh": "xhigh"
-          },
-          "samplingParams": {
-            "temperature": 0.6,
-            "top_p": 0.95,
-            "top_k": 20,
-            "min_p": 0.01,
-            "presence_penalty": 1.5
-          },
-          "samplingParamsByThinkingLevel": {
-            "off": {
-              "temperature": 0.7,
-              "top_p": 0.8,
-              "top_k": 20,
-              "min_p": 0.01,
-              "presence_penalty": 1.5
-            }
-          }
-        },
-        {
           "id": "gemma4-26b-heretic",
-          "name": "Gemma 4 26B-A4B Heretic (router)",
+          "name": "Gemma 4 26B-A4B Heretic Q8_0 KV (router; 1 local engine max on 24 GB RAM, start via llm gemma)",
           "reasoning": true,
           "input": [
             "text"
@@ -143,6 +63,100 @@
             "top_p": 0.95,
             "top_k": 64,
             "min_p": 0.0
+          }
+        }
+      ]
+    },
+    "splash": {
+      "baseUrl": "http://127.0.0.1:8081/v1",
+      "api": "openai-completions",
+      "apiKey": "none",
+      "models": [
+        {
+          "id": "qwen4-35b-a3b",
+          "name": "Qwen4 35B A3B IQ3_XXS + Heretic LoRA + DFlash2 + Vision (Splash; 1 local engine max on 24 GB RAM, switch via llm qwen4)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 131072,
+          "maxTokens": 16384,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": "low",
+            "low": "low",
+            "medium": "high",
+            "high": "high",
+            "xhigh": "xhigh"
+          },
+          "compat": {
+            "supportsMidConvoSystemMessages": true
+          },
+          "samplingParams": {
+            "temperature": 0.6,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.01,
+            "presence_penalty": 1.5
+          },
+          "samplingParamsByThinkingLevel": {
+            "off": {
+              "temperature": 0.7,
+              "top_p": 0.8,
+              "top_k": 20,
+              "min_p": 0.01,
+              "presence_penalty": 1.5
+            }
+          }
+        }
+      ]
+    },
+    "splash-fast": {
+      "baseUrl": "http://127.0.0.1:8082/v1",
+      "api": "openai-completions",
+      "apiKey": "none",
+      "models": [
+        {
+          "id": "qwen3.6-35b-a3b",
+          "name": "Qwen3.6 35B A3B IQ3_XXS + DFlash2 (Splash Fast; 1 local engine max on 24 GB RAM, start via llm qwen36)",
+          "reasoning": true,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 131072,
+          "maxTokens": 16384,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "thinkingLevelMap": {
+            "off": "none"
+          },
+          "compat": {
+            "supportsMidConvoSystemMessages": true
+          },
+          "samplingParams": {
+            "temperature": 0.6,
+            "top_p": 0.95,
+            "top_k": 20,
+            "presence_penalty": 1.5
+          },
+          "samplingParamsByThinkingLevel": {
+            "off": {
+              "temperature": 0.7,
+              "top_p": 0.8,
+              "top_k": 20,
+              "presence_penalty": 1.5
+            }
           }
         }
       ]

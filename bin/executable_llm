@@ -1,19 +1,310 @@
 #!/bin/bash
-# llm status|off|qwen4|qwen4u|gemma - inspect or pre-load/unload models on the llama-server router (port 8080).
+# llm status|off|qwen4|qwen36|gemma - coordinate local LLMs on 24 GB RAM.
 set -u
-URL="http://127.0.0.1:8080"
-map() { case "$1" in qwen4) echo qwen4-35b-a3b;; qwen4u) echo qwen4-35b-a3b-uncensored;; gemma) echo gemma4-26b-heretic;; *) echo "$1";; esac; }
+ROUTER="http://127.0.0.1:8080"
+SPLASH_QWEN4="http://127.0.0.1:8081"
+SPLASH_QWEN36="http://127.0.0.1:8082"
+LAUNCH_DIR="$HOME/Library/LaunchAgents"
+UID_NUM="$(id -u)"
+
+local_curl() { curl -q --noproxy '*' "$@"; }
+
+agent_state() {
+  local label="$1" out
+  if ! out=$(launchctl list 2>/dev/null); then
+    echo "error"
+    return 0
+  fi
+  awk -v l="$label" '
+    $3 == l {
+      found = 1
+      if ($1 == "-") print "loaded"
+      else if ($1 ~ /^[0-9]+$/) print "running"
+      else print "error"
+      exit
+    }
+    END { if (!found) print "absent" }
+  ' <<<"$out"
+}
+
+down_status() {
+  local label="$1" rc="$2" prefix="${3:-}" state
+  if [[ "$rc" -ne 7 ]]; then
+    echo "${prefix}unreachable"
+    return 0
+  fi
+  state=$(agent_state "$label")
+  case "$state" in
+    running) echo "${prefix}starting" ;;
+    loaded | absent) echo "${prefix}stopped" ;;
+    *) echo "${prefix}unreachable" ;;
+  esac
+}
+
+unload_router() {
+  local resp code raw payloads payload rc state
+  resp=$(local_curl -s -m 3 -w '\n%{http_code}' "$ROUTER/models" 2>/dev/null)
+  rc=$?
+  if [[ "$rc" -eq 7 ]]; then
+    state=$(agent_state "local.llama-server.router")
+    case "$state" in
+      absent | loaded) return 0 ;;
+      running)
+        echo "local.llama-server.router is starting up; retry once ready" >&2
+        return 1
+        ;;
+      *)
+        echo "failed to verify local.llama-server.router state via launchctl" >&2
+        return 1
+        ;;
+    esac
+  fi
+  if [[ "$rc" -ne 0 ]]; then
+    echo "failed to read router models at $ROUTER (curl exit $rc)" >&2
+    return 1
+  fi
+  if [[ "$resp" != *$'\n'* ]]; then
+    echo "failed to read router models at $ROUTER (invalid response)" >&2
+    return 1
+  fi
+  code="${resp##*$'\n'}"
+  raw="${resp%$'\n'*}"
+  if [[ "$code" != "200" ]]; then
+    echo "failed to read router models at $ROUTER (HTTP $code)" >&2
+    return 1
+  fi
+  if [[ -z "$raw" ]]; then
+    echo "router returned empty model list at $ROUTER" >&2
+    return 1
+  fi
+  payloads=$(printf '%s' "$raw" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+data = d.get("data") if isinstance(d, dict) else None
+if not isinstance(data, list):
+    sys.exit(1)
+for m in data:
+    mid = m.get("id") if isinstance(m, dict) else None
+    st = m.get("status") if isinstance(m, dict) else None
+    val = st.get("value") if isinstance(st, dict) else None
+    if not (isinstance(mid, str) and bool(mid.strip()) and isinstance(val, str)):
+        sys.exit(1)
+    if val in ("loaded", "sleeping"):
+        print(json.dumps({"model": mid}))
+    elif val != "unloaded":
+        sys.exit(1)
+' 2>/dev/null) || {
+    echo "failed to parse router models at $ROUTER" >&2
+    return 1
+  }
+  if [[ -n "$payloads" ]]; then
+    while IFS= read -r payload; do
+      [[ -n "$payload" ]] || continue
+      code=$(local_curl -s -o /dev/null -w '%{http_code}' -m 30 -X POST "$ROUTER/models/unload?wait=1" -H 'Content-Type: application/json' -d "$payload" 2>/dev/null)
+      rc=$?
+      if [[ "$rc" -ne 0 || "$code" != "200" ]]; then
+        echo "failed to unload router model $payload at $ROUTER (curl exit $rc, HTTP $code)" >&2
+        return 1
+      fi
+    done <<<"$payloads"
+  fi
+}
+
+release_splash() {
+  local url="$1" label="$2" code rc state
+  code=$(local_curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST "$url/v1/memory/release" 2>/dev/null)
+  rc=$?
+  if [[ "$rc" -eq 7 ]]; then
+    state=$(agent_state "$label")
+    case "$state" in
+      absent | loaded) return 0 ;;
+      running)
+        echo "$label is starting up (weights loading); retry once ready" >&2
+        return 1
+        ;;
+      *)
+        echo "failed to verify $label state via launchctl" >&2
+        return 1
+        ;;
+    esac
+  fi
+  if [[ "$rc" -eq 0 && "$code" == 200 ]]; then
+    return 0
+  fi
+  if [[ "$rc" -eq 0 && "$code" == 409 ]]; then
+    echo "splash at $url is busy serving a request; cannot release memory" >&2
+  else
+    echo "splash release failed at $url (curl exit $rc, HTTP $code)" >&2
+  fi
+  return 1
+}
+
+splash_status() {
+  local title="$1" url="$2" fallback="$3" label="$4" resp code raw rc
+  echo "== $title =="
+  resp=$(local_curl -s -m 3 -w '\n%{http_code}' "$url/status" 2>/dev/null)
+  rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    down_status "$label" "$rc"
+    return 0
+  fi
+  if [[ "$resp" != *$'\n'* ]]; then
+    echo "unreachable"
+    return 0
+  fi
+  code="${resp##*$'\n'}"
+  raw="${resp%$'\n'*}"
+  if [[ "$code" != "200" || -z "$raw" ]]; then
+    echo "unreachable"
+    return 0
+  fi
+  printf '%s' "$raw" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+if not isinstance(d, dict):
+    sys.exit(1)
+w = d.get("weights")
+if not isinstance(w, dict):
+    sys.exit(1)
+released = w.get("released")
+restoring = w.get("restoring")
+if not (isinstance(released, bool) and isinstance(restoring, bool)):
+    sys.exit(1)
+inst = d.get("instance")
+if inst is None:
+    model = sys.argv[1]
+elif isinstance(inst, dict):
+    raw_model = inst.get("model")
+    if raw_model is None:
+        model = sys.argv[1]
+    elif isinstance(raw_model, str) and raw_model.strip():
+        model = raw_model
+    else:
+        sys.exit(1)
+else:
+    sys.exit(1)
+state = "restoring" if restoring else ("released" if released else "loaded")
+transport = d.get("transport")
+if isinstance(transport, dict) and transport.get("status_stale") is True:
+    state += " (stale)"
+model = model.removeprefix("local/")
+print(f"{model}: {state}")
+' "$fallback" 2>/dev/null || echo "unreachable"
+}
+
+ensure_http_agent() {
+  local label="$1" check_url="$2" plist="$LAUNCH_DIR/$1.plist"
+  if local_curl -sf -m 2 "$check_url" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ ! -f "$plist" ]]; then
+    echo "missing LaunchAgent plist: $plist" >&2
+    return 1
+  fi
+  launchctl bootstrap "gui/$UID_NUM" "$plist" 2>/dev/null || true
+  launchctl kickstart "gui/$UID_NUM/$label" 2>/dev/null || true
+  local _
+  for _ in $(seq 1 120); do
+    if local_curl -sf -m 2 "$check_url" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "$label failed to become ready at $check_url" >&2
+  return 1
+}
+
+wake_splash() {
+  local url="$1" model="$2"
+  local_curl -sf -m 90 "$url/v1/chat/completions" -H 'Content-Type: application/json' \
+    -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"max_tokens\":1,\"reasoning_effort\":\"none\"}" >/dev/null || {
+    echo "failed to wake $model at $url" >&2
+    return 1
+  }
+}
+
+# shortcut: single-user CLI has no cross-process lock between concurrent llm switches, add lock-based serialization if automated callers invoke llm concurrently
 case "${1:-status}" in
   status)
-    curl -s -m 3 "$URL/models" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join(m["id"] + ": " + m["status"]["value"] for m in d["data"]))' || echo "router down"
-    memory_pressure | tail -1 ;;
+    splash_status "splash qwen4 (:8081)" "$SPLASH_QWEN4" "qwen4-35b-a3b" "local.splash.qwen4"
+    splash_status "splash qwen36 (:8082)" "$SPLASH_QWEN36" "qwen3.6-35b-a3b" "local.splash.qwen36"
+    echo "== llama-server router (:8080) =="
+    resp=$(local_curl -s -m 3 -w '\n%{http_code}' "$ROUTER/models" 2>/dev/null)
+    rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      down_status "local.llama-server.router" "$rc" "router "
+    elif [[ "$resp" != *$'\n'* ]]; then
+      echo "router unreachable"
+    else
+      code="${resp##*$'\n'}"
+      raw="${resp%$'\n'*}"
+      if [[ "$code" != "200" || -z "$raw" ]]; then
+        echo "router unreachable"
+      else
+        printf '%s' "$raw" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+data = d.get("data") if isinstance(d, dict) else None
+if not isinstance(data, list):
+    sys.exit(1)
+if not data:
+    print("no models loaded")
+else:
+    lines = []
+    for m in data:
+        mid = m.get("id") if isinstance(m, dict) else None
+        st = m.get("status") if isinstance(m, dict) else None
+        val = st.get("value") if isinstance(st, dict) else None
+        if not (isinstance(mid, str) and bool(mid.strip()) and isinstance(val, str) and bool(val.strip())):
+            sys.exit(1)
+        lines.append(f"{mid}: {val}")
+    print("\n".join(lines))
+' 2>/dev/null || echo "router unreachable"
+      fi
+    fi
+    memory_pressure | tail -1
+    ;;
   off)
-    for id in $(curl -s -m 3 "$URL/models" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join(m["id"] for m in d["data"] if m["status"]["value"] in ("loaded","sleeping")))' 2>/dev/null); do
-      curl -s -X POST "$URL/models/unload" -H 'Content-Type: application/json' -d "{\"model\":\"$id\"}" >/dev/null
-    done
-    echo "all models unloaded (router still listening)" ;;
-  qwen4|qwen4u|gemma)
-    id=$(map "$1")
-    curl -s -X POST "$URL/models/load" -H 'Content-Type: application/json' -d "{\"model\":\"$id\"}" && echo ;;
-  *) echo "usage: llm status|off|qwen4|qwen4u|gemma" >&2; exit 2 ;;
+    qwen4_status=0
+    qwen36_status=0
+    release_splash "$SPLASH_QWEN4" "local.splash.qwen4" || qwen4_status=1
+    release_splash "$SPLASH_QWEN36" "local.splash.qwen36" || qwen36_status=1
+    unload_router || exit 1
+    if [[ "$qwen4_status" -eq 0 && "$qwen36_status" -eq 0 ]]; then
+      echo "all models unloaded/released"
+    else
+      exit 1
+    fi
+    ;;
+  qwen4)
+    release_splash "$SPLASH_QWEN36" "local.splash.qwen36" || exit 1
+    unload_router || exit 1
+    ensure_http_agent "local.splash.qwen4" "$SPLASH_QWEN4/ready" || exit 1
+    wake_splash "$SPLASH_QWEN4" "qwen4-35b-a3b" && echo "splash qwen4-35b-a3b ready (:8081)"
+    ;;
+  qwen36)
+    release_splash "$SPLASH_QWEN4" "local.splash.qwen4" || exit 1
+    unload_router || exit 1
+    ensure_http_agent "local.splash.qwen36" "$SPLASH_QWEN36/ready" || exit 1
+    wake_splash "$SPLASH_QWEN36" "qwen3.6-35b-a3b" && echo "splash qwen3.6-35b-a3b ready (:8082)"
+    ;;
+  gemma)
+    release_splash "$SPLASH_QWEN4" "local.splash.qwen4" || exit 1
+    release_splash "$SPLASH_QWEN36" "local.splash.qwen36" || exit 1
+    ensure_http_agent "local.llama-server.router" "$ROUTER/models" || exit 1
+    resp=$(local_curl -s -m 120 -w '\n%{http_code}' -X POST "$ROUTER/models/load" -H 'Content-Type: application/json' -d '{"model":"gemma4-26b-heretic"}' 2>/dev/null)
+    rc=$?
+    code="${resp##*$'\n'}"
+    raw="${resp%$'\n'*}"
+    if [[ "$rc" -ne 0 || "$resp" != *$'\n'* || "$code" != "200" ]]; then
+      [[ "$resp" == *$'\n'* ]] || code=""
+      echo "failed to load gemma4-26b-heretic via router at $ROUTER (curl exit $rc, HTTP ${code:-none})" >&2
+      exit 1
+    fi
+    if [[ -n "$raw" ]]; then printf '%s\n' "$raw"; fi
+    ;;
+  *)
+    echo "usage: llm status|off|qwen4|qwen36|gemma" >&2
+    exit 2
+    ;;
 esac

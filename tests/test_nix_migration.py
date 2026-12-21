@@ -959,6 +959,7 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
         ".config/karabiner/**",
         "Library/**",
         "models/**",
+        "bin/gen-image",
         "bin/llm",
         "bin/change_wallpaper.sh",
         "bin/dw-playground.sh",

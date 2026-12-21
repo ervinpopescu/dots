@@ -167,6 +167,7 @@ bin/volleyball.py
 .config/flashspace/**
 .config/karabiner/**
 Library/**
+bin/gen-image
 bin/llm
 models/**
 {{ end }}
@@ -602,6 +603,11 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
     if rel == ".config/qtile/github_token":
         return True
     if rel == ".config/zsh/env/secrets.zsh":
+        return True
+    if profile == "macbook" and rel in {
+        "Library/LaunchAgents/local.splash.qwen4.plist",
+        "Library/LaunchAgents/local.splash.qwen36.plist",
+    }:
         return True
     if profile == "aslan" and rel == ".config/notify/config.local.env":
         return True

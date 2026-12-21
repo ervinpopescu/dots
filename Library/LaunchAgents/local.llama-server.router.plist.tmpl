@@ -6,7 +6,7 @@
 	<string>local.llama-server.router</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>{{ .chezmoi.homeDir }}/models/llama-bin/b13044/llama-server</string>
+		<string>{{ .chezmoi.homeDir }}/models/llama-bin/b13572/llama-server</string>
 		<string>--host</string>
 		<string>127.0.0.1</string>
 		<string>--port</string>
@@ -19,9 +19,9 @@
 		<string>300</string>
 	</array>
 	<key>RunAtLoad</key>
-	<true/>
+	<false/>
 	<key>KeepAlive</key>
-	<true/>
+	<false/>
 	<key>StandardOutPath</key>
 	<string>{{ .chezmoi.homeDir }}/models/logs/router.log</string>
 	<key>StandardErrorPath</key>
