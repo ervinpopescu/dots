@@ -53,12 +53,20 @@ def _inspect_epub(path: Path) -> dict[str, Any]:
         ]
         txt = "".join(z.read(h).decode("utf-8", errors="replace") for h in htmls)
         plain = re.sub(r"<[^>]+>", "", txt)
+        toc_files = [
+            n for n in names if Path(n).name == "nav.xhtml" or n.lower().endswith(".ncx")
+        ]
+        toc_plain = re.sub(
+            r"<[^>]+>",
+            "",
+            "".join(z.read(t).decode("utf-8", errors="replace") for t in toc_files),
+        )
         info["html_files"] = len(htmls)
         info["images"] = len(imgs)
         info["words"] = len(plain.split())
         info["internal_links"] = _count_internal_links(txt)
-        info["cedilla_count"] = len(re.findall(r"[şţŞŢ]", plain))
-        info["comma_below_count"] = len(re.findall(r"[șțȘȚ]", plain))
+        info["cedilla_count"] = len(re.findall(r"[şţŞŢ]", plain + toc_plain))
+        info["comma_below_count"] = len(re.findall(r"[șțȘȚ]", plain + toc_plain))
         info["mimetype_first_uncompressed"] = bool(
             names and names[0] == "mimetype" and z.getinfo("mimetype").compress_type == 0
         )

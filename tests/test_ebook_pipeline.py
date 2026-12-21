@@ -555,3 +555,178 @@ def test_rotated_pdf_display_words_match_pixmap() -> None:
     # After 90 deg CW rotation of (200x300) -> (300x200), top-left moves to top-right.
     assert x0 > 240 and x1 <= 285
     assert y0 >= 15 and y1 <= 80
+
+
+def test_epub_percent_encoded_links_body_id_fragment_toc_and_numeric_links(
+    tmp_path: Path,
+) -> None:
+    if importlib.util.find_spec("bs4") is None:
+        pytest.skip("bs4 not installed in stdlib-only test venv")
+
+    src_epub = tmp_path / "complex.epub"
+    with zipfile.ZipFile(src_epub, "w") as zf:
+        zf.writestr("mimetype", b"application/epub+zip", zipfile.ZIP_STORED)
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "OEBPS/content.opf",
+            '<?xml version="1.0"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Complex Links</dc:title><dc:creator>Author</dc:creator>"
+            "<dc:language>ro</dc:language></metadata>"
+            "<manifest>"
+            '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+            '<item id="c1" href="Text/Part%201%2c%20Intro.html" media-type="application/xhtml+xml"/>'
+            '<item id="c2" href="Text/Part%202%2c%20Notes.html" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            '<spine toc="ncx"><itemref idref="c1"/><itemref idref="c2"/></spine></package>',
+        )
+        zf.writestr(
+            "OEBPS/toc.ncx",
+            '<?xml version="1.0"?>'
+            '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
+            '<head><meta name="dtb:uid" content="u1"/></head>'
+            "<docTitle><text>Complex Links</text></docTitle>"
+            "<navMap>"
+            '<navPoint id="n1" playOrder="1"><navLabel><text>Sec A</text></navLabel>'
+            '<content src="Text/Part%201%2c%20Intro.html#sec_a"/></navPoint>'
+            '<navPoint id="n2" playOrder="2"><navLabel><text>Sec B1</text></navLabel>'
+            '<content src="Text/Part%201%2c%20Intro.html#sec_b"/></navPoint>'
+            '<navPoint id="n3" playOrder="2"><navLabel><text>Sec B2</text></navLabel>'
+            '<content src="Text/Part%201%2c%20Intro.html#sec_b"/></navPoint>'
+            '<navPoint id="n4" playOrder="3"><navLabel><text>Notes</text></navLabel>'
+            '<content src="Text/Part%202%2c%20Notes.html"/></navPoint>'
+            "</navMap></ncx>",
+        )
+        zf.writestr(
+            "OEBPS/Text/Part 1, Intro.html",
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body id="filepos103">'
+            '<h1 id="sec_a">Sec A</h1>'
+            "<p>42</p>"
+            '<p><a href="Part%202%2c%20Notes.html#fn1">1</a></p>'
+            '<h2 id="sec_b">Sec B</h2><p>Body text.</p>'
+            "</body></html>",
+        )
+        zf.writestr(
+            "OEBPS/Text/Part 2, Notes.html",
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            '<p id="fn1">Note body <a href="Part%201%2c%20Intro.html#filepos103">back</a>.</p>'
+            "</body></html>",
+        )
+
+    work = tmp_path / "work"
+    ep.extract_source(src_epub, work, lang="ro")
+    ep.normalize_workspace(work, lang="ro", strip_page_numbers=True)
+    qa = ep.audit_workspace(work)
+    assert qa["broken_links"] == []
+    assert qa["final_internal_links"] == 2
+    assert qa["removed_links"] == []
+
+    ch1 = (work / "chapters/ch001.xhtml").read_text(encoding="utf-8")
+    assert "<p>42</p>" not in ch1
+    assert 'href="ch002.xhtml#fn1"' in ch1
+    assert 'id="filepos103"' in ch1
+
+    out_epub = tmp_path / "out.epub"
+    ep.build_epub(work, out_epub)
+    with zipfile.ZipFile(out_epub) as zf:
+        nav = zf.read("OEBPS/nav.xhtml").decode("utf-8")
+        ncx = zf.read("OEBPS/toc.ncx").decode("utf-8")
+    assert 'href="chapters/ch001.xhtml#sec_a"' in nav
+    assert 'href="chapters/ch001.xhtml#sec_b"' in nav
+    assert nav.count('href="chapters/ch001.xhtml#sec_b"') == 2
+    assert 'playOrder="2"' in ncx and ncx.count('playOrder="2"') == 2
+    if shutil.which("epubcheck"):
+        ec = subprocess.run(
+            ["epubcheck", str(out_epub)], capture_output=True, text=True, check=False
+        )
+        assert ec.returncode == 0, ec.stdout + "\n" + ec.stderr
+
+
+def test_sanitize_body_id_rewrites_self_links_without_caller_id_map() -> None:
+    if importlib.util.find_spec("bs4") is None:
+        pytest.skip("bs4 not installed in stdlib-only test venv")
+    import re
+
+    out = ep.sanitize_html_fragment(
+        '<html><body id="1"><p id="id_1">A</p><p><a href="#1">top</a></p></body></html>',
+        lang="en",
+    )
+    m = re.search(r'<span id="([^"]+)"></span>', out)
+    assert m is not None
+    assert f'href="#{m.group(1)}"' in out
+
+
+def test_epub3_nav_toc_fragments_and_normalize_lang_switch_cedillas(tmp_path: Path) -> None:
+    if importlib.util.find_spec("bs4") is None:
+        pytest.skip("bs4 not installed in stdlib-only test venv")
+
+    src_epub = tmp_path / "epub3_nav.epub"
+    with zipfile.ZipFile(src_epub, "w") as zf:
+        zf.writestr("mimetype", b"application/epub+zip", zipfile.ZIP_STORED)
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "OEBPS/content.opf",
+            '<?xml version="1.0"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Şarpele</dc:title><dc:creator>Autor</dc:creator>"
+            "<dc:language>ro</dc:language></metadata>"
+            "<manifest>"
+            '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+            '<item id="c1" href="Text/Part%201.xhtml" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            '<spine><itemref idref="c1"/></spine></package>',
+        )
+        zf.writestr(
+            "OEBPS/nav.xhtml",
+            '<?xml version="1.0"?>'
+            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+            "<body>"
+            '<nav epub:type="landmarks"><ol><li><a epub:type="bodymatter" '
+            'href="Text/Part%201.xhtml">Start</a></li></ol></nav>'
+            '<nav epub:type="toc"><ol>'
+            '<li><a href="Text/Part%201.xhtml#s1">Partea I - Şarpele</a>'
+            '<ol><li><a href="Text/Part%201.xhtml#s2">Secţiunea 2</a></li></ol></li>'
+            "</ol></nav></body></html>",
+        )
+        zf.writestr(
+            "OEBPS/Text/Part 1.xhtml",
+            '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            '<h1 id="s1">Partea I</h1><p>Şi ţara.</p>'
+            '<h2 id="s2">Secţiunea 2</h2><p>Alt text.</p>'
+            "</body></html>",
+        )
+
+    work = tmp_path / "work"
+    # Extract with lang=en first so TOC keeps legacy cedillas, then switch to ro during normalize.
+    ep.extract_source(src_epub, work, lang="en")
+    ep.normalize_workspace(work, lang="ro")
+    out_epub = tmp_path / "out.epub"
+    ep.build_epub(work, out_epub)
+
+    with zipfile.ZipFile(out_epub) as zf:
+        nav = zf.read("OEBPS/nav.xhtml").decode("utf-8")
+        ncx = zf.read("OEBPS/toc.ncx").decode("utf-8")
+    assert 'href="chapters/ch001.xhtml#s1"' in nav
+    assert 'href="chapters/ch001.xhtml#s2"' in nav
+    assert "Partea I - Șarpele" in nav and "Secțiunea 2" in nav
+    assert "Ş" not in nav and "ţ" not in nav
+    assert "Ş" not in ncx and "ţ" not in ncx
+
+    ver = ep.verify_artifact(out_epub, lang="ro")
+    assert ver["cedilla_count"] == 0
+    if shutil.which("epubcheck"):
+        assert ver["passed"] is True
