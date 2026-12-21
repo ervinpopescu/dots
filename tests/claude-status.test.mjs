@@ -4,6 +4,7 @@ import {
   computeUsageTotals,
   fishPath,
   parseGeminiUsage,
+  tokensPerSecond,
 } from "../dot_pi/private_agent/extensions/claude-status.ts";
 
 test("computeUsageTotals skips assistant entries missing usage and preserves latest non-zero prompt tokens", () => {
@@ -70,9 +71,20 @@ test("parseGeminiUsage requires non-empty modelId and activeModel before substri
   assert.equal(fallback[0].windows[0].remainingPercent, 10);
 });
 
+test("tokensPerSecond ignores missing start, empty output, and near-instant replies", () => {
+  assert.equal(tokensPerSecond(500, 1_000, 3_000), 250);
+  assert.equal(tokensPerSecond(500, undefined, 3_000), undefined);
+  assert.equal(tokensPerSecond(0, 1_000, 3_000), undefined);
+  assert.equal(tokensPerSecond(500, 1_000, 1_050), undefined);
+});
+
 test("fishPath does not abbreviate sibling directories sharing $HOME prefix", () => {
   assert.equal(fishPath("/home/alice", "/home/alice"), "~");
   assert.equal(fishPath("/home/alice/prjs/dots", "/home/alice"), "~/p/dots");
+  assert.equal(
+    fishPath("/home/alice/dots/.worktrees/x", "/home/alice"),
+    "~/d/.w/x",
+  );
   assert.equal(
     fishPath("/home/alice2/prjs/dots", "/home/alice"),
     "/h/a/p/dots",
