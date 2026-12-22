@@ -11,7 +11,7 @@ Use `gen-image` to generate or edit images offline on Apple Silicon with `mflux`
 
 Only one local LLM fits in 24 GB unified memory at a time. Always run `llm qwen4`, `llm qwen36`, or `llm gemma` before switching local Pi providers: calling `:8081` directly while `:8082` or `:8080` is loaded auto-restores Qwen4 weights and collides in RAM.
 
-`gen-image` runs `llm off` once before MLX starts to free memory. This is not a lock for the whole run: do not send concurrent local LLM requests to `:8081`, `:8082`, or `:8080` while `gen-image` runs. Splash restores weights automatically on the next request to its port.
+`gen-image` runs `llm off` once before MLX starts to free memory. This is not a lock for the whole run: do not send concurrent local LLM requests to `:8081`, `:8082`, or `:8080` while `gen-image` runs. When Splash was already ready, it restores weights automatically on the next request to its port; if `llm off` stopped a Splash agent mid-startup, restart it with `llm qwen4` or `llm qwen36`.
 
 Do not pass `--keep-llm` unless you verified free unified memory is sufficient.
 

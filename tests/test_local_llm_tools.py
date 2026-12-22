@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -311,11 +312,21 @@ def test_gen_image_fails_when_mflux_exits_zero_without_creating_output(
     assert not out.exists()
 
 
+def _write_serve_record(home: Path, port: str, payload: dict[str, object]) -> None:
+    runtime_dir = home / "Library/Application Support/Splash/runtime"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    (runtime_dir / f"serve-{port}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
 def _setup_llm(tmp_path: Path, curl_body: str) -> tuple[dict[str, str], Path]:
     stub_bin = tmp_path / "bin"
     stub_bin.mkdir()
     log = tmp_path / "curl.log"
     args_log = tmp_path / "curl_args.log"
+    launchctl_log = tmp_path / "launchctl.log"
+    launchctl_list_log = tmp_path / "launchctl_list.log"
+    launchctl_state = tmp_path / "launchctl_list.state"
+    launchctl_polls = tmp_path / "launchctl_polls.state"
     curl_wrapper = (
         f'printf "%s\\n" "$*" >> "{args_log}"\n'
         'if [[ "${1:-}" != "-q" || "${2:-}" != "--noproxy" || "${3:-}" != "*" ]]; then\n'
@@ -327,8 +338,30 @@ def _setup_llm(tmp_path: Path, curl_body: str) -> tuple[dict[str, str], Path]:
     _make_stub(stub_bin / "curl", curl_wrapper)
     _make_stub(
         stub_bin / "launchctl",
-        'if [[ "${1:-}" == "list" ]]; then rc="${LAUNCHCTL_RC:-0}"; printf "%s" "${LAUNCHCTL_LIST:-}"; exit "$rc"; fi',
+        (
+            'if [[ "${1:-}" == "list" ]]; then\n'
+            f'  printf "list\\n" >> "{launchctl_list_log}"\n'
+            '  rc="${LAUNCHCTL_RC:-0}"\n'
+            f'  if [[ -f "{launchctl_state}" && -n "${{LAUNCHCTL_POLLS_BEFORE_STOP:-}}" ]]; then\n'
+            f'    polls=$(cat "{launchctl_polls}")\n'
+            "    if ((polls < LAUNCHCTL_POLLS_BEFORE_STOP)); then\n"
+            f'      printf "%s\\n" "$((polls + 1))" > "{launchctl_polls}"\n'
+            '      printf "%s" "${LAUNCHCTL_LIST:-}"\n'
+            f'    else cat "{launchctl_state}"; fi\n'
+            f'  elif [[ -f "{launchctl_state}" ]]; then cat "{launchctl_state}"; else printf "%s" "${{LAUNCHCTL_LIST:-}}"; fi\n'
+            '  exit "$rc"\n'
+            "fi\n"
+            f'printf "%s\\n" "$*" >> "{launchctl_log}"\n'
+            'if [[ "${1:-}" == "kill" ]]; then\n'
+            f'  if [[ -n "${{LAUNCHCTL_POLLS_BEFORE_STOP:-}}" ]]; then printf 0 > "{launchctl_polls}"; fi\n'
+            '  if [[ -n "${LAUNCHCTL_LIST_AFTER_KILL+x}" ]]; then\n'
+            f'    printf "%s" "$LAUNCHCTL_LIST_AFTER_KILL" > "{launchctl_state}"\n'
+            "  fi\n"
+            '  exit "${LAUNCHCTL_KILL_RC:-0}"\n'
+            "fi\n"
+        ),
     )
+    _make_stub(stub_bin / "sleep", "exit 0")
     _make_stub(stub_bin / "memory_pressure", 'echo "System-wide memory free percentage: 50%"')
     env = os.environ.copy()
     env["HOME"] = str(tmp_path)
@@ -356,7 +389,9 @@ def test_llm_status_reads_instance_model(tmp_path: Path) -> None:
     assert "custom-model: loaded" in res.stdout
     assert "== llama-server router (:8080) ==\nno models loaded\n" in res.stdout
     args_lines = (tmp_path / "curl_args.log").read_text(encoding="utf-8").splitlines()
-    assert args_lines and all(line.startswith("-q --noproxy * ") for line in args_lines)
+    assert args_lines and all(
+        line.startswith("-q --noproxy * --connect-timeout 2 ") for line in args_lines
+    )
 
 
 def test_llm_status_rejects_empty_json_objects(tmp_path: Path) -> None:
@@ -647,6 +682,269 @@ def test_llm_off_fails_closed_on_splash_warmup_race(
     assert res.returncode != 0
     assert expected_err in res.stderr
     assert "all models unloaded/released" not in res.stdout
+    assert not (tmp_path / "launchctl.log").exists()
+
+
+def test_llm_off_fails_closed_when_ready_splash_rejects_release(tmp_path: Path) -> None:
+    env, _ = _setup_llm(
+        tmp_path,
+        'url="${@: -1}"; if [[ "$url" == */memory/release ]]; then [[ "$url" == *:8081/* ]] && exit 7; printf 200; elif [[ "$url" == */models ]]; then printf \'{"data":[]}\\n200\'; fi',
+    )
+    env["LAUNCHCTL_LIST"] = "1234\t0\tlocal.splash.qwen4\n"
+    _write_serve_record(tmp_path, "8081", {"pid": 1234, "phase": "ready"})
+
+    res = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "off"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert res.returncode != 0
+    assert "local.splash.qwen4 is starting up" in res.stderr
+    assert not (tmp_path / "launchctl.log").exists()
+
+
+@pytest.mark.parametrize("phase", ["starting", "loading", "warming"])
+def test_llm_status_reports_starting_on_splash_connect_timeout_with_serve_record(
+    tmp_path: Path, phase: str
+) -> None:
+    env, _ = _setup_llm(
+        tmp_path,
+        'url="${@: -1}"; if [[ "$url" == *:8081/status ]]; then exit 28; elif [[ "$url" == *:8082/status ]]; then exit 7; elif [[ "$url" == */models ]]; then exit 7; fi',
+    )
+    env["LAUNCHCTL_LIST"] = "1234\t0\tlocal.splash.qwen4\n"
+    _write_serve_record(tmp_path, "8081", {"pid": 1234, "phase": phase})
+
+    res = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "status"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert res.returncode == 0
+    assert "== splash qwen4 (:8081) ==\nstarting\n" in res.stdout
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"pid": 1234, "phase": "ready"},
+        {"pid": 1234, "phase": "recovering"},
+        {"pid": 1234, "phase": "failed"},
+        {"pid": 9999, "phase": "loading"},
+        {"pid": True, "phase": "loading"},
+        None,
+    ],
+)
+def test_llm_status_reports_unreachable_on_timeout_when_serve_record_not_starting(
+    tmp_path: Path, payload: dict[str, object] | None
+) -> None:
+    env, _ = _setup_llm(
+        tmp_path,
+        'url="${@: -1}"; if [[ "$url" == *:8081/status ]]; then exit 28; elif [[ "$url" == *:8082/status ]]; then exit 7; elif [[ "$url" == */models ]]; then exit 7; fi',
+    )
+    env["LAUNCHCTL_LIST"] = "1234\t0\tlocal.splash.qwen4\n"
+    if payload is not None:
+        _write_serve_record(tmp_path, "8081", payload)
+
+    res = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "status"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert res.returncode == 0
+    assert "== splash qwen4 (:8081) ==\nunreachable\n" in res.stdout
+
+
+def test_llm_qwen36_fails_closed_when_qwen4_is_starting(tmp_path: Path) -> None:
+    env, _ = _setup_llm(
+        tmp_path,
+        'url="${@: -1}"; if [[ "$url" == */memory/release ]]; then [[ "$url" == *:8081/* ]] && { printf 000; exit 28; }; printf 200; elif [[ "$url" == */models ]]; then printf \'{"data":[]}\\n200\'; fi',
+    )
+    env["LAUNCHCTL_LIST"] = "1234\t0\tlocal.splash.qwen4\n"
+    _write_serve_record(tmp_path, "8081", {"pid": 1234, "phase": "loading"})
+
+    res = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "qwen36"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert res.returncode != 0
+    assert "local.splash.qwen4 is starting up" in res.stderr
+    assert not (tmp_path / "launchctl.log").exists()
+    args_log = tmp_path / "curl_args.log"
+    assert ":8082/ready" not in args_log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("curl_rc", "phase", "after_kill"),
+    [
+        (28, "starting", "-\t0\tlocal.splash.qwen4\n"),
+        (28, "loading", "-\t0\tlocal.splash.qwen4\n"),
+        (28, "warming", ""),
+        (7, "starting", "-\t0\tlocal.splash.qwen4\n"),
+    ],
+)
+def test_llm_off_stops_starting_splash_agent(
+    tmp_path: Path, curl_rc: int, phase: str | None, after_kill: str
+) -> None:
+    env, _ = _setup_llm(
+        tmp_path,
+        f'url="${{@: -1}}"; if [[ "$url" == */memory/release ]]; then [[ "$url" == *:8081/* ]] && {{ printf 000; exit {curl_rc}; }}; printf 200; elif [[ "$url" == */models ]]; then printf \'{{"data":[]}}\\n200\'; fi',
+    )
+    env["LAUNCHCTL_LIST"] = "1234\t0\tlocal.splash.qwen4\n"
+    env["LAUNCHCTL_LIST_AFTER_KILL"] = after_kill
+    if phase is not None:
+        _write_serve_record(tmp_path, "8081", {"pid": 1234, "phase": phase})
+
+    res = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "off"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert res.returncode == 0, res.stderr
+    assert "all models unloaded/released" in res.stdout
+    calls = (tmp_path / "launchctl.log").read_text(encoding="utf-8").splitlines()
+    assert calls == [f"kill SIGTERM gui/{os.getuid()}/local.splash.qwen4"]
+
+
+def test_llm_off_fails_when_starting_splash_stays_up_after_sigterm(
+    tmp_path: Path,
+) -> None:
+    env, _ = _setup_llm(
+        tmp_path,
+        'url="${@: -1}"; if [[ "$url" == */memory/release ]]; then [[ "$url" == *:8081/* ]] && { printf 000; exit 28; }; printf 200; elif [[ "$url" == */models ]]; then printf \'{"data":[]}\\n200\'; fi',
+    )
+    env["LAUNCHCTL_LIST"] = "1234\t0\tlocal.splash.qwen4\n"
+    env["LAUNCHCTL_LIST_AFTER_KILL"] = env["LAUNCHCTL_LIST"]
+    _write_serve_record(tmp_path, "8081", {"pid": 1234, "phase": "loading"})
+
+    res = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "off"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert res.returncode != 0
+    assert (
+        "local.splash.qwen4 did not stop after SIGTERM (still running as pid 1234)" in res.stderr
+    )
+    assert "all models unloaded/released" not in res.stdout
+
+
+def test_llm_off_stops_starting_splash_after_delayed_exit(tmp_path: Path) -> None:
+    env, _ = _setup_llm(
+        tmp_path,
+        'url="${@: -1}"; if [[ "$url" == */memory/release ]]; then [[ "$url" == *:8081/* ]] && { printf 000; exit 28; }; printf 200; elif [[ "$url" == */models ]]; then printf \'{"data":[]}\\n200\'; fi',
+    )
+    env["LAUNCHCTL_LIST"] = "1234\t0\tlocal.splash.qwen4\n"
+    env["LAUNCHCTL_LIST_AFTER_KILL"] = "-\t0\tlocal.splash.qwen4\n"
+    env["LAUNCHCTL_POLLS_BEFORE_STOP"] = "2"
+    _write_serve_record(tmp_path, "8081", {"pid": 1234, "phase": "loading"})
+
+    res = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "off"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert res.returncode == 0, res.stderr
+    assert "all models unloaded/released" in res.stdout
+    assert len((tmp_path / "launchctl_list.log").read_text(encoding="utf-8").splitlines()) >= 4
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"pid": 1234, "phase": "ready"},
+        {"pid": 1234, "phase": "recovering"},
+        {"pid": 1234, "phase": "failed"},
+        {"pid": 9999, "phase": "loading"},
+        None,
+    ],
+)
+def test_llm_off_does_not_kill_splash_on_timeout_when_not_starting(
+    tmp_path: Path, payload: dict[str, object] | None
+) -> None:
+    env, _ = _setup_llm(
+        tmp_path,
+        'url="${@: -1}"; if [[ "$url" == */memory/release ]]; then [[ "$url" == *:8081/* ]] && { printf 000; exit 28; }; printf 200; elif [[ "$url" == */models ]]; then printf \'{"data":[]}\\n200\'; fi',
+    )
+    env["LAUNCHCTL_LIST"] = "1234\t0\tlocal.splash.qwen4\n"
+    if payload is not None:
+        _write_serve_record(tmp_path, "8081", payload)
+
+    res = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "off"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert res.returncode != 0
+    assert "curl exit 28" in res.stderr
+    assert not (tmp_path / "launchctl.log").exists()
+
+
+def test_llm_off_handles_kill_failure_race_when_starting_splash_exits_or_stays_up(
+    tmp_path: Path,
+) -> None:
+    env, _ = _setup_llm(
+        tmp_path,
+        'url="${@: -1}"; if [[ "$url" == */memory/release ]]; then [[ "$url" == *:8081/* ]] && { printf 000; exit 28; }; printf 200; elif [[ "$url" == */models ]]; then printf \'{"data":[]}\\n200\'; fi',
+    )
+    env["LAUNCHCTL_LIST"] = "1234\t0\tlocal.splash.qwen4\n"
+    env["LAUNCHCTL_KILL_RC"] = "3"
+    env["LAUNCHCTL_LIST_AFTER_KILL"] = "-\t0\tlocal.splash.qwen4\n"
+    _write_serve_record(tmp_path, "8081", {"pid": 1234, "phase": "loading"})
+
+    ok = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "off"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stderr
+    assert "all models unloaded/released" in ok.stdout
+
+    still_up_dir = tmp_path / "still_up"
+    still_up_dir.mkdir()
+    env2, _ = _setup_llm(
+        still_up_dir,
+        'url="${@: -1}"; if [[ "$url" == */memory/release ]]; then [[ "$url" == *:8081/* ]] && { printf 000; exit 28; }; printf 200; elif [[ "$url" == */models ]]; then printf \'{"data":[]}\\n200\'; fi',
+    )
+    env2["LAUNCHCTL_LIST"] = "1234\t0\tlocal.splash.qwen4\n"
+    env2["LAUNCHCTL_KILL_RC"] = "1"
+    _write_serve_record(still_up_dir, "8081", {"pid": 1234, "phase": "loading"})
+
+    bad = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "off"],
+        env=env2,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode != 0
+    assert "failed to stop starting local.splash.qwen4 via launchctl" in bad.stderr
 
 
 def test_llm_off_allows_loaded_non_keepalive_agents_when_refused(
