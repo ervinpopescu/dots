@@ -1,0 +1,2 @@
+[sidebar]
+nvim_env = ["NVIM_APPNAME=nvim"]

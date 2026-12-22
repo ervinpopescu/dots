@@ -165,6 +165,7 @@ bin/volleyball.py
 
 {{ if not .is_macbook }}
 .config/flashspace/**
+.config/herdr-nvim/**
 .config/karabiner/**
 Library/**
 bin/gen-image

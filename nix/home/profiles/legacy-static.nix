@@ -74,6 +74,7 @@ let
     "Code - OSS"
     "git"
     "herdr"
+    "herdr-nvim"
     "lazygit"
     "private_notify"
     "tmux"

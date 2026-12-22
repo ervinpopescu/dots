@@ -45,6 +45,20 @@ augroup filetypedetect
 augroup END
 ]])
 vim.api.nvim_create_autocmd("Filetype", { pattern = "rust", command = "setlocal colorcolumn=100", group = Idgroup })
+if vim.env.HERDR_TAB_ID then
+  vim.api.nvim_create_autocmd("FileType", {
+    pattern = "image",
+    callback = function(ev)
+      vim.schedule(function()
+        if vim.api.nvim_buf_is_valid(ev.buf) then
+          vim.bo[ev.buf].modified = false
+        end
+      end)
+    end,
+    desc = "Keep read-only Snacks image buffers unmodified",
+    group = Idgroup,
+  })
+end
 vim.api.nvim_create_autocmd("Filetype", {
   pattern = { "rust", "python" },
   callback = function(ev)

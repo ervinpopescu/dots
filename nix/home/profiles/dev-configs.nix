@@ -116,6 +116,11 @@ in
     "nvim/lua/plugins/mason.lua".text = nvimMason;
     "pythonrc".text = pythonrc;
     "tmux/tmux.conf".text = tmuxConfig;
+  }
+  // lib.optionalAttrs capabilities.isMacbook {
+    # Herdr's nvim sidebar is vanilla unless this opts into the user's config.
+    # Snacks.image then renders supported images through Ghostty's Kitty protocol.
+    "herdr-nvim/config.toml".source = ../../../dot_config/herdr-nvim/config.toml;
   };
 
   home = {
