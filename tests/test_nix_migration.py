@@ -1557,7 +1557,14 @@ def test_herdr_sidebar_renders_images_with_snacks_only_in_herdr(tmp_path: Path) 
     legacy_static = (root / "nix/home/profiles/legacy-static.nix").read_text()
     common = (root / "nix/home/profiles/common.nix").read_text()
 
-    assert herdr_config["sidebar"]["nvim_env"] == ["NVIM_APPNAME=nvim"]
+    assert herdr_config["sidebar"]["nvim_env"] == [
+        "NVIM_APPNAME=nvim",
+        "VIMINIT=",
+        "SNACKS_GHOSTTY=1",
+    ]
+    vars_tmpl = (root / "dot_config/zsh/env/vars.zsh.tmpl").read_text()
+    assert 'if has("nvim") | let $MYVIMRC = stdpath("config")."/init.lua"' in vars_tmpl
+    assert 'let $MYVIMRC = $XDG_CONFIG_HOME."/vim/vimrc"' in vars_tmpl
     assert "image = { enabled = vim.env.HERDR_TAB_ID ~= nil }" in nvim_config
     assert 'pattern = "image"' in autocmds
     assert "vim.bo[ev.buf].modified = false" in autocmds
