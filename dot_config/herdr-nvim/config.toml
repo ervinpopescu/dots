@@ -1,2 +1,4 @@
 [sidebar]
-nvim_env = ["NVIM_APPNAME=nvim"]
+# VIMINIT= clears any stale inherited VIMINIT so Neovim loads init.lua;
+# SNACKS_GHOSTTY=1 skips headless XTVERSION detection before UI attach.
+nvim_env = ["NVIM_APPNAME=nvim", "VIMINIT=", "SNACKS_GHOSTTY=1"]

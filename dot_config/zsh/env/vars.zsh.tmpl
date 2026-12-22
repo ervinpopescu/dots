@@ -51,7 +51,7 @@ export TEXMFHOME=$XDG_DATA_HOME/texmf
 export TEXMFVAR=$XDG_CACHE_HOME/texlive/texmf-var
 export TEXMFCONFIG=$XDG_CONFIG_HOME/texlive/texmf-config
 {{ if .is_macbook -}}
-export VIMINIT='if !has("nvim") | let $MYVIMRC="$XDG_CONFIG_HOME/vim/vimrc" | source $MYVIMRC | endif'
+export VIMINIT='if has("nvim") | let $MYVIMRC = stdpath("config")."/init.lua" | if filereadable($MYVIMRC) | source $MYVIMRC | endif | else | let $MYVIMRC = $XDG_CONFIG_HOME."/vim/vimrc" | if filereadable($MYVIMRC) | source $MYVIMRC | endif | endif'
 {{ end -}}
 export WGETRC="$XDG_CONFIG_HOME"/wgetrc
 {{ if .is_linux -}}
