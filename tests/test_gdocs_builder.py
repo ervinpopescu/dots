@@ -261,6 +261,45 @@ def test_get_doc_requests_tabs_content(monkeypatch):
     }
 
 
+def test_get_doc_unwraps_first_tab_body_when_top_level_body_absent(monkeypatch):
+    monkeypatch.setattr(gdocs, "ensure_gws_available", lambda: None)
+    payload = {
+        "documentId": "doc-123",
+        "tabs": [
+            {
+                "tabProperties": {"tabId": "t.0", "title": "Tab 1"},
+                "documentTab": {
+                    "body": {"content": [{"endIndex": 15}]},
+                    "lists": {"kix.1": {"listProperties": {}}},
+                },
+            }
+        ],
+    }
+
+    class FakeProc:
+        returncode = 0
+        stdout = json.dumps(payload)
+        stderr = ""
+
+    monkeypatch.setattr(gdocs.subprocess, "run", lambda _cmd, **_kw: FakeProc())
+    doc = gdocs.get_doc("doc-123")
+    assert doc["body"] == {"content": [{"endIndex": 15}]}
+    assert doc["lists"] == {"kix.1": {"listProperties": {}}}
+    assert doc["tabs"] == payload["tabs"]
+    assert "_tab_id" not in doc
+
+    batches = []
+    monkeypatch.setattr(
+        gdocs, "execute_batch", lambda doc_id, reqs, tab_id=None: batches.append((tab_id, reqs))
+    )
+    gdocs.clear_doc("doc-123")
+    assert len(batches) == 1
+    assert batches[0][0] is None
+    assert batches[0][1][-1] == {
+        "deleteContentRange": {"range": {"startIndex": 1, "endIndex": 14}}
+    }
+
+
 def test_read_doc_preserves_hr_and_multiparagraph_cells_and_tabs(monkeypatch):
     fake_doc = {
         "tabs": [
