@@ -171,6 +171,13 @@ def get_doc(doc_id, tab_id=None):
                         }
                 print(f"[gdocs] Error: tab '{tab_id}' not found in doc {doc_id}", file=sys.stderr)
                 sys.exit(1)
+            if not data.get("body") and data.get("tabs"):
+                doc_tab = data["tabs"][0].get("documentTab") or {}
+                return {
+                    **data,
+                    "body": doc_tab.get("body", {}),
+                    "lists": data.get("lists") or doc_tab.get("lists", {}),
+                }
             return data
         elif "429" in res.stderr or "Quota exceeded" in res.stderr:
             wait_time = (attempt + 1) * READ_RETRY_DELAY_SEC
