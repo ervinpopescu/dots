@@ -83,8 +83,17 @@ and audit), `epub`, `djvu`, `verify`, and `cli`. Run it with any of:
 
    ```bash
    python3 ~/.agents/skills/ebook-pipeline/scripts/ebook_pipeline.py \
-     extract <best-source> --out tmp/ebook-work/<slug> --lang ro
+     extract <best-source> --out tmp/ebook-work/<slug> --lang ro \
+     --cover <optional-cover.jpg>
    ```
+
+   `extract` automatically:
+   - unquotes percent-encoded EPUB paths and `#fragment` anchors,
+   - drops repeated page-sized background images (`>= 15` identical copies, such
+     as PDF parchment tiles) while keeping covers and unique illustrations,
+   - OCRs image-only scanned EPUBs (`< 50` words and `>= 5` page scans) via
+     parallel Tesseract with 2x upscaling and TSV paragraph reconstruction,
+   - embeds `--cover` as the EPUB cover image when supplied.
 
    Review `book.json` and `chapters/`. If chapter boundaries were unstyled in
    the source (common in Word-exported EPUBs), split chapters cleanly at
@@ -100,9 +109,12 @@ and audit), `epub`, `djvu`, `verify`, and `cli`. Run it with any of:
 
    Unwraps redundant inline font spans, converts legacy `<b>`/`<i>`/`<center>`
    and CSS-styled italics/bold/superscript/verse classes into semantic XHTML5,
-   converts cedilla diacritics to comma-below, rejoins hyphenated line wraps
-   while preserving genuine hyphenated words, and ensures every chapter is under
-   250 KB.
+   converts cedilla diacritics to comma-below (including `nav.xhtml` and NCX
+   titles), strips bare and dash-wrapped page numbers (`- 1 -`) while keeping
+   numeric links, heals baked-in PDF inline hyphens and PalmDOC `&#0;` leaks
+   using book-corpus validation, rejoins broken mid-sentence paragraphs and
+   mid-sentence chapter splits, splits giant single-chapter files on explicit
+   headings, populates stub TOCs, and ensures every chapter is under 250 KB.
 
 4. **Audit and run targeted vision proofing** (`audit`):
 
@@ -148,3 +160,20 @@ and audit), `epub`, `djvu`, `verify`, and `cli`. Run it with any of:
    Confirm `passed: true`, zero `epubcheck` errors, and visually inspect the
    rendered PNG samples (cover, TOC, chapter opening, verse, map/illustration)
    with `read` before moving final files into the reader library.
+
+## Library-Wide QA Checklist (Before Replacing Originals)
+
+When processing a full library, run an independent read-only check against the
+immutable originals covering:
+
+- **Fidelity:** text recall, trigram order recall, zero lost valid internal
+  links or TOC/nav entries, zero broken links/nav/images, `epubcheck` 0 errors,
+  and zero cedillas (body + `nav.xhtml` + `toc.ncx`).
+- **Readability:** zero image-only EPUBs, zero repeated page-background image
+  bloat, low mid-sentence broken-paragraph rate, zero mid-sentence chapter
+  splits, zero baked-in PDF line-break hyphens or PalmDOC `&#0;` leaks, and no
+  stub (`<= 2` entry) TOCs or single-chapter dumps on full novels.
+- **Covers & catalog:** visual contact-sheet check of every cover (no missing,
+  auto-generated, text-page screenshot, or watermarked covers), internal EPUB
+  `cover-image` metadata set, unified author names, and accurate series/volume
+  grouping.

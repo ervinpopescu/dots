@@ -730,3 +730,264 @@ def test_epub3_nav_toc_fragments_and_normalize_lang_switch_cedillas(tmp_path: Pa
     assert ver["cedilla_count"] == 0
     if shutil.which("epubcheck"):
         assert ver["passed"] is True
+
+
+def test_quality_cleanup_dehyphenation_palmdoc_splits_bg_and_cover(tmp_path: Path) -> None:
+    if importlib.util.find_spec("bs4") is None or importlib.util.find_spec("PIL") is None:
+        pytest.skip("bs4 or pillow not installed in stdlib-only test venv")
+    from PIL import Image
+
+    # Build a synthetic EPUB combining: repeated 300x420 background image (16x),
+    # dash page numbers (- 1 -), mid-sentence paragraph breaks, mid-sentence split across
+    # a 0-word illustration chapter, inline PDF hyphens, and PalmDOC &#0; leaks.
+    bg_path = tmp_path / "bg.jpg"
+    img = Image.new("RGB", (300, 420), (240, 232, 210))
+    # Add non-uniform pixels so compressed JPEG exceeds 10KB threshold.
+    px = img.load()
+    for y in range(420):
+        for x in range(300):
+            px[x, y] = ((x * 37 + y * 13) % 256, (x * 19 + y * 53) % 256, (x * 7 + y * 29) % 256)
+    img.save(bg_path, format="JPEG", quality=95)
+    assert bg_path.stat().st_size >= 10_000
+
+    illus_path = tmp_path / "illus.jpg"
+    Image.new("RGB", (300, 420), (40, 80, 120)).save(illus_path, format="JPEG", quality=90)
+    ext_cover = tmp_path / "publisher_cover.jpg"
+    Image.new("RGB", (400, 600), (120, 30, 30)).save(ext_cover, format="JPEG", quality=90)
+
+    # Create >=500 words with repeated unhyphenated vocabulary + high PDF hyphen density.
+    vocab_line = (
+        "Posibilitate și subterană pentru cercetarea arhipelagului închisoare "
+        "frecvență profesorul ofițerului temeri împreună. "
+    )
+    bg_tags = "".join(f'<p><img src="images/bg_{i}.jpg" alt=""/></p>' for i in range(16))
+    ch1_html = (
+        '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+        f"{bg_tags}"
+        "<p>- 1 -</p>"
+        f"<p>{vocab_line * 45}</p>"
+        "<p>O posi-bilitate subte-rană a arhi-pelagului într-o zi de iarnă cu "
+        "ofițer&amp;#0;itaului care avea</p>"
+        '<p id="cont_p">curaj și voință într-adevăr.</p>'
+        "<p>Această frază se termină brusc în</p>"
+        "</body></html>"
+    )
+    ch2_html = (
+        '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+        '<p><img src="images/illus.jpg" alt="Scene"/></p>'
+        "</body></html>"
+    )
+    ch3_html = (
+        '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+        '<p id="tail_id">mijlocul propoziției după ilustrație.</p>'
+        '<p>Vezi <a href="ch1.xhtml#cont_p">nota</a> și <a href="#tail_id">înapoi</a>.</p>'
+        "</body></html>"
+    )
+
+    src_epub = tmp_path / "messy.epub"
+    with zipfile.ZipFile(src_epub, "w") as zf:
+        zf.writestr("mimetype", b"application/epub+zip", zipfile.ZIP_STORED)
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        bg_items = "".join(
+            f'<item id="bg{i}" href="images/bg_{i}.jpg" media-type="image/jpeg"/>'
+            for i in range(16)
+        )
+        zf.writestr(
+            "OEBPS/content.opf",
+            '<?xml version="1.0"?>'
+            '<package xmlns="http://www.idpf.org/opf" version="2.0" unique-identifier="id">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>Test</dc:title><dc:creator>Autor</dc:creator>"
+            "<dc:language>ro</dc:language></metadata>"
+            "<manifest>"
+            '<item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="c3" href="ch3.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="il" href="images/illus.jpg" media-type="image/jpeg"/>'
+            f"{bg_items}</manifest>"
+            '<spine><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/></spine>'
+            "</package>",
+        )
+        zf.writestr("OEBPS/ch1.xhtml", ch1_html)
+        zf.writestr("OEBPS/ch2.xhtml", ch2_html)
+        zf.writestr("OEBPS/ch3.xhtml", ch3_html)
+        zf.writestr("OEBPS/images/illus.jpg", illus_path.read_bytes())
+        bg_bytes = bg_path.read_bytes()
+        for i in range(16):
+            zf.writestr(f"OEBPS/images/bg_{i}.jpg", bg_bytes)
+
+    work = tmp_path / "work"
+    meta = ep.extract_source(src_epub, work, lang="ro", cover=ext_cover)
+    # All 16 repeated page backgrounds dropped; unique illustration + external cover kept.
+    imgs = sorted(p.name for p in (work / "images").iterdir())
+    assert "illus.jpg" in imgs
+    assert meta["cover"] in imgs
+    assert not any(n.startswith("bg_") for n in imgs)
+
+    ep.normalize_workspace(work, lang="ro", strip_page_numbers=True)
+    qa = ep.audit_workspace(work)
+    assert qa["broken_links"] == []
+
+    ch1 = (work / "chapters/ch001.xhtml").read_text(encoding="utf-8")
+    ch3 = (work / "chapters/ch003.xhtml").read_text(encoding="utf-8")
+    assert "- 1 -" not in ch1
+    assert "posibilitate" in ch1 and "posi-bilitate" not in ch1
+    assert "subterană" in ch1 and "subte-rană" not in ch1
+    assert "într-o" in ch1 and "într-adevăr" in ch1  # genuine hyphens preserved
+    assert "ofițerului" in ch1 and "&#0;" not in ch1
+    assert 'id="cont_p"' in ch1
+    assert "termină brusc în" in ch1 and "mijlocul propoziției după ilustrație." in ch1
+    assert 'href="ch001.xhtml#tail_id"' in ch3
+
+    out_epub = tmp_path / "clean.epub"
+    ep.build_epub(work, out_epub)
+    with zipfile.ZipFile(out_epub) as zf:
+        opf = zf.read("OEBPS/content.opf").decode("utf-8")
+        assert 'properties="cover-image"' in opf
+
+
+def test_single_giant_chapter_splits_on_explicit_headings(tmp_path: Path) -> None:
+    if importlib.util.find_spec("bs4") is None:
+        pytest.skip("bs4 not installed in stdlib-only test venv")
+
+    work = tmp_path / "giant"
+    (work / "chapters").mkdir(parents=True)
+    (work / "images").mkdir(parents=True)
+    (work / "styles").mkdir(parents=True)
+    shutil.copyfile(ep.TEMPLATE_CSS, work / "styles/universal.css")
+
+    filler = ("Cuvânt simplu de test pentru volum mare. " * 450).strip()
+    parts = ["<p>Titlu de carte</p>"]
+    for i in range(1, 6):
+        parts.append(f"<p>Capitolul {i}</p>")
+        parts.append(f"<p>{filler}</p>")
+    (work / "chapters/ch001.xhtml").write_text(
+        ep.wrap_xhtml_document("Carte", "\n".join(parts), lang="ro"),
+        encoding="utf-8",
+    )
+    (work / "book.json").write_text(
+        json.dumps(
+            {
+                "title": "Carte",
+                "author": "Autor",
+                "language": "ro",
+                "cover": None,
+                "chapters": [
+                    {"file": "ch001.xhtml", "title": "Carte", "level": 1, "epub_type": "chapter"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    ep.normalize_workspace(work, lang="ro")
+    meta = json.loads((work / "book.json").read_text(encoding="utf-8"))
+    assert len(meta["chapters"]) == 6  # frontmatter + 5 chapters
+    assert len(meta["toc"]) == 6
+    assert "<h2>Capitolul 1</h2>" in (work / "chapters/ch002.xhtml").read_text(encoding="utf-8")
+
+
+def test_ocr_single_page_tsv_drops_blank_low_conf_pages_and_margin_specks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if importlib.util.find_spec("PIL") is None:
+        pytest.skip("pillow not installed in stdlib-only test venv")
+    from ebook_pipeline import extract as ep_extract
+    from PIL import Image
+
+    page_img = tmp_path / "blank.png"
+    Image.new("RGB", (400, 600), (245, 245, 245)).save(page_img)
+
+    # Low-confidence blank-page static must return empty.
+    fake_low = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "5\t1\t1\t1\t1\t1\t10\t10\t20\t20\t18.5\tAE\n"
+        "5\t1\t1\t1\t1\t2\t40\t10\t20\t20\t12.0\tES\n"
+    )
+    monkeypatch.setattr(
+        ep_extract.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=fake_low.encode("utf-8"), stderr=b""
+        ),
+    )
+    lines, _ = ep_extract._ocr_single_page_tsv(page_img, "ron")
+    assert lines == []
+
+    # High-confidence body text keeps words and drops low-confidence margin punctuation specks.
+    fake_good = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "5\t1\t1\t1\t1\t1\t40\t20\t80\t24\t92.0\tBuna\n"
+        "5\t1\t1\t1\t1\t2\t130\t20\t80\t24\t94.0\tdimineata.\n"
+        "5\t1\t1\t1\t1\t3\t220\t20\t10\t24\t45.0\t:\n"
+    )
+    monkeypatch.setattr(
+        ep_extract.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=fake_good.encode("utf-8"), stderr=b""
+        ),
+    )
+    lines2, _ = ep_extract._ocr_single_page_tsv(page_img, "ron")
+    assert len(lines2) == 1
+    assert lines2[0][1] == "Buna dimineata."
+
+
+def test_inline_tag_merge_ocr_year_brace_footnotes_and_spaced_hyphens(tmp_path: Path) -> None:
+    # 1. Adjacent identical bare inline tags merge cleanly + {N} becomes <sup>N</sup> (not in code).
+    frag = (
+        "<p><em>Aceast</em><em>ă</em> <strong>Cire</strong><strong>ș</strong><strong>arii</strong>"
+        " (1802-l885) nota{1} <sup>{2}</sup> <code>arr{3}</code></p>"
+    )
+    cleaned = ep.sanitize_html_fragment(frag, lang="ro")
+    assert "(1802-1885)" in cleaned
+    assert "<code>arr{3}</code>" in cleaned
+    if importlib.util.find_spec("bs4") is not None:
+        assert "<em>Această</em>" in cleaned
+        assert "<strong>Cireșarii</strong>" in cleaned
+        assert "<sup>1</sup>" in cleaned
+        assert "<sup>2</sup>" in cleaned
+
+    # 2. Spaced OCR inline hyphen rejoins ONLY when corpus-attested.
+    from ebook_pipeline.text import build_word_freq, dehyphenate_spaced_inline
+
+    freq = build_word_freq(["povestea continua povestea"])
+    assert dehyphenate_spaced_inline("poves- tea necunoscut- cuvant", freq) == (
+        "povestea necunoscut- cuvant"
+    )
+
+
+def test_xhtml5_prefixed_epub_type_col_wrapping_nested_blocks_and_svg_dedup() -> None:
+    if importlib.util.find_spec("bs4") is None:
+        pytest.skip("bs4 not installed in stdlib-only test venv")
+    from ebook_pipeline.extract import _sanitize_svg_bytes
+
+    frag = (
+        '<h4 epub:type="ordinal z3998:roman">VII</h4>'
+        '<blockquote epub:type="z3998:letter"><p>Hi</p></blockquote>'
+        "<table><col /><col /><tr><td>A</td><td>B</td></tr></table>"
+        '<em><div id="pb_1"></div></em>'
+        "<h2><blockquote>Title</blockquote></h2>"
+        '<p>Note <section><a id="f1"></a></section></p>'
+    )
+    cleaned = ep.sanitize_html_fragment(frag, lang="en")
+    assert "z3998:" not in cleaned
+    assert 'epub:type="ordinal"' in cleaned
+    assert "<table><colgroup><col /><col /></colgroup>" in cleaned
+    assert '<em><span id="pb_1"></span></em>' in cleaned
+    assert "<h2>Title</h2>" in cleaned
+    assert '<p>Note <a id="f1"></a></p>' in cleaned
+
+    dup_svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg"><defs>'
+        b'<path id="gl0" d="M 0 0"/><path id="gl0" d="M 0 0"/>'
+        b"</defs></svg>"
+    )
+    fixed_svg = _sanitize_svg_bytes(dup_svg).decode("utf-8")
+    assert fixed_svg.count('id="gl0"') == 1
