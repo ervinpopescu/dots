@@ -5,11 +5,12 @@ ROUTER="http://127.0.0.1:8080"
 SPLASH_QWEN4="http://127.0.0.1:8081"
 SPLASH_QWEN36="http://127.0.0.1:8082"
 LAUNCH_DIR="$HOME/Library/LaunchAgents"
+SPLASH_RUNTIME_DIR="$HOME/Library/Application Support/Splash/runtime"
 UID_NUM="$(id -u)"
 
-local_curl() { curl -q --noproxy '*' "$@"; }
+local_curl() { curl -q --noproxy '*' --connect-timeout 2 "$@"; }
 
-agent_state() {
+agent_info() {
   local label="$1" out
   if ! out=$(launchctl list 2>/dev/null); then
     echo "error"
@@ -19,7 +20,7 @@ agent_state() {
     $3 == l {
       found = 1
       if ($1 == "-") print "loaded"
-      else if ($1 ~ /^[0-9]+$/) print "running"
+      else if ($1 ~ /^[0-9]+$/) print "running " $1
       else print "error"
       exit
     }
@@ -27,13 +28,81 @@ agent_state() {
   ' <<<"$out"
 }
 
+splash_is_starting() {
+  local url="$1" pid="$2" port record
+  [[ -n "$pid" ]] || return 1
+  port="${url##*:}"
+  port="${port%%/*}"
+  record="$SPLASH_RUNTIME_DIR/serve-${port}.json"
+  [[ -f "$record" ]] || return 1
+  python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+except Exception:
+    sys.exit(1)
+if (
+    isinstance(d, dict)
+    and type(d.get("pid")) is int
+    and str(d["pid"]) == sys.argv[2]
+    and d.get("phase") in ("starting", "loading", "warming")
+):
+    sys.exit(0)
+sys.exit(1)
+' "$record" "$pid" 2>/dev/null
+}
+
+stop_starting_splash() {
+  local label="$1" state="" cur_pid="" i
+  # shortcut: serve-record check and launchctl SIGTERM are non-atomic (~ms startup-to-ready or respawn window), replace with an atomic stop-if-starting API if Splash adds one
+  if ! launchctl kill SIGTERM "gui/$UID_NUM/$label" 2>/dev/null; then
+    read -r state cur_pid <<<"$(agent_info "$label")"
+    case "$state" in
+      absent | loaded) return 0 ;;
+      error)
+        echo "failed to verify $label state via launchctl" >&2
+        return 1
+        ;;
+      *)
+        echo "failed to stop starting $label via launchctl" >&2
+        return 1
+        ;;
+    esac
+  fi
+  for i in $(seq 0 20); do
+    read -r state cur_pid <<<"$(agent_info "$label")"
+    case "$state" in
+      absent | loaded) return 0 ;;
+      error)
+        echo "failed to verify $label state via launchctl" >&2
+        return 1
+        ;;
+    esac
+    if ((i < 20)); then
+      sleep 0.5
+    fi
+  done
+  echo "$label did not stop after SIGTERM (still running as pid ${cur_pid:-unknown})" >&2
+  return 1
+}
+
 down_status() {
-  local label="$1" rc="$2" prefix="${3:-}" state
-  if [[ "$rc" -ne 7 ]]; then
+  local label="$1" rc="$2" prefix="${3:-}" splash_url="${4:-}" state="" pid=""
+  if [[ "$rc" -ne 7 && ! ("$rc" -eq 28 && -n "$splash_url") ]]; then
     echo "${prefix}unreachable"
     return 0
   fi
-  state=$(agent_state "$label")
+  read -r state pid <<<"$(agent_info "$label")"
+  if [[ "$rc" -eq 28 ]]; then
+    # Splash binds its port before listen(); macOS times out connect() until ready.
+    if [[ "$state" == "running" ]] && splash_is_starting "$splash_url" "$pid"; then
+      echo "${prefix}starting"
+    else
+      echo "${prefix}unreachable"
+    fi
+    return 0
+  fi
   case "$state" in
     running) echo "${prefix}starting" ;;
     loaded | absent) echo "${prefix}stopped" ;;
@@ -42,11 +111,11 @@ down_status() {
 }
 
 unload_router() {
-  local resp code raw payloads payload rc state
+  local resp code raw payloads payload rc state=""
   resp=$(local_curl -s -m 3 -w '\n%{http_code}' "$ROUTER/models" 2>/dev/null)
   rc=$?
   if [[ "$rc" -eq 7 ]]; then
-    state=$(agent_state "local.llama-server.router")
+    read -r state _ <<<"$(agent_info "local.llama-server.router")"
     case "$state" in
       absent | loaded) return 0 ;;
       running)
@@ -111,14 +180,18 @@ for m in data:
 }
 
 release_splash() {
-  local url="$1" label="$2" code rc state
+  local url="$1" label="$2" stop_on_startup="${3:-0}" code rc state="" pid=""
   code=$(local_curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST "$url/v1/memory/release" 2>/dev/null)
   rc=$?
   if [[ "$rc" -eq 7 ]]; then
-    state=$(agent_state "$label")
+    read -r state pid <<<"$(agent_info "$label")"
     case "$state" in
       absent | loaded) return 0 ;;
       running)
+        if [[ "$stop_on_startup" == "1" ]] && splash_is_starting "$url" "$pid"; then
+          stop_starting_splash "$label"
+          return $?
+        fi
         echo "$label is starting up (weights loading); retry once ready" >&2
         return 1
         ;;
@@ -127,6 +200,17 @@ release_splash() {
         return 1
         ;;
     esac
+  fi
+  if [[ "$rc" -eq 28 && (-z "$code" || "$code" == "000") ]]; then
+    read -r state pid <<<"$(agent_info "$label")"
+    if [[ "$state" == "running" ]] && splash_is_starting "$url" "$pid"; then
+      if [[ "$stop_on_startup" == "1" ]]; then
+        stop_starting_splash "$label"
+        return $?
+      fi
+      echo "$label is starting up (weights loading); retry once ready" >&2
+      return 1
+    fi
   fi
   if [[ "$rc" -eq 0 && "$code" == 200 ]]; then
     return 0
@@ -145,7 +229,7 @@ splash_status() {
   resp=$(local_curl -s -m 3 -w '\n%{http_code}' "$url/status" 2>/dev/null)
   rc=$?
   if [[ "$rc" -ne 0 ]]; then
-    down_status "$label" "$rc"
+    down_status "$label" "$rc" "" "$url"
     return 0
   fi
   if [[ "$resp" != *$'\n'* ]]; then
@@ -267,8 +351,8 @@ else:
   off)
     qwen4_status=0
     qwen36_status=0
-    release_splash "$SPLASH_QWEN4" "local.splash.qwen4" || qwen4_status=1
-    release_splash "$SPLASH_QWEN36" "local.splash.qwen36" || qwen36_status=1
+    release_splash "$SPLASH_QWEN4" "local.splash.qwen4" 1 || qwen4_status=1
+    release_splash "$SPLASH_QWEN36" "local.splash.qwen36" 1 || qwen36_status=1
     unload_router || exit 1
     if [[ "$qwen4_status" -eq 0 && "$qwen36_status" -eq 0 ]]; then
       echo "all models unloaded/released"
