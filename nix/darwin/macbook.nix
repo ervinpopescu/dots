@@ -1,4 +1,61 @@
-_: {
+_:
+let
+  withExtras = false;
+  extraBrews = [
+    "actionlint"
+    "asn"
+    "cloudflare-speed-cli"
+    "docker-clean"
+    "dos2unix"
+    "dust"
+    "exif"
+    "exiftool"
+    "ffmpeg"
+    "findutils"
+    "gawk"
+    "ghidra"
+    "gnu-getopt"
+    "gnu-indent"
+    "gnu-sed"
+    "gnu-tar"
+    "grep"
+    "imagemagick"
+    "iproute2mac"
+    "llama.cpp"
+    "models"
+    "ncdu"
+    {
+      name = "nmap";
+      args = [ "HEAD" ];
+    }
+    "pandoc"
+    "pipx"
+    "podman"
+    "poppler"
+    "pv"
+    "showkey"
+    "socat"
+    "subversion"
+    "swift-format"
+    "telnet"
+    "tesseract-lang"
+    "testdisk"
+    "winetricks"
+    "xcodegen"
+    "xdg-ninja"
+    "zenity"
+  ];
+  extraCasks = [
+    "gitify"
+    "homebrew-app"
+    "jellyfin-media-player"
+    "mactex-no-gui"
+    "opensuperwhisper"
+    "sshfs-mac"
+    "vlc"
+  ];
+in
+{
   nixpkgs.config.allowUnfree = true;
 
   # Keep flakes enabled in /etc/nix/nix.conf so root-run `sudo darwin-rebuild`
@@ -54,6 +111,10 @@ _: {
     };
   };
 
+  # nix-darwin links only selected share/ paths into /etc/profiles; zplug is
+  # sourced from there by .zshrc, so a fresh machine needs no Homebrew zplug.
+  environment.pathsToLink = [ "/share/zplug" ];
+
   homebrew = {
     enable = true;
     # Keep cleanup disabled so manually installed formulae/casks are never
@@ -63,103 +124,43 @@ _: {
       "incoai/tap"
       "olets/tap"
     ];
-    # Cross-platform CLI/dev tools and terminals (alacritty, bat, claude-code,
-    # cmake, codex, delta, eza, fd, fzf, gh, ghostty-bin, glow, go,
-    # herdr, htop, just, lazygit, lf, neovim, nerd-fonts.caskaydia-mono,
-    # pi-coding-agent, python3, ripgrep, shellcheck, tmux, vim, wezterm, wget,
-    # yq, zplug, zsh-completions) are owned by Home Manager.
+    # Only what this repository's config needs on a first setup. Cross-platform
+    # CLI/dev tools and terminals are owned by Home Manager; set withExtras to
+    # also install the personal, non-essential tools listed in extraBrews and
+    # extraCasks.
     brews = [
-      "actionlint"
-      "ada-url"
-      "asn"
       "chezmoi"
-      "cloudflare-speed-cli"
-      "coreutils"
-      "csvtomd"
-      "diffutils"
-      "docker"
-      "docker-buildx"
-      "docker-clean"
-      "docker-credential-helper"
-      "dos2unix"
-      "dust"
-      "exif"
-      "exiftool"
-      "ffmpeg"
-      "findutils"
-      "gawk"
-      "ghidra"
-      "git-flow"
-      "gnu-getopt"
-      "gnu-indent"
-      "gnu-sed"
-      "gnu-tar"
-      "grep"
-      "hyperfine"
-      "imagemagick"
-      "incoai/tap/splash"
-      "iproute2mac"
-      "libraw"
-      "llama.cpp"
+      # Pre-commit hooks run these with `language: system`.
       "markdownlint-cli2"
+      "prettier"
       # Matches the Herdr plugin manifest, so plugin builds reuse this binary.
       "memex"
-      "models"
-      "ncdu"
-      {
-        name = "nmap";
-        args = [ "HEAD" ];
-      }
+      # Sourced from /opt/homebrew by .zprofile and completions.zsh.
       "nvm"
       "olets/tap/zsh-abbr"
-      "pandoc"
+      # Run by the splash launchd agent in nix/home/profiles/macbook.nix.
+      "incoai/tap/splash"
+      # Called by ~/bin scripts that Home Manager installs: coreutils (nproc)
+      # and parallel by convert_raw_to_jpg.sh, tree by dots-dir-tree.sh, and
+      # watch by watch-runs.
+      "coreutils"
+      # Shadows /usr/bin/diff; the zsh diff alias passes GNU-only flags.
+      "diffutils"
       "parallel"
-      "pipx"
-      "pkg-config-wrapper"
-      "podman"
-      "poppler"
-      "prettier"
-      "pv"
-      "python-setuptools"
-      "python-tk@3.11"
-      "python@3.11"
-      "python@3.12"
-      "python@3.13"
-      "showkey"
-      "socat"
-      "subversion"
-      "swift-format"
-      "tailscale"
-      "telnet"
-      "tesseract"
-      "tesseract-lang"
-      "testdisk"
       "tree"
-      "uv"
       "watch"
-      "winetricks"
-      "xcodegen"
-      "xdg-ninja"
-      "zenity"
-    ];
+    ]
+    ++ (if withExtras then extraBrews else [ ]);
     casks = [
       "alt-tab"
-      "antigravity-cli"
       "docker-desktop"
       "flashspace"
       "gcloud-cli"
-      "gitify"
-      "homebrew-app"
-      "jellyfin-media-player"
       "jordanbaird-ice"
       "karabiner-elements"
       "keepingyouawake"
-      "macfuse"
-      "mactex-no-gui"
       "middleclick"
-      "opensuperwhisper"
-      "sshfs-mac"
-      "vlc"
-    ];
+    ]
+    ++ (if withExtras then extraCasks else [ ]);
   };
 }

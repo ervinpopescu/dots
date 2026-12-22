@@ -74,7 +74,6 @@ let
     text = builtins.readFile ../../scripts/seed-herdr-machines.sh;
   };
 
-  herdrBin = if capabilities.isMacbook then "/opt/homebrew/bin/herdr" else "";
   herdrPluginPins = pkgs.writeText "herdr-plugins.json" (
     builtins.readFile ../../data/herdr-plugins.json
   );
@@ -148,9 +147,9 @@ in
       );
 
       syncHerdrPlugins = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        herdr_bin=${lib.escapeShellArg herdrBin}
+        herdr_bin=${lib.escapeShellArg (lib.getExe pkgs.herdr)}
         if [[ ! -x $herdr_bin ]]; then
-          for candidate in ${lib.escapeShellArg (lib.getExe pkgs.herdr)} "$HOME/.local/bin/herdr" /usr/local/bin/herdr /usr/bin/herdr; do
+          for candidate in "$HOME/.local/bin/herdr" /usr/local/bin/herdr /usr/bin/herdr; do
             if [[ -x $candidate ]]; then
               herdr_bin=$candidate
               break

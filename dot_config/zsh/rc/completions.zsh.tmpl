@@ -2,7 +2,7 @@
 
 {{ if eq .chezmoi.os "darwin" -}}
 if type brew &>/dev/null; then
-  FPATH=$(brew --prefix)/share/zsh-abbr:$(brew --prefix)/share/zsh-completions:$FPATH
+  FPATH=$(brew --prefix)/share/zsh-abbr:$FPATH
 fi
 fpath=(~/.local/share/zsh/completions $fpath)
 {{ else -}}
