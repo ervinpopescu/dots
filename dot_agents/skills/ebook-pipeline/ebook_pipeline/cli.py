@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ext.add_argument("--lang", default="ro")
     p_ext.add_argument("--title", default=None)
     p_ext.add_argument("--author", default=None)
+    p_ext.add_argument("--cover", type=Path, default=None)
     p_ext.add_argument(
         "--force",
         action="store_true",
@@ -80,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
             lang=args.lang,
             title=args.title,
             author=args.author,
+            cover=args.cover,
             force=args.force,
         )
     elif args.command == "normalize":

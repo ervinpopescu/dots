@@ -309,7 +309,11 @@ def sanitize_html_fragment(
             raw_el_id = str(el["id"])
             allowed_attrs["id"] = id_map.get(raw_el_id, sanitize_id(raw_el_id))
         if el.get("epub:type"):
-            allowed_attrs["epub:type"] = el["epub:type"]
+            raw_et = el["epub:type"]
+            tokens = raw_et if isinstance(raw_et, list) else str(raw_et).split()
+            clean_et = [str(tok) for tok in tokens if ":" not in str(tok)]
+            if clean_et:
+                allowed_attrs["epub:type"] = " ".join(clean_et)
         if el.name == "a" and el.get("href"):
             href_val = str(el["href"])
             if not UNSAFE_URI_RE.match(href_val):
@@ -333,6 +337,70 @@ def sanitize_html_fragment(
         for bad_wrap in list(tbl.find_all(["blockquote", "div"], recursive=False)):
             if bad_wrap.find("tr"):
                 bad_wrap.unwrap()
+        direct_cols = tbl.find_all("col", recursive=False)
+        if direct_cols:
+            cg = soup.new_tag("colgroup")
+            direct_cols[0].insert_before(cg)
+            for col_el in direct_cols:
+                cg.append(col_el.extract())
+
+    # XHTML5 forbids flow-only blocks inside phrasing-only parents; preserve IDs as <span>.
+    phrasing_parents = frozenset(
+        {
+            "p",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "em",
+            "strong",
+            "span",
+            "small",
+            "sub",
+            "sup",
+            "abbr",
+            "cite",
+            "code",
+            "q",
+            "mark",
+            "time",
+            "label",
+            "dt",
+        }
+    )
+    flow_only = frozenset(
+        {
+            "div",
+            "section",
+            "article",
+            "aside",
+            "blockquote",
+            "header",
+            "footer",
+            "nav",
+            "figure",
+            "figcaption",
+            "address",
+            "main",
+            "p",
+            "hr",
+        }
+    )
+    for blk in reversed(list(body.find_all(list(flow_only)))):
+        if id(blk) in foreign_descendants or blk.parent is None:
+            continue
+        if blk.find_parent(phrasing_parents) is None:
+            continue
+        if blk.name == "hr":
+            blk.name = "br"
+            blk.attrs = {}
+        elif blk.get("id"):
+            blk.name = "span"
+            blk.attrs = {"id": blk["id"]}
+        else:
+            blk.unwrap()
 
     body.smooth()
 
@@ -378,6 +446,52 @@ def sanitize_html_fragment(
             if new_val != str(text_node):
                 text_node.replace_with(new_val)
 
+    # Convert plain-text {N} footnote markers into semantic <sup>N</sup> (outside code/math/svg).
+    brace_fn_re = re.compile(r"\{(\d{1,3})\}")
+    for text_node in list(body.descendants):
+        if not isinstance(text_node, NavigableString):
+            continue
+        raw_t = str(text_node)
+        if "{" not in raw_t or not brace_fn_re.search(raw_t):
+            continue
+        parent = text_node.parent
+        if parent and (
+            id(parent) in foreign_descendants
+            or parent.find_parent(["svg", "math", "code", "pre"]) is not None
+            or getattr(parent, "name", "").lower() in ("svg", "math", "code", "pre")
+        ):
+            continue
+        if parent and getattr(parent, "name", "").lower() == "sup":
+            text_node.replace_with(brace_fn_re.sub(r"\1", raw_t))
+            continue
+        parts = brace_fn_re.split(raw_t)
+        nodes: list[Any] = []
+        for idx, part in enumerate(parts):
+            if not part:
+                continue
+            if idx % 2 == 1:
+                sup_t = soup.new_tag("sup")
+                sup_t.string = part
+                nodes.append(sup_t)
+            else:
+                nodes.append(NavigableString(part))
+        if nodes:
+            text_node.replace_with(*nodes)
+
+    # Merge adjacent identical bare inline tags (e.g. <em>Aceast</em><em>ă</em> -> <em>Această</em>).
+    merge_inline = frozenset({"em", "strong", "i", "b"})
+    for tag_el in list(body.find_all(list(merge_inline))):
+        if tag_el.parent is None or tag_el.attrs:
+            continue
+        while True:
+            nxt = tag_el.next_sibling
+            if isinstance(nxt, Tag) and nxt.name == tag_el.name and not nxt.attrs:
+                for child in list(nxt.contents):
+                    tag_el.append(child.extract())
+                nxt.decompose()
+            else:
+                break
+
     for p_tag in list(body.find_all("p")):
         if (
             p_tag.find(["img", "svg", "math"])
@@ -389,7 +503,11 @@ def sanitize_html_fragment(
         if not txt:
             p_tag.decompose()
             continue
-        if strip_page_numbers and not p_tag.find("a") and re.fullmatch(r"\d{1,4}", txt):
+        if (
+            strip_page_numbers
+            and not p_tag.find("a")
+            and re.fullmatch(r"(?:[-–—]\s*)?\d{1,4}(?:\s*[-–—])?", txt)
+        ):
             p_tag.decompose()
             continue
         if re.fullmatch(r"[\*\-\u2014\u2013\u2022\s]{3,}", txt) and "*" in txt:
@@ -509,6 +627,13 @@ def _sanitize_xml_stdlib(
             if elem.attrib.get("id"):
                 raw_eid = elem.attrib["id"]
                 elem.attrib["id"] = id_map.get(raw_eid, sanitize_id(raw_eid))
+            for et_key in (f"{{{EPUB_NS}}}type", "epub:type"):
+                if et_key in elem.attrib:
+                    clean_et = [tok for tok in elem.attrib[et_key].split() if ":" not in tok]
+                    if clean_et:
+                        elem.attrib[et_key] = " ".join(clean_et)
+                    else:
+                        del elem.attrib[et_key]
             if elem.attrib.get("href", "").startswith("#"):
                 raw_f = elem.attrib["href"][1:]
                 if raw_f in id_map:
