@@ -702,6 +702,12 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
             conditions={"or .is_lenovo .is_hp": is_lenovo or profile == "hp"},
         ),
     )
+    if is_macbook:
+        _write_file(
+            dest,
+            ".config/herdr-nvim/config.toml",
+            (REPO_ROOT / "dot_config/herdr-nvim/config.toml").read_bytes(),
+        )
 
     # --- 4. desktop.nix ---
     if is_cloudtop:
@@ -956,6 +962,7 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
     # Macbook-only and Linux-desktop-only files added after the baseline commit.
     post_baseline_ignores = {
         ".config/flashspace/**",
+        ".config/herdr-nvim/**",
         ".config/karabiner/**",
         "Library/**",
         "models/**",
@@ -1540,6 +1547,79 @@ def test_herdr_plugin_sync_is_enabled_on_server_profiles() -> None:
     assert "syncHerdrPlugins = lib.hm.dag.entryAfter" in dev_configs
     assert "syncHerdrPlugins = lib.mkIf (!capabilities.isServer)" not in dev_configs
     assert "lib.getExe pkgs.herdr" in dev_configs
+
+
+def test_herdr_sidebar_renders_images_with_snacks_only_in_herdr(tmp_path: Path) -> None:
+    root = REPO_ROOT
+    nvim_config = (root / "dot_config/nvim/lua/plugins/ui.lua").read_text()
+    autocmds = (root / "dot_config/nvim/lua/config/autocmds.lua").read_text()
+    herdr_config = tomllib.loads((root / "dot_config/herdr-nvim/config.toml").read_text())
+    legacy_static = (root / "nix/home/profiles/legacy-static.nix").read_text()
+    common = (root / "nix/home/profiles/common.nix").read_text()
+
+    assert herdr_config["sidebar"]["nvim_env"] == ["NVIM_APPNAME=nvim"]
+    assert "image = { enabled = vim.env.HERDR_TAB_ID ~= nil }" in nvim_config
+    assert 'pattern = "image"' in autocmds
+    assert "vim.bo[ev.buf].modified = false" in autocmds
+
+    module_managed = set(
+        _eval_nix_binding(legacy_static, r"moduleManagedConfigEntries\s*=\s*", {"homeDir": ""})  # type: ignore[arg-type]
+    )
+    assert "herdr-nvim" in module_managed
+
+    for profile in parity.PROFILES:
+        hm_dir = tmp_path / profile
+        hm_dir.mkdir()
+        _materialize_nix_profile(profile, hm_dir)
+        cfg_file = hm_dir / ".config/herdr-nvim/config.toml"
+        if profile == "macbook":
+            assert cfg_file.is_file()
+        else:
+            assert not (hm_dir / ".config/herdr-nvim").exists()
+
+    macbook_pkgs_match = re.search(
+        r"lib\.optionals\s+capabilities\.isMacbook\s+\[(.*?)\]",
+        common,
+        re.DOTALL,
+    )
+    assert macbook_pkgs_match and "imagemagick" in macbook_pkgs_match.group(1).split()
+    non_macbook_common = common[: macbook_pkgs_match.start()] + common[macbook_pkgs_match.end() :]
+    assert "imagemagick" not in non_macbook_common
+
+    nix_bin = shutil.which("nix")
+    if nix_bin:
+        nix_expr = (
+            "cfgs: builtins.mapAttrs (_: cfg: {"
+            ' herdr = builtins.filter (k: builtins.match "herdr-nvim.*" k != null)'
+            " (builtins.attrNames cfg.config.xdg.configFile);"
+            ' hasImagemagick = builtins.any (p: (p.pname or p.name or "") == "imagemagick")'
+            " cfg.config.home.packages;"
+            " }) cfgs"
+        )
+        proc = subprocess.run(
+            [
+                nix_bin,
+                "eval",
+                "--impure",
+                "--json",
+                f"{root}#homeConfigurations",
+                "--apply",
+                nix_expr,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        evaluated = json.loads(proc.stdout)
+        assert evaluated["ervin@macbook-apple-silicon"] == {
+            "herdr": ["herdr-nvim/config.toml"],
+            "hasImagemagick": True,
+        }
+        for target in ("ervin@aslan", "ervin@lenovo", "ervin@hp", "ervinadrian@cloudtop"):
+            assert evaluated[target] == {
+                "herdr": [],
+                "hasImagemagick": False,
+            }
 
 
 def test_seed_herdr_machines_activation_and_script(tmp_path: Path) -> None:

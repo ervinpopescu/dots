@@ -43,6 +43,7 @@ pkgs
 .config/dunst/**
 .config/git/**
 .config/herdr/**
+.config/herdr-nvim/**
 .config/lazygit/**
 .config/lf/**
 .config/libinput-gestures.conf

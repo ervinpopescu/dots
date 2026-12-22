@@ -1,5 +1,11 @@
 return {
   {
+    "folke/snacks.nvim",
+    opts = {
+      image = { enabled = vim.env.HERDR_TAB_ID ~= nil },
+    },
+  },
+  {
     "folke/noice.nvim",
     opts = {
       presets = { lsp_doc_border = true },

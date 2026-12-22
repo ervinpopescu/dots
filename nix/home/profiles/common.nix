@@ -53,6 +53,7 @@ in
       ++ lib.optionals capabilities.isServer [ openssh ]
       ++ lib.optionals capabilities.isMacbook [
         hmTools.darwinApplyCommand
+        imagemagick
         vim
       ];
 
