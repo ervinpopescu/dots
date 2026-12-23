@@ -4,6 +4,11 @@ export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
 export ZDOTDIR="${ZDOTDIR:-$XDG_CONFIG_HOME/zsh}"
 
+# Bare launchers set no locale, and ssh SendEnv forwards a client's LC_ALL=C;
+# either makes servers started here (herdr) run TUIs in ASCII mode.
+export LANG="${LANG:-C.UTF-8}"
+[[ -n ${SSH_CONNECTION:-} && ${LC_ALL:-} == (C|POSIX) ]] && unset LC_ALL
+
 source "$ZDOTDIR"/env/vars.zsh
 source "$ZDOTDIR"/env/functions.zsh
 source "$ZDOTDIR"/env/aliases.zsh
