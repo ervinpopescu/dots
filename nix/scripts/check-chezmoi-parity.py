@@ -57,6 +57,7 @@ bin/battery-notification.py
 
 {{ if not .is_macbook }}
 bin/dismiss-keychain-prompts
+bin/calibre-books-sync
 {{ end }}
 
 {{ if not .is_hetzner }}
@@ -608,6 +609,7 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
     if profile == "macbook" and rel in {
         "Library/LaunchAgents/local.splash.qwen4.plist",
         "Library/LaunchAgents/local.splash.qwen36.plist",
+        "Library/LaunchAgents/local.calibre-books-sync.plist",
     }:
         return True
     if profile == "aslan" and rel == ".config/notify/config.local.env":

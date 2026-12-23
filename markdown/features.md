@@ -61,6 +61,18 @@ A single unified, backend-aware config under `qtile/` handles both X11 and Wayla
 - Qtile helpers (`qtilekeys.py`, `update-qtile.py`, `switch_windows_in_group.py`)
 - Misc utilities (`md-preview.py`, `pop-report.py`, `watcher.py`, `sort_json.py`)
 
+## Calibre Books Sync (macOS)
+
+On the `macbook` profile, `calibre-books-sync` copies EPUBs from Calibre into
+Apple Books iCloud storage. Grant Full Disk Access to
+`~/Applications/Calibre Books Sync.app` in System Settings for launchd syncs.
+The launchd log is `~/Library/Logs/calibre-books-sync.log`. To push a book
+again, move its existing EPUB out of the Books folder and remove its Calibre ID
+line from `~/Library/Application Support/calibre-books-sync/pushed.txt`.
+Diff reports are create-only. Default reports use unique UTC timestamps under
+`~/Library/Application Support/calibre-books-sync/reports/`, created on demand.
+Choose a new unused `--out` path when specifying one.
+
 ## Machine Profiles
 
 Managed via Nix and Home Manager profile modules. The complete profile matrix

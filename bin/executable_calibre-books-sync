@@ -1,0 +1,531 @@
+#!/usr/bin/python3
+import argparse
+import csv
+import ctypes
+import datetime
+import errno
+import difflib
+import fcntl
+import io
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import re
+import unicodedata
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+REMOTE = [
+    "ssh",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=15",
+    "-o",
+    "HostName=aslan",
+    "hetzner",
+]
+LIBRARY = "/mnt/data/calibre"
+DEST = str(Path.home() / "Library/Mobile Documents/iCloud~com~apple~iBooks/Documents")
+STATE = str(Path.home() / "Library/Application Support/calibre-books-sync/pushed.txt")
+TMP = str(Path.home() / "Library/Caches/calibre-books-sync/")
+SQL = (
+    ".mode tabs\nselect b.id, b.path || '/' || d.name || '.epub', "
+    "d.uncompressed_size, d.name from books b join data d on d.book = b.id "
+    "where d.format = 'EPUB' order by b.id;\n"
+)
+
+
+def parse_rows(output):
+    rows = []
+    for fields in csv.reader(io.StringIO(output), delimiter="\t"):
+        if len(fields) != 4:
+            raise ValueError("invalid Calibre row: " + repr(fields))
+        rows.append((int(fields[0]), fields[1], int(fields[2]), fields[3]))
+    return rows
+
+
+def final_name(name, book_id):
+    return name.replace("/", "-").replace(":", "-") + " [%d].epub" % book_id
+
+
+def read_state(path):
+    if not os.path.exists(path):
+        return set()
+    with open(path, "r", encoding="utf-8") as state:
+        return {line.split("\t", 1)[0] for line in state if "\t" in line}
+
+
+def existing_book(dest, book_id):
+    suffix = " [%d].epub" % book_id
+    return any(name.endswith(suffix) for name in os.listdir(dest))
+
+
+def record_state(path, book_id, filename):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as state:
+        state.write(
+            "%d\t%s\t%s\n"
+            % (book_id, filename, datetime.datetime.now(datetime.timezone.utc).isoformat())
+        )
+        state.flush()
+        os.fsync(state.fileno())
+
+
+def skip_existing(dest, state_path, book_id, filename):
+    if not existing_book(dest, book_id):
+        return False
+    record_state(state_path, book_id, filename)
+    return True
+
+
+def fetch_query(sql):
+    db = "file:%s/metadata.db?mode=ro" % LIBRARY
+    command = "command sqlite3 %s" % shlex.quote(db)
+    result = subprocess.run(
+        REMOTE + [command], input=sql, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "remote Calibre query failed")
+    return result.stdout
+
+
+def fetch_rows():
+    return parse_rows(fetch_query(SQL))
+
+
+def validate_download(path, expected_size):
+    if os.path.getsize(path) != expected_size:
+        raise ValueError("download size mismatch")
+    with zipfile.ZipFile(path) as archive:
+        members = archive.infolist()
+        if len({member.filename for member in members}) != len(members):
+            raise ValueError("duplicate zip member names")
+        if not members or members[0].filename != "mimetype" or members[0].header_offset != 0:
+            raise ValueError("first zip member is not physically first mimetype")
+        if archive.testzip() is not None:
+            raise ValueError("zip integrity check failed")
+
+
+def publish_exclusive(source, destination):
+    renamex_np = ctypes.CDLL(None, use_errno=True).renamex_np
+    renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    renamex_np.restype = ctypes.c_int
+    if renamex_np(os.fsencode(source), os.fsencode(destination), 0x00000004) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
+def ensure_report_outside_books(out, books_dir):
+    out_name = os.path.basename(out)
+    if out_name in ("", ".", ".."):
+        raise ValueError("diff report output must name a file")
+    out_parent = os.path.realpath(os.path.dirname(out) or ".")
+    books_path = os.path.realpath(books_dir)
+    books_stat = os.stat(books_path)
+    ancestor = out_parent
+    while True:
+        if os.path.commonpath([books_path, ancestor]) == books_path:
+            raise ValueError("diff report output must be outside the Books folder")
+        try:
+            ancestor_stat = os.stat(ancestor)
+        except FileNotFoundError:
+            pass
+        else:
+            if (ancestor_stat.st_dev, ancestor_stat.st_ino) == (
+                books_stat.st_dev,
+                books_stat.st_ino,
+            ):
+                raise ValueError("diff report output must be outside the Books folder")
+        parent = os.path.dirname(ancestor)
+        if parent == ancestor:
+            return os.path.join(out_parent, out_name)
+        ancestor = parent
+
+
+def require_same_filesystem(staging_dir, destination):
+    if os.stat(staging_dir).st_dev != os.stat(destination).st_dev:
+        raise OSError(errno.EXDEV, "sync cache and Books folder must be on the same filesystem")
+
+
+def default_report_path():
+    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    report_dir = Path.home() / "Library/Application Support/calibre-books-sync/reports"
+    return str(report_dir / ("books-calibre-diff-%s.tsv" % timestamp))
+
+
+def write_report_exclusive(out, rows):
+    out_dir = os.path.dirname(os.path.abspath(out))
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=out_dir,
+            prefix=".calibre-diff-",
+            delete=False,
+        ) as output:
+            temp_path = output.name
+            writer = csv.writer(output, delimiter="\t", lineterminator="\n")
+            writer.writerow(HEADER)
+            writer.writerows(rows)
+            output.flush()
+            os.fsync(output.fileno())
+        publish_exclusive(temp_path, out)
+        temp_path = None
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
+def log(message):
+    stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    print("%s %s" % (stamp, message), flush=True)
+
+
+def sync(args):
+    if not args.dry_run and not os.path.isdir(args.dest):
+        print("Books iCloud folder missing: turn on iCloud Drive and Books", file=sys.stderr)
+        return 2
+    if not args.dry_run:
+        try:
+            os.makedirs(args.tmp, exist_ok=True)
+            require_same_filesystem(args.tmp, args.dest)
+        except OSError as error:
+            print("Cannot sync: %s" % error, file=sys.stderr)
+            return 2
+    try:
+        rows = fetch_rows()
+    except (OSError, RuntimeError, ValueError) as error:
+        log("failed to query Calibre: %s" % error)
+        return 1
+    selected = set(args.only or [])
+    if selected:
+        rows = [row for row in rows if row[0] in selected]
+    known = read_state(args.state)
+    if args.dry_run:
+        candidates = [row for row in rows if str(row[0]) not in known]
+        if os.path.isdir(args.dest):
+            present = {name for name in os.listdir(args.dest)}
+            candidates = [
+                row
+                for row in candidates
+                if not any(name.endswith(" [%d].epub" % row[0]) for name in present)
+            ]
+        if args.limit is not None:
+            candidates = candidates[: args.limit]
+        for book_id, path, size, name in candidates:
+            log("would push %s: %s" % (book_id, final_name(name, book_id)))
+        log("pushed 0, skipped %d, failed 0" % (len(rows) - len(candidates)))
+        return 0
+
+    lock_path = os.path.join(args.tmp, "sync.lock")
+    with open(lock_path, "w", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("another sync is running")
+            return 0
+        known = read_state(args.state)
+        pushed = skipped = failed = 0
+        considered = 0
+        for book_id, remote_path, size, name in rows:
+            if selected and book_id not in selected:
+                continue
+            if str(book_id) in known:
+                skipped += 1
+                continue
+            target = final_name(name, book_id)
+            temp_path = None
+            try:
+                if skip_existing(args.dest, args.state, book_id, target):
+                    known.add(str(book_id))
+                    skipped += 1
+                    continue
+                if args.limit is not None and considered >= args.limit:
+                    break
+                considered += 1
+                command = "command cat -- %s" % shlex.quote(os.path.join(LIBRARY, remote_path))
+                with tempfile.NamedTemporaryFile(
+                    dir=args.tmp, prefix="book-", suffix=".epub", delete=False
+                ) as temp:
+                    temp_path = temp.name
+                    result = subprocess.run(
+                        REMOTE + [command], stdout=temp, stderr=subprocess.PIPE
+                    )
+                if result.returncode:
+                    raise RuntimeError(
+                        result.stderr.decode(errors="replace").strip() or "download failed"
+                    )
+                validate_download(temp_path, size)
+                destination = os.path.join(args.dest, target)
+                publish_exclusive(temp_path, destination)
+                temp_path = None
+                record_state(args.state, book_id, target)
+                pushed += 1
+                log("pushed %s: %s" % (book_id, target))
+            except Exception as error:  # one bad book must not block the books after it
+                failed += 1
+                log("failed %s: %s" % (book_id, error))
+            finally:
+                if temp_path and os.path.exists(temp_path):
+                    try:
+                        os.unlink(temp_path)
+                    except Exception as error:
+                        failed += 1
+                        log("failed to clean temporary file for %s: %s" % (book_id, error))
+        log("pushed %d, skipped %d, failed %d" % (pushed, skipped, failed))
+        return 1 if failed else 0
+
+
+BOOKS_DEFAULT = str(Path.home() / "Library/Mobile Documents/iCloud~com~apple~iBooks/Documents")
+DIFF_SQL = """.mode tabs
+select b.id, b.title,
+       (select group_concat(a.name, ' & ') from books_authors_link bal
+        join authors a on a.id = bal.author where bal.book = b.id),
+       (select group_concat(l.lang_code, ',') from books_languages_link bll
+        join languages l on l.id = bll.lang_code where bll.book = b.id),
+       (select group_concat(d.format, ',') from data d where d.book = b.id)
+from books b order by b.id;
+"""
+HEADER = [
+    "class",
+    "score",
+    "books_entry",
+    "type",
+    "books_title",
+    "books_author",
+    "books_lang",
+    "calibre_id",
+    "calibre_title",
+    "calibre_author",
+    "calibre_langs",
+    "calibre_formats",
+    "error",
+]
+PUSHED_RE = re.compile(r" \[(\d+)\]\.epub$")
+
+
+def normalize(value):
+    value = "".join(
+        char for char in unicodedata.normalize("NFKD", value) if not unicodedata.combining(char)
+    ).casefold()
+    value = re.sub(r"[\W_]+", " ", value, flags=re.UNICODE)
+    value = re.sub(r"(?<!\w)0+(\d+)(?!\w)", r"\1", value)
+    return " ".join(value.split())
+
+
+def parse_calibre(output):
+    result = []
+    for fields in csv.reader(io.StringIO(output), delimiter="\t"):
+        if len(fields) != 5:
+            raise ValueError("invalid Calibre row: " + repr(fields))
+        result.append(
+            {
+                "id": fields[0],
+                "title": fields[1],
+                "author": fields[2],
+                "langs": fields[3],
+                "formats": fields[4],
+            }
+        )
+    return result
+
+
+def fetch_calibre():
+    return parse_calibre(fetch_query(DIFF_SQL))
+
+
+def local_name(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def metadata_from_xml(container_data, read_member):
+    container = ET.fromstring(container_data)
+    rootfile = next(
+        (node for node in container.iter() if local_name(node.tag) == "rootfile"), None
+    )
+    if rootfile is None or not rootfile.get("full-path"):
+        raise ValueError("container.xml has no rootfile full-path")
+    member = rootfile.get("full-path")
+    if member.startswith("/") or ".." in member.split("/"):
+        raise ValueError("invalid OPF path")
+    opf = ET.fromstring(read_member(member))
+    values = {"title": "", "authors": [], "langs": [], "identifiers": []}
+    for node in opf.iter():
+        name = local_name(node.tag)
+        text = (node.text or "").strip()
+        if name == "title" and not values["title"]:
+            values["title"] = text
+        elif name == "creator":
+            values["authors"].append(text)
+        elif name == "language":
+            values["langs"].append(text)
+        elif name == "identifier":
+            values["identifiers"].append(text)
+    return values
+
+
+def read_epub(path, is_directory):
+    if is_directory:
+
+        def read_member(member):
+            with open(os.path.join(path, *member.split("/")), "rb") as source:
+                return source.read()
+
+        with open(os.path.join(path, "META-INF", "container.xml"), "rb") as source:
+            container_data = source.read()
+        return metadata_from_xml(container_data, read_member)
+    with zipfile.ZipFile(path) as archive:
+        return metadata_from_xml(archive.read("META-INF/container.xml"), archive.read)
+
+
+def inspect_entry(path, name):
+    entry_type = "other"
+    title = name
+    author = ""
+    language = ""
+    error = ""
+    if os.path.isdir(path) and name.endswith(".epub"):
+        entry_type = "epub"
+        title = os.path.splitext(name)[0]
+        try:
+            meta = read_epub(path, True)
+            title = meta["title"] or title
+            author = " & ".join(meta["authors"])
+            language = ",".join(meta["langs"])
+        except Exception as exc:
+            error = str(exc)
+    elif os.path.isfile(path) and name.lower().endswith(".epub"):
+        entry_type = "epub"
+        title = os.path.splitext(name)[0]
+        try:
+            meta = read_epub(path, False)
+            title = meta["title"] or title
+            author = " & ".join(meta["authors"])
+            language = ",".join(meta["langs"])
+        except Exception as exc:
+            error = str(exc)
+    elif os.path.isfile(path) and name.lower().endswith(".pdf"):
+        entry_type = "pdf"
+        title = os.path.splitext(name)[0]
+    return {
+        "entry": name,
+        "type": entry_type,
+        "title": title,
+        "author": author,
+        "lang": language,
+        "error": error,
+    }
+
+
+def author_bonus(book_author, calibre_author):
+    words = re.findall(r"\w+", normalize(book_author), flags=re.UNICODE)
+    other = set(re.findall(r"\w+", normalize(calibre_author), flags=re.UNICODE))
+    return any(len(word) >= 3 and word in other for word in words)
+
+
+def compare_entry(entry, calibre):
+    pushed = PUSHED_RE.search(entry["entry"])
+    if pushed:
+        return {"class": "pushed", "score": "", "calibre": None, "calibre_id": pushed.group(1)}
+    best = None
+    best_score = -1.0
+    title = normalize(entry["title"])
+    for book in calibre:
+        score = difflib.SequenceMatcher(None, title, normalize(book["title"])).ratio()
+        if author_bonus(entry["author"], book["author"]):
+            score += 0.1  # rank uncapped: a capped bonus ties vol. 1 with vol. 2
+        if score > best_score:
+            best, best_score = book, score
+    best_score = min(1.0, best_score)
+    category = "match" if best_score >= 0.9 else "maybe" if best_score >= 0.75 else "books-only"
+    return {"class": category, "score": best_score, "calibre": best, "calibre_id": ""}
+
+
+def run_diff(args):
+    output_path = ensure_report_outside_books(args.out, args.books_dir)
+    if args.default_out:
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    calibre = fetch_calibre()
+    entries = []
+    for name in sorted(os.listdir(args.books_dir)):
+        if name.startswith("."):
+            continue
+        entries.append(inspect_entry(os.path.join(args.books_dir, name), name))
+    results = []
+    for entry in entries:
+        comparison = compare_entry(entry, calibre)
+        book = comparison["calibre"]
+        results.append(
+            [
+                comparison["class"],
+                "" if comparison["score"] == "" else "%.4f" % comparison["score"],
+                entry["entry"],
+                entry["type"],
+                entry["title"],
+                entry["author"],
+                entry["lang"],
+                comparison["calibre_id"] if book is None else book["id"],
+                "" if book is None else book["title"],
+                "" if book is None else book["author"],
+                "" if book is None else book["langs"],
+                "" if book is None else book["formats"],
+                entry["error"],
+            ]
+        )
+    write_report_exclusive(output_path, results)
+    counts = {}
+    for row in results:
+        counts[row[0]] = counts.get(row[0], 0) + 1
+    print("Counts: " + ", ".join("%s=%d" % (key, counts[key]) for key in sorted(counts)))
+    print("| Entry | Books title | Author | Best Calibre id | Calibre title | Score |")
+    print("|---|---|---|---:|---|---:|")
+    for row in results:
+        if row[0] in ("maybe", "books-only"):
+            print(
+                "| %s | %s | %s | %s | %s | %s |"
+                % (row[2], row[4], row[5], row[7], row[8], row[1])
+            )
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--only", type=int, action="append")
+    parser.add_argument("--dest", default=DEST)
+    parser.add_argument("--state", default=STATE)
+    parser.add_argument("--diff", action="store_true")
+    parser.add_argument("--books-dir", default=BOOKS_DEFAULT)
+    parser.add_argument("--out")
+    args = parser.parse_args()
+    args.dest = os.path.expanduser(args.dest)
+    args.state = os.path.expanduser(args.state)
+    args.tmp = TMP
+    args.books_dir = os.path.expanduser(args.books_dir)
+    args.default_out = args.out is None
+    args.out = os.path.expanduser(args.out) if args.out else default_report_path()
+    if args.limit is not None and args.limit < 0:
+        parser.error("--limit must be non-negative")
+    try:
+        return run_diff(args) if args.diff else sync(args)
+    except FileExistsError as error:
+        path = error.filename or args.out
+        print(
+            "calibre-books-sync: report already exists: %s; pass a new --out path" % path,
+            file=sys.stderr,
+        )
+        return 1
+    except (OSError, RuntimeError, ValueError) as error:
+        print("calibre-books-sync: %s" % error, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
