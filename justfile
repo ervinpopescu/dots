@@ -155,6 +155,12 @@ init:
 upgrade *inputs:
     @just _nix flake update ${@+"$@"}
 
+# Pin Pi extensions to their latest npm versions and git commits
+[group('setup')]
+pi-ext-update:
+    python3 nix/scripts/pi-ext-update.py
+    @git diff --stat -- nix/home/profiles/agents.nix dot_pi/private_agent/settings.json.tmpl
+
 # Preview legacy chezmoi dotfiles and system changes safely
 [group('setup')]
 chezmoi-plan:
