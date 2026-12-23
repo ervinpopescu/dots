@@ -2149,6 +2149,28 @@ def test_dot_zshenv_sets_xdg_and_zdotdir_defaults_under_env_i(tmp_path: Path) ->
         f"{tmp_path}/.local/state|{tmp_path}/.config/zsh"
     )
 
+    def locale_after(*env: str) -> str:
+        return subprocess.run(
+            [
+                "env",
+                "-i",
+                f"HOME={tmp_path}",
+                *env,
+                zsh,
+                "-f",
+                "-c",
+                'source "$HOME/.config/zsh/.zshenv"; printf "%s|%s" "$LANG" "${LC_ALL-unset}"',
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+    # A forwarded C locale over ssh would make herdr panes render TUIs in ASCII.
+    assert locale_after() == "C.UTF-8|unset"
+    assert locale_after("SSH_CONNECTION=1 2 3 4", "LC_ALL=C") == "C.UTF-8|unset"
+    assert locale_after("LANG=en_US.UTF-8", "LC_ALL=C") == "en_US.UTF-8|C"
+
     custom_cfg = tmp_path / "custom-cfg"
     custom_env_dir = custom_cfg / "custom-zsh/env"
     custom_env_dir.mkdir(parents=True)
