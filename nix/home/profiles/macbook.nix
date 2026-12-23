@@ -76,7 +76,78 @@ in
 {
   imports = [ ./desktop.nix ];
 
+  home.activation.buildCalibreBooksSync = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    source=${../../scripts/calibre-books-sync.swift}
+    app=${lib.escapeShellArg "${home}/Applications/Calibre Books Sync.app"}
+    app_parent=${lib.escapeShellArg "${home}/Applications"}
+    stamp=${lib.escapeShellArg "${home}/Library/Caches/calibre-books-sync/launcher.sha256"}
+    if ! /usr/bin/swiftc -version >/dev/null 2>&1 || [[ ! -x /usr/bin/codesign ]]; then
+      echo "calibre-books-sync: Xcode command line tools unavailable; launcher build skipped" >&2
+    else
+      source_hash=$(/usr/bin/shasum -a 256 "$source" | /usr/bin/awk '{print $1}')
+      old_hash=""
+      [[ ! -r "$stamp" ]] || old_hash=$(<"$stamp")
+      if [[ "$source_hash" != "$old_hash" || ! -x "$app/Contents/MacOS/calibre-books-sync" ]]; then
+        if [[ -v DRY_RUN ]]; then
+          echo "would build Calibre Books Sync.app"
+        else
+          /bin/mkdir -p "$app_parent" "$(/usr/bin/dirname "$stamp")"
+          temporary=$(/usr/bin/mktemp -d "$app_parent/.calibre-books-sync.XXXXXX")
+          temporary_app="$temporary/Calibre Books Sync.app"
+          /bin/mkdir -p "$temporary_app/Contents/MacOS"
+          if ! /usr/bin/swiftc -O -o "$temporary_app/Contents/MacOS/calibre-books-sync" "$source"; then
+            /bin/rm -rf "$temporary"
+            exit 1
+          fi
+          /bin/cat > "$temporary_app/Contents/Info.plist" <<'PLIST'
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>local.calibre-books-sync</string>
+    <key>CFBundleExecutable</key><string>calibre-books-sync</string>
+    <key>CFBundleName</key><string>Calibre Books Sync</string>
+    <key>LSUIElement</key><true/>
+    </dict></plist>
+    PLIST
+          if ! /usr/bin/codesign --force --sign - --identifier local.calibre-books-sync "$temporary_app" \
+            || ! /usr/bin/codesign --verify --deep --strict "$temporary_app"; then
+            /bin/rm -rf "$temporary"
+            exit 1
+          fi
+          previous="$temporary.previous.$$"
+          if [[ -e "$app" ]]; then
+            /bin/mv "$app" "$previous"
+          fi
+          if ! /bin/mv "$temporary_app" "$app"; then
+            if [[ -e "$previous" ]]; then /bin/mv "$previous" "$app"; fi
+            /bin/rm -rf "$temporary"
+            exit 1
+          fi
+          /bin/rm -rf "$temporary"
+          [[ ! -e "$previous" ]] || /bin/rm -rf "$previous"
+          /bin/echo "$source_hash" > "$stamp"
+          echo "Calibre Books Sync.app rebuilt; grant Full Disk Access again."
+        fi
+      fi
+    fi
+  '';
+
   home.file = {
+    "Library/LaunchAgents/local.calibre-books-sync.plist".text =
+      lib.generators.toPlist { escape = true; }
+        {
+          Label = "local.calibre-books-sync";
+          ProgramArguments = [
+            "${home}/Applications/Calibre Books Sync.app/Contents/MacOS/calibre-books-sync"
+          ];
+          RunAtLoad = true;
+          StartInterval = 3600;
+          StandardOutPath = "${home}/Library/Logs/calibre-books-sync.log";
+          StandardErrorPath = "${home}/Library/Logs/calibre-books-sync.log";
+          LowPriorityIO = true;
+          Nice = 10;
+        };
+
     "Library/LaunchAgents/local.splash.qwen4.plist".text = mkSplashPlist {
       label = "local.splash.qwen4";
       model = "local/qwen4-35b-a3b";
