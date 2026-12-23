@@ -81,6 +81,7 @@ bin/battery-notification.py
 
 {{ if not .is_macbook }}
 bin/dismiss-keychain-prompts
+bin/calibre-books-sync
 {{ end }}
 
 {{ if not .is_hetzner }}

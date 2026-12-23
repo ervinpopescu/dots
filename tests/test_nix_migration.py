@@ -487,6 +487,7 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
             (is_server or target not in server_bins)
             and (target != "battery-notification.py" or is_lenovo)
             and (target != "dismiss-keychain-prompts" or is_macbook)
+            and (target != "calibre-books-sync" or is_macbook)
             and (is_macbook or target not in macbook_bins)
             and (target != "lfub" or is_linux)
             and (target != "send_cmd_tmux.py" or is_cloudtop)
@@ -969,6 +970,7 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
         "bin/gen-image",
         "bin/llm",
         "bin/change_wallpaper.sh",
+        "bin/calibre-books-sync",
         "bin/dw-playground.sh",
         "bin/network-text.sh",
         "bin/search_phone.sh",
@@ -1083,6 +1085,13 @@ def test_nix_files_have_balanced_delimiters() -> None:
         assert not in_str, f"{nix_file}: unclosed string"
         assert not in_multiline, f"{nix_file}: unclosed multiline string"
         assert not stack, f"{nix_file}: unclosed delimiters {stack}"
+
+
+def test_calibre_sync_launchagent_is_macbook_nix_owned() -> None:
+    generated_plist = "Library/LaunchAgents/local.calibre-books-sync.plist"
+
+    assert parity._is_optional_nix_only(generated_plist, "macbook")
+    assert not parity._is_optional_nix_only(generated_plist, "lenovo")
 
 
 @pytest.mark.parametrize("profile", sorted(parity.PROFILES))

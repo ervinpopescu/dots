@@ -189,6 +189,7 @@ let
     && (capabilities.isServer || !builtins.elem target serverBinEntries)
     && (target != "battery-notification.py" || profile == "lenovo")
     && (target != "dismiss-keychain-prompts" || profile == "macbook")
+    && (target != "calibre-books-sync" || profile == "macbook")
     && (capabilities.isMacbook || !builtins.elem target macbookBinEntries)
     && (target != "lfub" || capabilities.isLinux)
     && (target != "send_cmd_tmux.py" || profile == "cloudtop")
