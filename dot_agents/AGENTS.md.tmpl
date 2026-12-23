@@ -32,13 +32,17 @@
   `/tmp`.
 - Record concise notes about deferred, non-blocking bugs or oddities in
   `SESSION.md`; do not record accomplishments there.
-- Use semantic commits, explain non-obvious trade-offs in the body, and wrap
-  commit prose at 72 columns.
+- Use semantic commits, explain non-obvious trade-offs in the body, wrap
+  commit prose at 72 columns, and use single quotes or `-F <file>` when
+  commit messages contain backticks (double-quoted backticks trigger shell
+  guards).
 - Check for non-empty CLI stdout before piping into `json.load(...)`, and pass
   `rg --pcre2` when using look-ahead or look-behind regex patterns.
 - Pass stdin to `no-mistakes` with `--intent -` (never `--intent-file -`, which
-  expects a file path), and inspect runs with `no-mistakes axi status` instead
-  of guessing `state.sqlite` columns.
+  expects a file path), run `no-mistakes axi status` from inside a git repo
+  instead of guessing `state.sqlite` columns, and pass `--reason` to
+  `no-mistakes axi respond` only with `test --action approve` or
+  `--action abort`.
 
 ## Git workflow
 
@@ -49,7 +53,10 @@
   checkout.
 - Never run `no-mistakes` on `main`/`master`, never pass `--no-verify` (use
   `SKIP=...`), and keep `@google.com` emails/names out of public OSS commits
-  (`ervinpopescu`).
+  (`ervinpopescu`). Keep internal or corporate names, hostnames, tools, model
+  codenames, and emails out of public OSS commits, PR titles/bodies/comments,
+  and `no-mistakes --intent` text; if one leaks into a GitHub PR or comment,
+  edit it out and delete the old edit revision.
 - **Release-scope merge gate:** Only merge PRs/branches that belong to the
   **active/current release milestone** onto `main`/`master`. Hold future-release
   or backlog PRs open on their feature branches even when CI is green and the
@@ -91,6 +98,7 @@
   unanswered.
 - Surface availability/auth failure modes explicitly before removing fallback or
   break-glass paths; provide full clickable URLs; escape `<details>` tags.
-- Use Graphviz `.dot` -> `.svg`/`.png` instead of Mermaid; never generate
-  AI-slop Google Docs (blank lines between paragraphs, `**Label:**` line
-  prefixes, multi-page exec summaries).
+- Use Graphviz `.dot` -> `.svg`/`.png` instead of Mermaid; default Google Docs
+  to pageless layout with readable font sizes (`>= 11pt` body, `>= 10pt`
+  tables), and never generate AI-slop Docs (blank lines between paragraphs,
+  `**Label:**` line prefixes, multi-page exec summaries).

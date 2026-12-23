@@ -112,8 +112,10 @@ If Step 2 or Step 4 reveals malformed tables, unclosed code fences, or unintende
 | `\| Col 1 \| Col 2 \|`                           | Native `Table`                  | `#E8F0FE` header, `#DADCE0` 0.75pt borders, 6pt padding, proportional Pageless widths, pinned header row, blank-left vertical merge |
 | `<!-- TAB: Name -->`                             | Multi-Tab Document              | Splits tabs, resolves cross-tab `#heading` / `#tab-*` anchors, manages tabs when `gdocs2` is available                              |
 
-## MCP & CLI Schema Traps
+## Formatting Defaults & Schema Traps
 
+- Default new or restyled Google Docs to **pageless** layout with readable font sizes (`>= 11pt` body, `>= 10pt` tables).
+- Escape literal pipes (`\|`) inside backticked code in Markdown table cells so table rows do not split into extra columns during parsing or rendering.
 - `gdocs2_find` does not accept a `"query"` field; use the schema-defined filter fields.
 - `format_text` does not accept `"in_table_with"`; `insert_table_row` with a row quote must omit both `"in_table_with"` and `"row"`.
 - `style_table` requires both `"row"` and `"column"`.
