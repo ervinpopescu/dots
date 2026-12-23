@@ -1942,6 +1942,106 @@ def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
     assert dir_target.is_dir()
 
 
+def test_sync_writable_json_merge_for_pi_auth(tmp_path: Path) -> None:
+    agents_src = (REPO_ROOT / "nix/home/profiles/agents.nix").read_text()
+    auth_activation = agents_src.rsplit("lib.optionalString (!isCloudtop)", 1)[1].split("''}", 1)[
+        0
+    ]
+    assert "--merge" in auth_activation
+    assert '"${config.home.homeDirectory}/.pi/agent/auth.json"' in auth_activation
+
+    script = REPO_ROOT / "nix/scripts/sync-writable-json.sh"
+    defaults = tmp_path / "defaults.json"
+    defaults.write_text(
+        json.dumps(
+            {
+                "claude-bridge": {
+                    "type": "api_key",
+                    "key": "not-used",
+                    "env": {"CLAUDE_CODE_ENTRYPOINT": "pi-claude-bridge"},
+                }
+            }
+        )
+    )
+    target = tmp_path / ".pi/agent/auth.json"
+    existing = {
+        "google": {"key": "google-secret-placeholder", "nested": [1, "two"]},
+        "openai-codex": {"refresh": "codex-secret-placeholder"},
+        "claude-bridge": {"type": "api_key", "key": "stale"},
+    }
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(existing))
+    subprocess.run([str(script), "--merge", str(target), str(defaults)], check=True)
+    merged = json.loads(target.read_text())
+    assert merged["google"] == existing["google"]
+    assert merged["openai-codex"] == existing["openai-codex"]
+    assert merged["claude-bridge"] == json.loads(defaults.read_text())["claude-bridge"]
+
+    target.write_text(json.dumps(merged))
+    target.chmod(0o644)
+    subprocess.run([str(script), "--merge", "--dry-run", str(target), str(defaults)], check=True)
+    assert (target.stat().st_mode & 0o777) == 0o644
+    subprocess.run([str(script), "--merge", str(target), str(defaults)], check=True)
+    assert (target.stat().st_mode & 0o777) == 0o600
+
+    target.unlink()
+    subprocess.run([str(script), "--merge", str(target), str(defaults)], check=True)
+    assert json.loads(target.read_text()) == json.loads(defaults.read_text())
+    assert (target.stat().st_mode & 0o777) == 0o600
+
+    target.write_text('["do not replace"]\n')
+    invalid_before = target.read_bytes()
+    refused = subprocess.run(
+        [str(script), "--merge", str(target), str(defaults)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "non-object JSON" in refused.stderr
+    assert "do not replace" not in refused.stderr
+    assert target.read_bytes() == invalid_before
+
+    target.write_text('["do not log"]\n{}\n')
+    invalid_before = target.read_bytes()
+    refused = subprocess.run(
+        [str(script), "--merge", str(target), str(defaults)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "do not log" not in refused.stderr
+    assert target.read_bytes() == invalid_before
+
+    target.unlink()
+    dry = subprocess.run(
+        [str(script), "--merge", "--dry-run", str(target), str(defaults)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "Would sync writable JSON settings" in dry.stdout
+    assert not target.exists()
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(json.loads(defaults.read_text())))
+    target.chmod(0o644)
+    subprocess.run([str(script), "--merge", "--dry-run", str(target), str(defaults)], check=True)
+    assert (target.stat().st_mode & 0o777) == 0o644
+
+    target.unlink()
+    linked_dir = tmp_path / "linked-dir"
+    linked_dir.mkdir()
+    target.symlink_to(linked_dir, target_is_directory=True)
+    refused = subprocess.run(
+        [str(script), "--merge", str(target), str(defaults)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "non-regular path" in refused.stderr
+    assert list(linked_dir.iterdir()) == []
+
+
 def test_ghostty_and_config_backed_packages_declared() -> None:
     desktop = (REPO_ROOT / "nix/home/profiles/desktop.nix").read_text()
     common = (REPO_ROOT / "nix/home/profiles/common.nix").read_text()

@@ -224,6 +224,15 @@ let
   );
 
   piAgentSettingsFile = pkgs.writeText "pi-agent-settings.json" (builtins.toJSON piAgentSettings);
+  piAuthDefaultsFile = pkgs.writeText "pi-auth-defaults.json" (
+    builtins.toJSON {
+      "claude-bridge" = {
+        type = "api_key";
+        key = "not-used";
+        env.CLAUDE_CODE_ENTRYPOINT = "pi-claude-bridge";
+      };
+    }
+  );
 
   geminiSettings = {
     security.auth.selectedType = "gemini-api-key";
@@ -430,6 +439,13 @@ in
           --preserve theme \
           ${lib.escapeShellArg "${config.home.homeDirectory}/.gemini/settings.json"} \
           ${geminiSettingsFile}
+        ${lib.optionalString (!isCloudtop) ''
+          ${syncWritableJson}/bin/sync-writable-json \
+            "''${sync_flags[@]}" \
+            --merge \
+            ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/auth.json"} \
+            ${piAuthDefaultsFile}
+        ''}
       '';
 
       renderCloudtopAgentRules = lib.mkIf isCloudtop (
