@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from pathlib import Path
 import sqlite3
@@ -15,11 +14,9 @@ SCRIPT_PATH = (
     REPO_ROOT / "dot_agents" / "skills" / "session-audit" / "scripts" / "scan_sessions.py"
 )
 
-spec = importlib.util.spec_from_file_location("scan_sessions", SCRIPT_PATH)
-assert spec is not None and spec.loader is not None
-scan_sessions = importlib.util.module_from_spec(spec)
-sys.modules["scan_sessions"] = scan_sessions
-spec.loader.exec_module(scan_sessions)
+# Spawned processes on macOS must also be able to import the scanner.
+sys.path.insert(0, str(SCRIPT_PATH.parent))
+import scan_sessions  # noqa: E402
 
 
 def test_parse_timestamp_formats_and_edge_cases() -> None:
@@ -215,3 +212,94 @@ def test_load_gemini_db_meta_reads_readonly_and_tolerates_corrupt_db(tmp_path: P
 
     meta = scan_sessions.load_gemini_db_meta(tmp_path)
     assert meta == {("good", "c1"): ("Demo", "/tmp/p", "")}
+
+
+@pytest.mark.parametrize(
+    ("relative", "expected"),
+    [
+        ("Desktop/Programming/mine/demo/.worktrees/fix/parser", "demo"),
+        ("Desktop/Programming/mine/worktrees/demo/feature", "demo"),
+        ("Desktop/Programming/cloned/org/projects/demo/src", "demo"),
+        (".t3/worktrees/demo/ticket-123", "demo"),
+        (".treehouse/demo-abc123/2/demo", "demo"),
+        ("prjs/Demo/src", "Demo"),
+        ("Documents/Books/tmp", "Books"),
+        ("Desktop/demo/.worktrees/topic", "demo"),
+        ("projects/org/demo", "demo"),
+    ],
+)
+def test_infer_checkout_project(relative: str, expected: str) -> None:
+    assert scan_sessions.infer_project(f"file://{Path.home()}/{relative}") == expected
+
+
+def test_audit_exports_only_human_prompts_and_unique_claude_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    root = home / ".claude/projects/demo"
+    mirror = root / "abc/remote-control"
+    child = root / "abc/subagents/agent-def.jsonl"
+    pi = home / ".pi/agent/sessions/demo.jsonl"
+    gemini = home / ".gemini/demo/brain/id/.system_generated/logs/transcript.jsonl"
+    ts = "2026-12-25T10:00:00Z"
+
+    def write(path: Path, events: list[dict]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(e) + "\n" for e in events))
+
+    def prompt(uid: str, text: str) -> dict:
+        return {
+            "type": "user",
+            "timestamp": ts,
+            "uuid": uid,
+            "message": {"role": "user", "content": text},
+        }
+
+    event = prompt("a", "original prompt")
+    write(root / "abc.jsonl", [event])
+    write(mirror / "abc.jsonl", [event, prompt("b", "mirror only")])
+    write(child, [prompt("c", "child brief")])
+    write(
+        mirror / "abc/subagents/agent-def.jsonl",
+        [prompt("c", "child brief"), {"timestamp": ts, "type": "call-started"}],
+    )
+    write(mirror / "orphan.jsonl", [prompt("d", "orphan prompt")])
+    write(
+        pi,
+        [
+            {**prompt(str(i), text), "type": "message"}
+            for i, text in enumerate(
+                [
+                    "[pi-loop] Monitor #12 fired",
+                    '<pi_subagents_notice origin="automated message">done',
+                    "\u2063FIRSTMATE_OP: v1 watcher: wake",
+                    "[pi-loop] explain this extension",
+                    "explain [pi-loop] and <pi_subagents_notice",
+                ]
+            )
+        ],
+    )
+    write(
+        gemini,
+        [
+            {
+                "type": "USER_INPUT",
+                "created_at": ts,
+                "content": f"<USER_REQUEST>{msg}</USER_REQUEST>",
+            }
+            for msg in ("[pi-loop] Monitor #12 fired", "human follow-up")
+        ],
+    )
+    out = tmp_path / "out"
+    assert scan_sessions.main(["--full", "--out-dir", str(out), "--workers", "2"]) == 0
+    inputs = (out / "root_user_inputs.txt").read_text()
+    assert "child brief" not in inputs
+    assert inputs.count("original prompt") == 1
+    assert "mirror only" in inputs and "orphan prompt" in inputs
+    assert "Monitor #12" not in inputs and "automated message" not in inputs
+    assert "FIRSTMATE_OP" not in inputs
+    assert "[pi-loop] explain this extension" in inputs
+    assert "explain [pi-loop]" in inputs and "human follow-up" in inputs
+    inv = json.loads((out / "sessions_inventory.json").read_text())
+    assert [r["sid"] for r in inv if r["is_subagent"]] == ["agent-def"]

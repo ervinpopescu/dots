@@ -44,11 +44,15 @@ to global rules, skills, and repository `AGENTS.md` / `SESSION.md` files.
    - `summary.txt`: session/step coverage per store (`root` vs `subagent`,
      `new` vs `continuation`), most-read skills, top session-deduplicated tool
      errors, and non-zero command failures.
-   - `root_user_inputs.txt`: human user messages in root sessions (prioritize
-     corrections, overrides, repeated frustrations, and workflow rules).
+   - `root_user_inputs.txt`: candidate human prompts after filtering known
+     automation notices. Prioritize corrections, overrides, repeated frustrations,
+     and workflow rules.
    - `gotchas_by_project.txt`: assistant root-cause/workaround/trap lines
      grouped by inferred project.
-   - `sessions_inventory.json`: machine-readable per-session manifest.
+   - `sessions_inventory.json`: machine-readable per-file manifest. Claude
+     remote-control copies omit events with matching primary UUIDs. Distinct
+     files can still describe the same activity across stores. Check parent
+     sessions before treating repeated child errors as independent incidents.
 
 3. **Verify root causes before reporting:**
    - Drill into raw transcripts for top error clusters rather than guessing
