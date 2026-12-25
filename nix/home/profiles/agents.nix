@@ -417,6 +417,11 @@ in
         if [[ -v DRY_RUN ]]; then
           sync_flags+=(--dry-run)
         fi
+        ${pkgs.python3}/bin/python3 ${../../scripts/sync-claude-skills.py} \
+          "''${sync_flags[@]}" \
+          ${lib.escapeShellArgs (
+            [ config.home.homeDirectory ] ++ map (name: "--exclude=${name}") excludedSkills
+          )}
         ${syncWritableJson}/bin/sync-writable-json \
           "''${sync_flags[@]}" \
           --preserve defaultThinkingLevel \
