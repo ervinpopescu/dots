@@ -1087,6 +1087,16 @@ def test_nix_files_have_balanced_delimiters() -> None:
         assert not stack, f"{nix_file}: unclosed delimiters {stack}"
 
 
+def test_t3_service_is_aslan_nix_owned() -> None:
+    for path in (
+        ".local/bin/t3",
+        ".config/systemd/user/t3-serve.service",
+        ".config/systemd/user/default.target.wants/t3-serve.service",
+    ):
+        for profile in parity.PROFILES:
+            assert parity._is_optional_nix_only(path, profile) == (profile == "aslan")
+
+
 def test_calibre_sync_launchagent_is_macbook_nix_owned() -> None:
     generated_plist = "Library/LaunchAgents/local.calibre-books-sync.plist"
 

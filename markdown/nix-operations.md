@@ -333,6 +333,24 @@ A settings file created by Home Manager has mode `600`. Confirm Transmission is
 bound as configured and that no Aslan Transmission service, Nginx proxy, or
 server configuration is reintroduced.
 
+## T3 Code on Aslan
+
+Home Manager installs the CLI and starts `t3-serve.service` as a user service.
+Connect over SSH using the `hetzner` alias. T3 listens on `127.0.0.1:3773` and
+keeps projects, sessions, and device credentials in `~/.t3`. For browser
+access, forward the port with `ssh -N -L 3773:127.0.0.1:3773 hetzner` and run
+`t3 pair` on Aslan. Keep the one-time pairing link private.
+
+Check `systemctl --user status t3-serve.service` and `t3 --version` on Aslan.
+The built-in `t3 service status` checks only the upstream installer's unit.
+User lingering must be enabled for startup at boot and after logout. If an
+SSH-launched server already owns the port on first activation, let its
+agents finish, stop that server, then start the user unit.
+
+Update the version and release checksum in `nix/packages/t3-code.nix` and
+use the usual Home Manager plan and apply steps. Avoid `t3 up`, `t3 update`,
+and `t3 service install` because Home Manager owns the unit and executable.
+
 ## Aslan state bind mounts
 
 Aslan keeps application state on the large native ext4 RAID1 data filesystem.

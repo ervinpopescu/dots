@@ -7,6 +7,7 @@
 let
   template = import ../../lib/template.nix { inherit lib; };
   standaloneTools = pkgs.callPackage ../../packages { };
+  t3 = pkgs.callPackage ../../packages/t3-code.nix { };
 
   aslanSecretFile = ../../../secrets/aslan.yaml;
   hasAslanSecret = builtins.pathExists aslanSecretFile;
@@ -23,7 +24,33 @@ in
 {
   # Aslan's root-owned /etc and system units are managed by archnet-cfg.
   # Home Manager only owns ervin's user environment here.
-  home.packages = [ standaloneTools.ebook-pipeline ];
+  home.packages = [
+    standaloneTools.ebook-pipeline
+    t3
+  ];
+
+  # Non-login SSH commands on Aslan do not inherit the Nix profile PATH.
+  home.file.".local/bin/t3".source = lib.getExe t3;
+
+  # Leave t3code.service to the upstream installer and its self-updater.
+  systemd.user.services.t3-serve = {
+    Unit.Description = "T3 Code server";
+    Service = {
+      WorkingDirectory = "%h";
+      Environment = [
+        "T3CODE_HOME=${config.home.homeDirectory}/.t3"
+        "PATH=${config.home.profileDirectory}/bin:%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin"
+      ];
+      ExecStart = "${lib.getExe t3} serve --host 127.0.0.1 --port 3773";
+      # Standalone serve prints a one-time admin pairing URL to stdout.
+      StandardOutput = "null";
+      StandardError = "journal";
+      KillMode = "mixed";
+      Restart = "on-failure";
+      RestartSec = 5;
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
 
   sops = lib.optionalAttrs hasAslanSecret {
     age.keyFile = lib.mkDefault "${config.home.homeDirectory}/.config/sops/age/keys.txt";
