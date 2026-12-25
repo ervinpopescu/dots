@@ -110,6 +110,7 @@ bin/send_cmd_tmux.py
 .agents/skills/author-swarm/**
 .agents/skills/ship-swarm
 .agents/skills/ship-swarm/**
+.gemini/config/hooks.json
 {{ end }}
 
 {{ if not .is_linux }}

@@ -2,24 +2,11 @@
   "providers": {
     "google": {
       "modelOverrides": {
-        "gemini-4-hydrogen": {
-          "contextWindow": 500000
-        },
         "gemini-4-neon": {
           "contextWindow": 500000
         }
       }
-    }{{ if not .is_cloudtop }},
-    "claude-bridge": {
-      "modelOverrides": {
-        "claude-opus-5-5": {
-          "contextWindow": 500000
-        },
-        "claude-sonnet-5-5": {
-          "contextWindow": 500000
-        }
-      }
-    }{{ end }}{{ if .is_macbook }},
+    }{{ if .is_macbook }},
     "llamacpp": {
       "baseUrl": "http://127.0.0.1:8080/v1",
       "api": "openai-completions",

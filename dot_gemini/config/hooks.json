@@ -1,0 +1,18 @@
+{
+  "quota-awareness": {
+    "PreInvocation": [
+      {
+        "command": "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --hook agy-pre-invocation || printf '{}'",
+        "timeout": 20,
+        "type": "command"
+      }
+    ],
+    "SessionStart": [
+      {
+        "command": "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --hook agy-session-start || printf '{}'",
+        "timeout": 20,
+        "type": "command"
+      }
+    ]
+  }
+}

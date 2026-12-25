@@ -1,13 +1,45 @@
 # Global Agent Instructions
+{{- if .is_cloudtop }}
 
 ## Runtime
 
-- Use Pi as the primary agent runtime. Pi may use Codex or Gemini; keep
-  guidance provider-neutral and mention provider-specific behavior only when
+- Use Pi as the primary agent runtime (`google/gemini-4-neon:high` for
+  planning and `google/gemini-helium:high` for workers); keep guidance
+  provider-neutral and mention provider-specific behavior only when
   essential.
-- Check startup quota context or run `quota-watch --once` (or `quota-axi`)
-  before spawning workers or long runs, and follow its model/pause
-  recommendation.
+{{- else }}
+
+## Runtime & Quota
+
+- Keep guidance provider-neutral across T3 Code (`claudeAgent`, `codex`, `pi`,
+  `antigravity`) and standalone CLIs; mention provider-specific behavior only
+  when essential.
+- Every session across T3 Code (`claudeAgent`, `codex`, `pi`, `antigravity`)
+  and standalone CLIs must follow injected quota context and run
+  `quota-watch --once` (or `quota-axi`) before spawning workers
+  (`delegate_task`, `t3_thread_launch`, or subagents) or starting long phases.
+- Stop/handoff thresholds: pause new work on a provider below Claude 30%
+  (5-hour) or 40% (weekly), Gemini 20%, or Codex 30%. When the planner's
+  current quota is at or below 5%, write a handoff before switching. Never
+  switch a running worker or an in-flight `no-mistakes` run mid-turn.
+- Model tiers (avoid `max` and `persistent`; do not use `gpt-6-luna` or
+  `gemini-4-hydrogen`):
+  - Plan / Oracle: `claude-bridge/claude-opus-5-6:medium` (or `:low` to
+    conserve Claude quota). Fallbacks: `antigravity/gemini-4-neon:high`,
+    `antigravity/claude-opus-5-5:medium` (separate Antigravity `claude_gpt`
+    pool, single-thread fallback only), `openai-codex/gpt-6.3-astra:medium`
+    (lightly) or `openai-codex/gpt-6.2-sol:high`, then
+    `google/gemini-4-neon:high` (paid, last resort).
+  - Hard coding: `antigravity/gemini-4-neon:high` (or
+    `claude-opus-5-6:low`/`:medium` when Claude quota is healthy).
+  - Easy coding: `antigravity/gemini-helium:high` (never Helium `low` for
+    coding); `claude-sonnet-5-6:low`/`:medium` only when Claude headroom > 40%.
+  - Codex fallback / review / verify: `openai-codex/gpt-6.2-sol:medium`
+    (fallback workers) / `:high` (reviews), `openai-codex/gpt-6.3-astra:medium`
+    lightly for plans or final verification.
+  - Search / Scout: `antigravity/gemini-helium:low` (fallback
+    `claude-haiku-5-5:low`).
+{{- end }}
 
 ## Engineering
 

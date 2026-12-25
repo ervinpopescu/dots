@@ -6,15 +6,14 @@
   - Do NOT perform direct implementation, file modifications, test runs, or heavy execution work in the main session.
 - **Subagents (Execution & Work)**:
   - All hands-on coding, file edits, testing, tool-heavy execution, and debugging must be delegated to subagents.
-  - Subagents run on `google/gemini-4-hydrogen:high` (as configured in settings).
+  - Subagents run on `google/gemini-helium:high` (as configured in settings).
 {{ else -}}
 # Operating Mode: Orchestration & Delegation
 
-- Use `claude-bridge/claude-opus-5-5:medium` for planning and supervision. Fallbacks: `antigravity/gemini-4-neon:high`, then `openai-codex/gpt-6.2-sol:high`, then `google/gemini-4-neon:high` (paid, last resort).
-- Workers and delegates use `antigravity/gemini-4-hydrogen:high`. If Antigravity is unavailable or low, new launches use `openai-codex/gpt-6-luna:high`, then `google/gemini-4-hydrogen:high` (paid, last resort). Scouts use `claude-bridge/claude-haiku-5-5:high`, reviewers use `openai-codex/gpt-6.2-sol:high`, and oracles use `claude-bridge/claude-opus-5-5:medium`.
-- When the planner's current quota is at or below 5%, write a handoff before switching.
-- When Antigravity headroom is at or below 15%, launch new workers on `openai-codex/gpt-6-luna:high`, then `google/gemini-4-hydrogen:high` (paid, last resort).
+- Use `claude-bridge/claude-opus-5-6:medium` (or `:low` to conserve Claude quota) for planning and supervision. Fallbacks: `antigravity/gemini-4-neon:high`, `antigravity/claude-opus-5-5:medium` (separate `claude_gpt` pool, single-thread fallback only), `openai-codex/gpt-6.3-astra:medium` (lightly) or `openai-codex/gpt-6.2-sol:high`, then `google/gemini-4-neon:high` (paid, last resort).
+- Workers and delegates use `antigravity/gemini-helium:high` (easy coding) or `antigravity/gemini-4-neon:high` (hard coding). If Antigravity is unavailable or low, new launches use `openai-codex/gpt-6.2-sol:medium` (or `claude-bridge/claude-sonnet-5-6:low`/`:medium` only when Claude headroom > 40%), then `google/gemini-helium:high` (paid, last resort). Scouts use `antigravity/gemini-helium:low` (fallback `claude-bridge/claude-haiku-5-5:low`), reviewers use `openai-codex/gpt-6.2-sol:high`, verifiers use `openai-codex/gpt-6.3-astra:medium` lightly, and oracles use `claude-bridge/claude-opus-5-6:medium`.
+- Check quota context or `quota-watch --once` before spawning workers (`delegate_task` / `t3_thread_launch` / subagents) or long phases. Stop thresholds: Claude 30% (5h) / 40% (weekly), Gemini 20%, Codex 30%; planner handoff at <= 5%; never switch a running worker mid-turn.
+- Effort defaults: Opus/Sonnet 5.6 `low`/`medium`, Gemini Neon/Helium `high` (never Helium `low` for coding), GPT-6.2 Sol `medium`/`high`, GPT-6.3 Astra `medium`/`high`. Avoid `max` and `persistent`. Do not use `gpt-6-luna` or `gemini-4-hydrogen`.
 - pi-subagents does not automatically fall back on HTTP 429. Role overrides follow the planner's provider.
-- Default effort is `high`, except Opus defaults to `medium`. Use `/effort` or `:xhigh`/`:max` for hard tasks.
 {{ end -}}
-- Follow `AGENTS.md` for subagent launch (`workflow: true` + fenced ```` ```js workflow ````), fallback thresholds, and git worktree rules.
+- Follow `AGENTS.md` for subagent launch (`workflow: true` + fenced ```` ```js workflow ````){{ if not .is_cloudtop }}, fallback thresholds,{{ end }} and git worktree rules.

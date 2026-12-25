@@ -34,7 +34,19 @@
       {
         "hooks": [
           {
-            "command": "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --once || true",
+            "command": "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --hook text-session-start || true",
+            "timeout": 20,
+            "type": "command"
+          }
+        ],
+        "matcher": ""
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --hook text-periodic || true",
             "timeout": 20,
             "type": "command"
           }

@@ -85,17 +85,33 @@
             "timeout": 10
           }
         ]
-      },
+      }
+{{- if not .is_cloudtop }},
       {
         "matcher": "",
         "hooks": [
           {
             "type": "command",
-            "command": "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --once || true",
+            "command": "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --hook text-session-start || true",
+            "timeout": 20
+          }
+        ]
+      }
+{{- end }}
+    ]
+{{- if not .is_cloudtop }},
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --hook text-periodic || true",
             "timeout": 20
           }
         ]
       }
     ]
+{{- end }}
   }
 }

@@ -366,7 +366,7 @@ test("tool_call blocks google parent and google subagent/OrchestrationCreate whi
         type: "tool_call",
         toolCallId: "3",
         toolName: "subagent",
-        input: { model: "Google/gemini-4-hydrogen:medium" },
+        input: { model: "Google/gemini-helium:high" },
       },
       codexCtx,
     );
@@ -381,8 +381,8 @@ test("tool_call blocks google parent and google subagent/OrchestrationCreate whi
         input: {
           args: {
             tasks: [
-              { model: "antigravity/gemini-4-hydrogen:high" },
-              { model: "google/gemini-4-hydrogen" },
+              { model: "antigravity/gemini-helium:high" },
+              { model: "google/gemini-helium" },
             ],
           },
         },
@@ -397,7 +397,7 @@ test("tool_call blocks google parent and google subagent/OrchestrationCreate whi
         type: "tool_call",
         toolCallId: "5",
         toolName: "OrchestrationCreate",
-        input: { model: "google/gemini-4-hydrogen:medium" },
+        input: { model: "google/gemini-helium:high" },
       },
       codexCtx,
     );
@@ -411,8 +411,8 @@ test("tool_call blocks google parent and google subagent/OrchestrationCreate whi
         toolName: "OrchestrationCreate",
         input: {
           work: [
-            { model: "openai-codex/gpt-6-luna:high" },
-            { model: "GOOGLE/gemini-4-hydrogen:medium" },
+            { model: "openai-codex/gpt-6.2-sol:medium" },
+            { model: "GOOGLE/gemini-helium:high" },
           ],
         },
       },
@@ -429,7 +429,7 @@ test("tool_call blocks google parent and google subagent/OrchestrationCreate whi
           toolCallId: "7",
           toolName: "subagent",
           input: {
-            args: { tasks: [{ model: "antigravity/gemini-4-hydrogen:high" }] },
+            args: { tasks: [{ model: "antigravity/gemini-helium:high" }] },
           },
         },
         codexCtx,
@@ -442,7 +442,7 @@ test("tool_call blocks google parent and google subagent/OrchestrationCreate whi
           type: "tool_call",
           toolCallId: "8",
           toolName: "OrchestrationCreate",
-          input: { work: [{ model: "openai-codex/gpt-6-luna:high" }] },
+          input: { work: [{ model: "openai-codex/gpt-6.2-sol:medium" }] },
         },
         codexCtx,
       ),
@@ -492,10 +492,10 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
     googleSettings,
     JSON.stringify({
       subagents: {
-        defaultModel: "google/gemini-4-hydrogen:high",
+        defaultModel: "google/gemini-helium:high",
         defaultProvider: "google",
         agentOverrides: {
-          codexWorker: { model: "openai-codex/gpt-6-luna:high" },
+          codexWorker: { model: "openai-codex/gpt-6.2-sol:medium" },
         },
       },
     }),
@@ -503,7 +503,7 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
   const workflowFile = path.join(root, "flow.js");
   fs.writeFileSync(
     workflowFile,
-    'await runs.run({ agent: "worker", model: "google/gemini-4-hydrogen:high" });\n',
+    'await runs.run({ agent: "worker", model: "google/gemini-helium:high" });\n',
   );
 
   const f = setupFixture({ spentFn: () => 50, settingsPath: googleSettings });
@@ -518,8 +518,8 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
         toolName: "subagent",
         input: {
           chain: [
-            { model: "openai-codex/gpt-6-luna:high" },
-            { model: "google/gemini-4-hydrogen:high" },
+            { model: "openai-codex/gpt-6.2-sol:medium" },
+            { model: "google/gemini-helium:high" },
           ],
         },
       },
@@ -533,7 +533,7 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
         toolCallId: "w1",
         toolName: "subagent",
         input: {
-          workflow: 'runs.run({ model: "google/gemini-4-hydrogen" })',
+          workflow: 'runs.run({ model: "google/gemini-helium" })',
         },
       },
       codexCtx,
@@ -558,7 +558,7 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
         toolName: "subagent",
         input: {
           workflow: true,
-          task: '```js workflow\nruns.run({ model: "google/gemini-4-hydrogen" })\n```',
+          task: '```js workflow\nruns.run({ model: "google/gemini-helium" })\n```',
         },
       },
       codexCtx,
@@ -594,7 +594,7 @@ test("tool_call blocks google via chain, workflow string/file, and omitted defau
           type: "tool_call",
           toolCallId: "ok2",
           toolName: "subagent",
-          input: { model: "openai-codex/gpt-6-luna:high", task: "do work" },
+          input: { model: "openai-codex/gpt-6.2-sol:medium", task: "do work" },
         },
         codexCtx,
       ),
@@ -647,6 +647,71 @@ test("cacheFilePath falls back to HOME/.cache instead of /tmp when XDG_RUNTIME_D
         await f.runBeforeStart();
         assert.equal(fs.existsSync(expected), true);
         assert.equal(fs.statSync(path.dirname(expected)).mode & 0o777, 0o700);
+      },
+    );
+  } finally {
+    fs.rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("refreshes baseline mid-session after refreshIntervalMs and immediately on low-threshold cache crossing", async () => {
+  let clockMs = Date.now();
+  const f = setupFixture({
+    now: () => new Date(clockMs),
+    refreshIntervalMs: 600_000,
+  });
+  const countFile = path.join(f.root, "calls");
+  writeFakeQuotaWatch(
+    f.binDir,
+    `n=$(wc -l < "${countFile}" 2>/dev/null || echo 0)
+echo call >> "${countFile}"
+echo "12:0$((n)).00Z baseline model=antigravity/gemini-helium:high codex=60% gemini=70% claude=50% planner=ok"`,
+  );
+  const cachePath = path.join(f.runtimeDir, "quota-watch-cache.txt");
+
+  try {
+    await withEnv(
+      { XDG_RUNTIME_DIR: f.runtimeDir, HOME: f.root, PATH: "/usr/bin:/bin" },
+      async () => {
+        const t1 = await f.runBeforeStart();
+        assert.match(
+          t1.event.systemPromptOptions.sections.quota_baseline,
+          /gemini=70%/,
+        );
+        assert.equal(
+          fs.readFileSync(countFile, "utf8").trim().split("\n").length,
+          1,
+        );
+
+        // Within debounce window, healthy cache update does not spawn or swap
+        clockMs += 60_000;
+        const lowLine =
+          "12:01:00Z baseline model=openai-codex/gpt-6.2-sol:medium codex=60% gemini=15% claude=50% planner=ok";
+        fs.writeFileSync(cachePath, `${lowLine}\n`);
+        const t2Time = new Date(clockMs);
+        fs.utimesSync(cachePath, t2Time, t2Time);
+
+        const t2 = await f.runBeforeStart();
+        assert.equal(
+          t2.event.systemPromptOptions.sections.quota_baseline,
+          lowLine,
+        );
+        assert.equal(
+          fs.readFileSync(countFile, "utf8").trim().split("\n").length,
+          1,
+        );
+
+        // After refreshIntervalMs, stale cache triggers a fresh quota-watch call
+        clockMs += 601_000;
+        const t3 = await f.runBeforeStart();
+        assert.match(
+          t3.event.systemPromptOptions.sections.quota_baseline,
+          /12:01\.00Z/,
+        );
+        assert.equal(
+          fs.readFileSync(countFile, "utf8").trim().split("\n").length,
+          2,
+        );
       },
     );
   } finally {
