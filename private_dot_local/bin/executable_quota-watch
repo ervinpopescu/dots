@@ -1,28 +1,42 @@
 #!/usr/bin/env python3
 """Recommend the worker model from quota-axi and exit when that recommendation changes.
 
-quota-watch --once   print the current recommendation and exit
-quota-watch --cache  print all-time Google prompt-cache statistics and exit
-quota-watch          poll every 15 min; print one line and exit on a change
-                     (or when Claude, the planner, is at or below 5%)
-Stale/rate-limited Claude data keeps the last known value and planner state.
+quota-watch --once        print the current recommendation and exit
+quota-watch --cached      print a 180s-cached recommendation (lock-protected) and exit
+quota-watch --hook MODE   emit hook output for agy-session-start, agy-pre-invocation,
+                          text-session-start, or text-periodic (fail-open)
+quota-watch --cache       print all-time Google prompt-cache statistics and exit
+quota-watch               poll every 15 min; print one line and exit on a change
+                          (or when Claude, the planner, is at or below 5%)
+Stale/rate-limited Claude and Antigravity data keep last-known window values.
 """
 
+import fcntl
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-CODEX = "openai-codex/gpt-6-luna:high"
-GEMINI = "antigravity/gemini-4-hydrogen:high"
-DEFAULT_GOOGLE_MODEL = "google/gemini-4-hydrogen:medium"
+CODEX = "openai-codex/gpt-6.2-sol:medium"
+GEMINI = "antigravity/gemini-helium:high"
+DEFAULT_GOOGLE_MODEL = "google/gemini-helium:high"
 DEFAULT_GOOGLE_DAILY_USD = 50.0
 DEFAULT_GOOGLE_RPD = 10000
 RECENT_429_SECS = 600
+CACHE_TTL_SECS = 180
+DEFAULT_HOOK_REFRESH_SECS = 600
+HOOK_STATE_TTL_SECS = 86400
+HOOK_MODES = (
+    "agy-session-start",
+    "agy-pre-invocation",
+    "text-session-start",
+    "text-periodic",
+)
 
 
 def snapshot():
@@ -54,6 +68,8 @@ def snapshot():
         for e in (p.get("quotaSemantics") or {}).get("effectiveAvailability") or []:
             if isinstance(e, dict) and e.get("scope"):
                 out[(prov, e["scope"])] = (e, windows)
+        if windows:
+            out[(prov, "_windows")] = windows
         if isinstance(p.get("state"), dict):
             out[(prov, "_state")] = p["state"]
     return out
@@ -66,6 +82,25 @@ def _pct(entry):
     return 0 if val is None else val
 
 
+def _window_min(windows, entry=None, prefix=None):
+    if not windows:
+        return None
+    bounded = (entry[0].get("boundedBy") if entry else None) or ()
+    if bounded:
+        selected = [windows[wid] for wid in bounded if wid in windows]
+    elif prefix:
+        selected = [w for wid, w in windows.items() if wid.startswith(prefix)]
+    else:
+        selected = list(windows.values())
+    values = [
+        window.get("percentRemaining")
+        for window in selected
+        if isinstance(window.get("percentRemaining"), (int, float))
+        and not isinstance(window.get("percentRemaining"), bool)
+    ]
+    return min(values) if values else None
+
+
 def claude_status(snap):
     entry = snap.get(("claude", "all_models"))
     state = snap.get(("claude", "_state")) or {}
@@ -74,21 +109,37 @@ def claude_status(snap):
         return _pct(entry), False
     if entry and entry[0].get("effectivePercentRemaining") is not None:
         return entry[0]["effectivePercentRemaining"], True
-    values = [
-        window.get("percentRemaining")
-        for window in (entry[1].values() if entry else ())
-        if isinstance(window.get("percentRemaining"), (int, float))
-        and not isinstance(window.get("percentRemaining"), bool)
-    ]
-    return (min(values), True) if values else (None, True)
+    windows = entry[1] if entry else (snap.get(("claude", "_windows")) or {})
+    val = _window_min(windows, entry)
+    return (val, True) if val is not None else (None, True)
 
 
-def at_risk(entry):
+def agy_status(snap, scope="gemini"):
+    entry = snap.get(("agy", scope))
+    state = snap.get(("agy", "_state")) or {}
+    windows = entry[1] if entry else (snap.get(("agy", "_windows")) or {})
+    stale = (
+        state.get("stale") is True
+        or state.get("status") == "stale"
+        or "not running" in str(state.get("error", "")).lower()
+    )
+    if not stale:
+        if entry:
+            return _pct(entry), False
+        return (0, False) if scope == "gemini" else (None, False)
+    if entry and entry[0].get("effectivePercentRemaining") is not None:
+        return entry[0]["effectivePercentRemaining"], True
+    val = _window_min(windows, entry, prefix=f"{scope}_")
+    return (val, True) if val is not None else (None, True)
+
+
+def at_risk(entry, pct=None):
+    eff = _pct(entry) if pct is None else pct
+    if eff is None or eff <= 15:
+        return True
     if not entry:
-        return True
+        return False
     e, windows = entry
-    if _pct(entry) <= 15:
-        return True
     run = e.get("runway") or {}
     win = windows.get(run.get("limitingWindowId"))
     if run.get("projectedExhaustedAt") and win and win.get("resetsAt"):
@@ -304,13 +355,13 @@ def decide(snap, google=None, env=None):
     g = google_status(env=env) if google is None else google
     codex = snap.get(("codex", "all_models"))
     cx = _pct(codex)
-    gem = _pct(snap.get(("agy", "gemini")))
-    claude, _ = claude_status(snap)
     agy = snap.get(("agy", "gemini"))
-    if cx > 15:
-        model = CODEX
-    elif gem > 10 and not at_risk(agy):
+    gem, _ = agy_status(snap)
+    claude, _ = claude_status(snap)
+    if gem is not None and gem > 15 and not at_risk(agy, pct=gem):
         model = GEMINI
+    elif cx > 15:
+        model = CODEX
     elif g["key_ok"] and not g["recent_429"] and (g["pct"] or 0) > 0:
         model = env.get("QUOTA_WATCH_GOOGLE_MODEL") or DEFAULT_GOOGLE_MODEL
     else:
@@ -332,15 +383,269 @@ def stamp():
     return datetime.now(timezone.utc).strftime("%H:%M:%SZ")
 
 
+def format_status_line(snap, model, cx, gem, claude, g, planner, *, prev_model=None):
+    _, claude_stale = claude_status(snap)
+    _, agy_stale = agy_status(snap)
+    agy_cg, agy_cg_stale = agy_status(snap, scope="claude_gpt")
+    gem_label = f"{gem}%{'(stale)' if agy_stale else ''}" if gem is not None else "?"
+    claude_label = f"{claude}%{'(stale)' if claude_stale else ''}" if claude is not None else "?"
+    agy_cg_part = (
+        f" agy_claude={agy_cg}%{'(stale)' if agy_cg_stale else ''}" if agy_cg is not None else ""
+    )
+    g_cache = f"{g['cache_pct']:.1f}%" if g.get("cache_pct") is not None else "n/a"
+    g_info = f"google={g['label']} google_reqs={g['reqs']} google_spent=${g['spent']:.2f} google_cache={g_cache}"
+    if prev_model is None:
+        prefix = f"{stamp()} baseline model={model}"
+    else:
+        prefix = f"{stamp()} CHANGE model={model} (was {prev_model})"
+    return (
+        f"{prefix} codex={cx}% gemini={gem_label}{agy_cg_part} "
+        f"claude={claude_label} planner={planner} {g_info}"
+    )
+
+
+def cache_dir(env=None):
+    env = os.environ if env is None else env
+    runtime_dir = (env.get("XDG_RUNTIME_DIR") or "").strip()
+    if runtime_dir:
+        return pathlib.Path(runtime_dir)
+    home = (env.get("HOME") or "").strip() or str(pathlib.Path.home())
+    return pathlib.Path(home) / ".cache"
+
+
+def cache_file_path(env=None):
+    return cache_dir(env) / "quota-watch-cache.txt"
+
+
+def read_fresh_cache(path, ttl=CACHE_TTL_SECS, now=None):
+    now_ts = time.time() if now is None else now
+    try:
+        st = path.stat()
+        if now_ts - st.st_mtime >= ttl:
+            return None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped:
+                return stripped
+    except OSError:
+        return None
+    return None
+
+
+def write_text_atomic(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def cached_baseline(env=None, ttl=CACHE_TTL_SECS, now=None):
+    env = os.environ if env is None else env
+    cache_path = cache_file_path(env)
+    fresh = read_fresh_cache(cache_path, ttl=ttl, now=now)
+    if fresh:
+        return fresh
+
+    lock_path = cache_path.parent / "quota-watch-cache.lock"
+    cache_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        fresh = read_fresh_cache(cache_path, ttl=ttl, now=now)
+        if fresh:
+            return fresh
+        snap = snapshot()
+        model, cx, gem, claude, g = decide(snap, env=env)
+        planner = planner_state(claude)
+        line = format_status_line(snap, model, cx, gem, claude, g, planner)
+        write_text_atomic(cache_path, f"{line}\n")
+        return line
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
+def parse_low_alerts(line):
+    alerts = set()
+    if not line:
+        return alerts
+    m_model = re.search(r"\bmodel=(\S+)", line)
+    if m_model and m_model.group(1).startswith("PAUSE"):
+        alerts.add("pause")
+    m_planner = re.search(r"\bplanner=(\S+)", line)
+    if m_planner and m_planner.group(1) == "low":
+        alerts.add("planner_low")
+    for key, threshold, tag in (
+        ("claude", 30, "claude_low"),
+        ("gemini", 20, "gemini_low"),
+        ("codex", 30, "codex_low"),
+    ):
+        m = re.search(rf"\b{key}=(\d+)%", line)
+        if m and int(m.group(1)) <= threshold:
+            alerts.add(tag)
+    return alerts
+
+
+def _hook_state_path(env=None):
+    return cache_dir(env) / "quota-watch-hook-state.json"
+
+
+def _load_hook_state(path, now_ts):
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+    except (OSError, ValueError):
+        return {}
+    cutoff = now_ts - HOOK_STATE_TTL_SECS
+    return {
+        k: v
+        for k, v in raw.items()
+        if isinstance(v, dict)
+        and isinstance(v.get("ts"), (int, float))
+        and float(v["ts"]) >= cutoff
+    }
+
+
+def _save_hook_state(path, state):
+    write_text_atomic(path, json.dumps(state, sort_keys=True) + "\n")
+
+
+def _update_hook_state(state_path, session_key, entry, now_ts):
+    state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_path = state_path.parent / "quota-watch-hook-state.lock"
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        state = _load_hook_state(state_path, now_ts)
+        state[session_key] = entry
+        _save_hook_state(state_path, state)
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
+def _hook_output(mode, message):
+    if mode.startswith("agy-"):
+        if not message:
+            return "{}"
+        return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": message}}]})
+    return message or ""
+
+
+def run_hook(mode, stdin_text=None, env=None, now=None):
+    env = os.environ if env is None else env
+    now_ts = time.time() if now is None else now
+    parsed_ok = False
+    try:
+        if stdin_text is None:
+            stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ""
+        if stdin_text.strip():
+            payload = json.loads(stdin_text)
+            if isinstance(payload, dict):
+                parsed_ok = True
+            else:
+                payload = {}
+        else:
+            payload = {}
+    except Exception:
+        payload = {}
+
+    # Protojson may omit default zero invocationNum; skip malformed/empty payloads.
+    if mode == "agy-pre-invocation" and (not parsed_ok or payload.get("invocationNum", 0) != 0):
+        return _hook_output(mode, None)
+
+    session_key = str(
+        payload.get("conversationId")
+        or payload.get("session_id")
+        or payload.get("sessionId")
+        or "default"
+    )
+    state_path = _hook_state_path(env)
+
+    try:
+        if mode in ("agy-session-start", "text-session-start"):
+            line = cached_baseline(env=env, now=now_ts)
+            _update_hook_state(
+                state_path,
+                session_key,
+                {"ts": now_ts, "alerts": sorted(parse_low_alerts(line))},
+                now_ts,
+            )
+            return _hook_output(mode, line)
+
+        # Periodic mode: agy-pre-invocation (invocationNum == 0) or text-periodic
+        try:
+            refresh_secs = max(
+                1.0, float(env.get("QUOTA_WATCH_REFRESH_SECS") or DEFAULT_HOOK_REFRESH_SECS)
+            )
+        except ValueError:
+            refresh_secs = float(DEFAULT_HOOK_REFRESH_SECS)
+
+        state = _load_hook_state(state_path, now_ts)
+        prev = state.get(session_key)
+        if prev is None or (now_ts - float(prev["ts"])) >= refresh_secs:
+            line = cached_baseline(env=env, now=now_ts)
+            _update_hook_state(
+                state_path,
+                session_key,
+                {"ts": now_ts, "alerts": sorted(parse_low_alerts(line))},
+                now_ts,
+            )
+            return _hook_output(mode, line)
+
+        # Within debounce window: check fresh shared cache without spawning quota-axi
+        cached_line = read_fresh_cache(cache_file_path(env), ttl=CACHE_TTL_SECS, now=now_ts)
+        if cached_line:
+            alerts = parse_low_alerts(cached_line)
+            prev_alerts = set(prev.get("alerts") or ())
+            if alerts - prev_alerts:
+                _update_hook_state(
+                    state_path,
+                    session_key,
+                    {"ts": now_ts, "alerts": sorted(alerts)},
+                    now_ts,
+                )
+                return _hook_output(mode, cached_line)
+        return _hook_output(mode, None)
+    except Exception:
+        return _hook_output(mode, None)
+
+
 def main():
     args = sys.argv[1:]
     if "-h" in args or "--help" in args:
         print(__doc__.strip())
         return
-    if any(a not in ("--once", "--cache") for a in args) or len(set(args)) != len(args):
+    if len(args) == 2 and args[0] == "--hook" and args[1] in HOOK_MODES:
+        out = run_hook(args[1])
+        if out:
+            print(out, flush=True)
+        return
+    if any(a not in ("--once", "--cached", "--cache") for a in args) or len(set(args)) != len(
+        args
+    ):
         sys.exit(f"unknown argument(s): {' '.join(args)}\n\n{__doc__.strip()}")
     if "--cache" in args:
         print_google_cache(scan_google_cache())
+        return
+    if "--cached" in args:
+        try:
+            print(cached_baseline(), flush=True)
+        except Exception as exc:
+            sys.exit(f"quota check failed: {exc}")
         return
     once = "--once" in args
     prev_model = None
@@ -350,7 +655,6 @@ def main():
         try:
             snap = snapshot()
             model, cx, gem, claude, g = decide(snap)
-            _, claude_stale = claude_status(snap)
         except Exception as exc:  # transient quota-axi failure: retry next cycle
             if once:
                 sys.exit(f"quota check failed: {exc}")
@@ -358,14 +662,9 @@ def main():
             time.sleep(900)
             continue
         planner = planner_state(claude, prev_planner)
-        claude_label = (
-            f"{claude}%{'(stale)' if claude_stale else ''}" if claude is not None else "?"
-        )
-        g_cache = f"{g['cache_pct']:.1f}%" if g.get("cache_pct") is not None else "n/a"
-        g_info = f"google={g['label']} google_reqs={g['reqs']} google_spent=${g['spent']:.2f} google_cache={g_cache}"
         if first:
             print(
-                f"{stamp()} baseline model={model} codex={cx}% gemini={gem}% claude={claude_label} planner={planner} {g_info}",
+                format_status_line(snap, model, cx, gem, claude, g, planner),
                 flush=True,
             )
             first = False
@@ -373,7 +672,9 @@ def main():
                 return
         elif model != prev_model or planner != prev_planner:
             print(
-                f"{stamp()} CHANGE model={model} (was {prev_model}) codex={cx}% gemini={gem}% claude={claude_label} planner={planner} {g_info}",
+                format_status_line(
+                    snap, model, cx, gem, claude, g, planner, prev_model=prev_model
+                ),
                 flush=True,
             )
             return
