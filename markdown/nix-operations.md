@@ -389,6 +389,22 @@ not complete startup because its SSH handshake reset while the worker remained
 off. It was left enabled but cleanly stopped; resolve that cluster-level issue
 before treating Minikube as healthy.
 
+## Claude skills
+
+After installing the profile, Home Manager links skills from `~/.agents/skills/`
+into `~/.claude/skills/` one directory at a time. This includes locally installed
+skills at the next activation. Profile exclusions still apply. Existing Claude
+copies and custom links take precedence. Claude keeps its own synced content.
+If a skill shadows a built-in command, rename its link in `~/.claude/skills/`.
+Sync recognizes the alias and leaves the original command name free.
+
+These links are created at activation, so they do not appear in `hm-plan`.
+To preview the skill changes on this Mac or another non-Cloudtop host, run
+`python3 nix/scripts/sync-claude-skills.py "$HOME" --dry-run`. On Cloudtop,
+append `--exclude author-swarm --exclude ship-swarm`. The same command without
+`--dry-run` refreshes just the skill links. Removing a shared skill removes
+only its matching relative link on the next sync.
+
 ## Rust toolchains
 
 Home Manager installs the pinned Nix `rustup` launcher, not a fixed Nix
