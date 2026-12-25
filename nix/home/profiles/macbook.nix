@@ -190,7 +190,7 @@ in
         "--kv-format"
         "nvfp4"
       ];
-      runAtLoad = true;
+      runAtLoad = false;
       logFile = "${home}/models/logs/splash.log";
     };
 
@@ -205,5 +205,7 @@ in
       runAtLoad = false;
       logFile = "${home}/models/logs/splash-qwen36.log";
     };
+
+    "models/local-models.json".source = ../../data/local-models.json;
   };
 }

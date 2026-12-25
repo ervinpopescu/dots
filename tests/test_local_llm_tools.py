@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
+import http.server
 import json
 import os
+import shutil
 import stat
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GEN_IMAGE = REPO_ROOT / "bin" / "executable_gen-image"
+MANIFEST_PATH = REPO_ROOT / "nix" / "data" / "local-models.json"
 
 
 def _make_stub(path: Path, body: str) -> None:
@@ -363,12 +368,23 @@ def _setup_llm(tmp_path: Path, curl_body: str) -> tuple[dict[str, str], Path]:
     )
     _make_stub(stub_bin / "sleep", "exit 0")
     _make_stub(stub_bin / "memory_pressure", 'echo "System-wide memory free percentage: 50%"')
+    _seed_dummy_models(tmp_path / "models")
     env = os.environ.copy()
     env["HOME"] = str(tmp_path)
     env["PATH"] = f"{stub_bin}:/usr/bin:/bin"
     env["CURL_8081"] = "200"
     env["CURL_8082"] = "200"
     return env, log
+
+
+def _seed_dummy_models(models_dir: Path) -> None:
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    for entry in manifest["models"]:
+        dest = models_dir / entry["dest"]
+        for item in entry["files"]:
+            target = dest / item.get("local_path", item["path"])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"ok")
 
 
 def test_llm_status_reads_instance_model(tmp_path: Path) -> None:
@@ -1281,3 +1297,393 @@ def test_llm_qwen36_aborts_on_busy_qwen4_without_bootstrapping(tmp_path: Path) -
     assert "busy serving a request" in res.stderr
     assert log.read_text(encoding="utf-8").count("memory/release") == 1
     assert ":8082/ready" not in log.read_text(encoding="utf-8")
+
+
+def _start_stub_hf_server(
+    files: dict[str, bytes],
+) -> tuple[http.server.ThreadingHTTPServer, str, list[str]]:
+    requests: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            requests.append(self.path)
+            payload = files.get(self.path)
+            if payload is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            range_header = self.headers.get("Range")
+            if range_header and range_header.startswith("bytes="):
+                start_str = range_header.removeprefix("bytes=").split("-", 1)[0]
+                start = int(start_str) if start_str else 0
+                if start >= len(payload):
+                    self.send_response(416)
+                    self.end_headers()
+                    return
+                chunk = payload[start:]
+                self.send_response(206)
+                self.send_header(
+                    "Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}"
+                )
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    return server, f"http://{host}:{port}", requests
+
+
+def _setup_pull_env(
+    tmp_path: Path,
+    manifest: dict[str, object],
+    base_url: str,
+    free_kb: int = 10_000_000,
+) -> dict[str, str]:
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir(exist_ok=True)
+    manifest_file = tmp_path / "local-models.json"
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    _make_stub(
+        stub_bin / "df",
+        f'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/disk1 10000000 0 {free_kb} 1% /\\n"',
+    )
+    env = os.environ.copy()
+    env["HOME"] = str(tmp_path)
+    env["LLM_MANIFEST"] = str(manifest_file)
+    env["LLM_HF_BASE_URL"] = base_url
+    env["PATH"] = f"{stub_bin}:/usr/bin:/bin"
+    return env
+
+
+def test_missing_model_messages_point_to_llm_pull(tmp_path: Path) -> None:
+    env, log = _setup_llm(tmp_path, 'printf "%s\\n" "$*" >> LOGFILE')
+    shutil.rmtree(tmp_path / "models")
+
+    for subcmd, pull_target in (("qwen4", "qwen4"), ("qwen36", "qwen36"), ("gemma", "gemma4")):
+        res = subprocess.run(
+            [str(REPO_ROOT / "bin/executable_llm"), subcmd],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 1
+        assert "not installed" in res.stderr
+        assert f"llm pull {pull_target}" in res.stderr
+
+    assert not log.exists()
+
+    img_root = tmp_path / "img"
+    img_root.mkdir()
+    img_env, model_dir, img_log = _setup_env(img_root)
+    shutil.rmtree(model_dir)
+    img_res = subprocess.run(
+        [str(GEN_IMAGE), "a red fox"],
+        env=img_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert img_res.returncode == 1
+    assert "not installed" in img_res.stderr
+    assert "llm pull image" in img_res.stderr
+    assert not img_log.exists()
+
+
+def test_gen_image_rejects_partial_default_model_directory(tmp_path: Path) -> None:
+    img_root = tmp_path / "img"
+    img_root.mkdir()
+    img_env, _, img_log = _setup_env(img_root)
+    img_env.pop("GEN_IMAGE_MODEL", None)
+    partial_dir = img_root / "models" / "image" / "flux2-klein-4b-q4"
+    (partial_dir / "vae").mkdir(parents=True)
+    (partial_dir / "vae" / "0.safetensors.part").write_bytes(b"partial")
+
+    res = subprocess.run(
+        [str(GEN_IMAGE), "a red fox"],
+        env=img_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert res.returncode == 1
+    assert "not installed" in res.stderr
+    assert "llm pull image" in res.stderr
+    assert not img_log.exists()
+
+
+def test_llm_pull_success_and_flat_path_mapping(tmp_path: Path) -> None:
+    part1 = b"qwen4-part1-weights"
+    mmproj = b"mmproj-weights"
+    img_cfg = b'{"model":"flux2"}'
+    files = {
+        "/org/qwen4/resolve/rev1/UD-IQ3_XXS/part1.gguf": part1,
+        "/org/qwen4/resolve/rev1/mmproj-F16.gguf": mmproj,
+        "/org/img/resolve/rev2/text_encoder/config.json": img_cfg,
+    }
+    manifest = {
+        "models": [
+            {
+                "name": "qwen4",
+                "repo": "org/qwen4",
+                "revision": "rev1",
+                "dest": "qwen4-35b-a3b",
+                "files": [
+                    {
+                        "path": "UD-IQ3_XXS/part1.gguf",
+                        "local_path": "part1.gguf",
+                        "bytes": len(part1),
+                        "sha256": hashlib.sha256(part1).hexdigest(),
+                    },
+                    {
+                        "path": "mmproj-F16.gguf",
+                        "bytes": len(mmproj),
+                        "sha256": hashlib.sha256(mmproj).hexdigest(),
+                    },
+                ],
+            },
+            {
+                "name": "image",
+                "repo": "org/img",
+                "revision": "rev2",
+                "dest": "image/flux2",
+                "files": [
+                    {
+                        "path": "text_encoder/config.json",
+                        "bytes": len(img_cfg),
+                        "sha256": hashlib.sha256(img_cfg).hexdigest(),
+                    }
+                ],
+            },
+        ]
+    }
+    server, url, _ = _start_stub_hf_server(files)
+    try:
+        env = _setup_pull_env(tmp_path, manifest, url)
+        res = subprocess.run(
+            [str(REPO_ROOT / "bin/executable_llm"), "pull", "all"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res.returncode == 0, res.stderr
+    assert (tmp_path / "models/qwen4-35b-a3b/part1.gguf").read_bytes() == part1
+    assert not (tmp_path / "models/qwen4-35b-a3b/UD-IQ3_XXS").exists()
+    assert (tmp_path / "models/qwen4-35b-a3b/mmproj-F16.gguf").read_bytes() == mmproj
+    assert (tmp_path / "models/image/flux2/text_encoder/config.json").read_bytes() == img_cfg
+    assert not (tmp_path / "models/qwen4-35b-a3b/part1.gguf.part").exists()
+
+
+def test_llm_pull_resumes_partial_and_counts_remaining_space(tmp_path: Path) -> None:
+    payload = b"0123456789" * 300  # 3000 bytes
+    prefix = payload[:2048]
+    files = {"/org/gemma/resolve/rev1/model.gguf": payload}
+    manifest = {
+        "models": [
+            {
+                "name": "gemma4",
+                "repo": "org/gemma",
+                "revision": "rev1",
+                "dest": "gemma4-26b-heretic",
+                "files": [
+                    {
+                        "path": "model.gguf",
+                        "bytes": len(payload),
+                        "sha256": hashlib.sha256(payload).hexdigest(),
+                    }
+                ],
+            }
+        ]
+    }
+    part = tmp_path / "models/gemma4-26b-heretic/model.gguf.part"
+    part.parent.mkdir(parents=True)
+    part.write_bytes(prefix)
+
+    server, url, requests = _start_stub_hf_server(files)
+    try:
+        # 1024 bytes free (1 KB): less than full 3000 bytes, more than remaining 952 bytes.
+        env = _setup_pull_env(tmp_path, manifest, url, free_kb=1)
+        res = subprocess.run(
+            [str(REPO_ROOT / "bin/executable_llm"), "pull", "gemma4"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res.returncode == 0, res.stderr
+    assert requests == ["/org/gemma/resolve/rev1/model.gguf"]
+    assert (tmp_path / "models/gemma4-26b-heretic/model.gguf").read_bytes() == payload
+    assert not part.exists()
+
+
+def test_llm_pull_rejects_wrong_checksum_without_leaving_final_file(tmp_path: Path) -> None:
+    files = {"/org/qwen36/resolve/rev1/model.gguf": b"corrupt-data"}
+    manifest = {
+        "models": [
+            {
+                "name": "qwen36",
+                "repo": "org/qwen36",
+                "revision": "rev1",
+                "dest": "qwen36-35b-a3b",
+                "files": [
+                    {
+                        "path": "model.gguf",
+                        "bytes": 12,
+                        "sha256": "0" * 64,
+                    }
+                ],
+            }
+        ]
+    }
+    server, url, _ = _start_stub_hf_server(files)
+    try:
+        env = _setup_pull_env(tmp_path, manifest, url)
+        res = subprocess.run(
+            [str(REPO_ROOT / "bin/executable_llm"), "pull", "qwen36"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res.returncode == 1
+    assert "checksum mismatch" in res.stderr
+    assert not (tmp_path / "models/qwen36-35b-a3b/model.gguf").exists()
+    assert not (tmp_path / "models/qwen36-35b-a3b/model.gguf.part").exists()
+
+
+def test_llm_pull_skips_already_present_file(tmp_path: Path) -> None:
+    payload = b"already-verified"
+    manifest = {
+        "models": [
+            {
+                "name": "qwen36",
+                "repo": "org/qwen36",
+                "revision": "rev1",
+                "dest": "qwen36-35b-a3b",
+                "files": [
+                    {
+                        "path": "model.gguf",
+                        "bytes": len(payload),
+                        "sha256": hashlib.sha256(payload).hexdigest(),
+                    }
+                ],
+            }
+        ]
+    }
+    final = tmp_path / "models/qwen36-35b-a3b/model.gguf"
+    final.parent.mkdir(parents=True)
+    final.write_bytes(payload)
+
+    server, url, requests = _start_stub_hf_server({})
+    try:
+        env = _setup_pull_env(tmp_path, manifest, url, free_kb=0)
+        res = subprocess.run(
+            [str(REPO_ROOT / "bin/executable_llm"), "pull", "qwen36"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res.returncode == 0, res.stderr
+    assert "already present" in res.stdout
+    assert requests == []
+
+
+def test_llm_pull_rejects_insufficient_disk_space(tmp_path: Path) -> None:
+    payload = b"x" * 4096
+    manifest = {
+        "models": [
+            {
+                "name": "gemma4",
+                "repo": "org/gemma",
+                "revision": "rev1",
+                "dest": "gemma4-26b-heretic",
+                "files": [
+                    {
+                        "path": "model.gguf",
+                        "bytes": len(payload),
+                        "sha256": hashlib.sha256(payload).hexdigest(),
+                    }
+                ],
+            }
+        ]
+    }
+    server, url, requests = _start_stub_hf_server({"/org/gemma/resolve/rev1/model.gguf": payload})
+    try:
+        env = _setup_pull_env(tmp_path, manifest, url, free_kb=1)
+        res = subprocess.run(
+            [str(REPO_ROOT / "bin/executable_llm"), "pull", "gemma4"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert res.returncode == 1
+    assert "not enough free disk space" in res.stderr
+    assert requests == []
+
+
+def test_llm_pull_rejects_unknown_name(tmp_path: Path) -> None:
+    env = _setup_pull_env(tmp_path, {"models": []}, "http://127.0.0.1:1")
+    res = subprocess.run(
+        [str(REPO_ROOT / "bin/executable_llm"), "pull", "bogus"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 2
+    assert "unknown model: bogus" in res.stderr
+
+
+def test_repo_manifest_and_qwen4_launchd_config() -> None:
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    names = {entry["name"] for entry in manifest["models"]}
+    assert names == {"qwen4", "qwen36", "gemma4", "image"}
+    for entry in manifest["models"]:
+        assert isinstance(entry["files"], list) and entry["files"]
+        for item in entry["files"]:
+            assert isinstance(item["path"], str) and item["path"]
+            assert isinstance(item["bytes"], int) and item["bytes"] > 0
+            assert len(item["sha256"]) == 64
+
+    macbook_nix = (REPO_ROOT / "nix" / "home" / "profiles" / "macbook.nix").read_text(
+        encoding="utf-8"
+    )
+    qwen4_block = macbook_nix.split('"Library/LaunchAgents/local.splash.qwen4.plist"', 1)[
+        1
+    ].split('"Library/LaunchAgents/local.splash.qwen36.plist"', 1)[0]
+    assert "runAtLoad = false;" in qwen4_block

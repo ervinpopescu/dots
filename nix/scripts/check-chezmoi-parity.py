@@ -612,6 +612,7 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
         "Library/LaunchAgents/local.splash.qwen36.plist",
         "Library/LaunchAgents/local.calibre-books-sync.plist",
         "Library/LaunchAgents/local.t3-aslan-tunnel.plist",
+        "models/local-models.json",
     }:
         return True
     if profile == "aslan" and rel in {
