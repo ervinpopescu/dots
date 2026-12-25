@@ -69,7 +69,7 @@ class QuotaWatchTests(unittest.TestCase):
 
         model, *_ = qw.decide(snap, google=google, env={})
 
-        self.assertEqual(model, "openai-codex/gpt-6-luna:high")
+        self.assertEqual(model, "openai-codex/gpt-6.2-sol:medium")
 
     def test_low_codex_and_antigravity_fall_back_to_google(self):
         snap = {
@@ -88,7 +88,7 @@ class QuotaWatchTests(unittest.TestCase):
 
         model, *_ = qw.decide(snap, google=google, env={})
 
-        self.assertEqual(model, "google/gemini-4-hydrogen:medium")
+        self.assertEqual(model, "google/gemini-helium:high")
 
     def test_decide_fallback_to_google_and_override(self):
         snap = {
@@ -105,7 +105,7 @@ class QuotaWatchTests(unittest.TestCase):
             "recent_429": False,
         }
         model, *_ = qw.decide(snap, google=g_ok, env={})
-        self.assertEqual(model, "google/gemini-4-hydrogen:medium")
+        self.assertEqual(model, "google/gemini-helium:high")
 
         model_ov, *_ = qw.decide(
             snap,
@@ -601,6 +601,279 @@ class QuotaWatchTests(unittest.TestCase):
         self.assertEqual(st_full["pct"], 0)
         self.assertEqual(st_full["label"], "0%")
         self.assertEqual(model, "PAUSE (all low)")
+
+    def test_decide_prefers_antigravity_before_codex(self):
+        snap = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 80}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 50}, {}),
+            ("claude", "all_models"): ({"effectivePercentRemaining": 50}, {}),
+        }
+        g_off = {
+            "key_ok": False,
+            "pct": None,
+            "label": "off",
+            "reqs": 0,
+            "spent": 0.0,
+            "recent_429": False,
+        }
+        model, cx, gem, _, _ = qw.decide(snap, google=g_off, env={})
+        self.assertEqual(model, "antigravity/gemini-helium:high")
+        self.assertEqual((cx, gem), (80, 50))
+
+        # At 15% Antigravity, falls back to Codex
+        snap[("agy", "gemini")] = ({"effectivePercentRemaining": 15}, {})
+        model_low, *_ = qw.decide(snap, google=g_off, env={})
+        self.assertEqual(model_low, "openai-codex/gpt-6.2-sol:medium")
+
+        # When Antigravity is at_risk (imminent exhaustion), falls back to Codex
+        now = datetime.now(timezone.utc)
+        snap[("agy", "gemini")] = (
+            {
+                "effectivePercentRemaining": 60,
+                "runway": {
+                    "projectedExhaustedAt": (now + timedelta(hours=1)).isoformat(),
+                    "limitingWindowId": "gemini_5h",
+                },
+            },
+            {"gemini_5h": {"resetsAt": (now + timedelta(hours=4)).isoformat()}},
+        )
+        model_risk, *_ = qw.decide(snap, google=g_off, env={})
+        self.assertEqual(model_risk, "openai-codex/gpt-6.2-sol:medium")
+
+    def test_stale_agy_preserves_window_values_and_claude_gpt_pool(self):
+        windows = {
+            "gemini_5h": {"percentRemaining": 84},
+            "gemini_weekly": {"percentRemaining": 70},
+            "claude_gpt_5h": {"percentRemaining": 100},
+            "claude_gpt_weekly": {"percentRemaining": 95},
+        }
+        snap = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 21}, {}),
+            ("agy", "gemini"): (
+                {"effectivePercentRemaining": None, "boundedBy": ["gemini_5h", "gemini_weekly"]},
+                windows,
+            ),
+            ("agy", "claude_gpt"): (
+                {
+                    "effectivePercentRemaining": None,
+                    "boundedBy": ["claude_gpt_5h", "claude_gpt_weekly"],
+                },
+                windows,
+            ),
+            ("agy", "_windows"): windows,
+            ("agy", "_state"): {"stale": True, "error": "Antigravity/agy is not running"},
+            ("claude", "all_models"): ({"effectivePercentRemaining": 30}, {}),
+        }
+        g_off = {
+            "key_ok": False,
+            "pct": None,
+            "label": "off",
+            "reqs": 0,
+            "spent": 0.0,
+            "recent_429": False,
+            "cache_pct": None,
+        }
+        self.assertEqual(qw.agy_status(snap), (70, True))
+        self.assertEqual(qw.agy_status(snap, scope="claude_gpt"), (95, True))
+        model, _, gem, _, _ = qw.decide(snap, google=g_off, env={})
+        self.assertEqual(gem, 70)
+        self.assertEqual(model, "antigravity/gemini-helium:high")
+
+        buf = io.StringIO()
+        with (
+            patch.object(qw, "snapshot", return_value=snap),
+            patch.object(qw, "google_status", return_value=g_off),
+            patch.object(qw.sys, "argv", ["quota-watch", "--once"]),
+            redirect_stdout(buf),
+        ):
+            qw.main()
+        out = buf.getvalue()
+        self.assertIn("gemini=70%(stale)", out)
+        self.assertIn("agy_claude=95%(stale)", out)
+
+        # Even if effectiveAvailability is omitted when stale, _windows fallback works
+        snap_no_entry = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 21}, {}),
+            ("agy", "_windows"): windows,
+            ("agy", "_state"): {"stale": True},
+            ("claude", "all_models"): ({"effectivePercentRemaining": 30}, {}),
+        }
+        self.assertEqual(qw.agy_status(snap_no_entry), (70, True))
+        model2, _, gem2, _, _ = qw.decide(snap_no_entry, google=g_off, env={})
+        self.assertEqual((model2, gem2), ("antigravity/gemini-helium:high", 70))
+
+        # Stale agy with no windows degrades cleanly to Codex without crashing
+        snap_empty_stale = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 40}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": None}, {}),
+            ("agy", "_state"): {"stale": True},
+            ("claude", "all_models"): ({"effectivePercentRemaining": 30}, {}),
+        }
+        model3, _, gem3, _, _ = qw.decide(snap_empty_stale, google=g_off, env={})
+        self.assertIsNone(gem3)
+        self.assertEqual(model3, "openai-codex/gpt-6.2-sol:medium")
+
+    def test_cached_mode_and_hooks_debounce_and_threshold_crossing(self):
+        snap_ok = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 60}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 75}, {}),
+            ("claude", "all_models"): ({"effectivePercentRemaining": 55}, {}),
+        }
+        snap_low = {
+            ("codex", "all_models"): ({"effectivePercentRemaining": 60}, {}),
+            ("agy", "gemini"): ({"effectivePercentRemaining": 15}, {}),
+            ("claude", "all_models"): ({"effectivePercentRemaining": 55}, {}),
+        }
+        g_off = {
+            "key_ok": False,
+            "pct": None,
+            "label": "off",
+            "reqs": 0,
+            "spent": 0.0,
+            "recent_429": False,
+            "cache_pct": None,
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            env = {"XDG_RUNTIME_DIR": td, "QUOTA_WATCH_REFRESH_SECS": "600"}
+            t0 = 1_700_000_000.0
+            with (
+                patch.object(qw, "snapshot", return_value=snap_ok) as snap_mock,
+                patch.object(qw, "google_status", return_value=g_off),
+            ):
+                # SessionStart writes 180s cache and returns Antigravity protojson
+                out_start = qw.run_hook(
+                    "agy-session-start",
+                    stdin_text=json.dumps({"conversationId": "conv-1"}),
+                    env=env,
+                    now=t0,
+                )
+                parsed = json.loads(out_start)
+                msg = parsed["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("model=antigravity/gemini-helium:high", msg)
+                self.assertEqual(snap_mock.call_count, 1)
+
+                # Cache file exists with mode 0600 and --cached reuses it
+                cache_path = qw.cache_file_path(env)
+                self.assertEqual(cache_path.stat().st_mode & 0o777, 0o600)
+                os.utime(cache_path, (t0, t0))
+                self.assertEqual(qw.cached_baseline(env=env, now=t0 + 30), msg)
+                self.assertEqual(snap_mock.call_count, 1)
+
+                # PreInvocation with invocationNum > 0 is always a fast {} no-op
+                out_mid = qw.run_hook(
+                    "agy-pre-invocation",
+                    stdin_text=json.dumps({"conversationId": "conv-1", "invocationNum": 2}),
+                    env=env,
+                    now=t0 + 1000,
+                )
+                self.assertEqual(out_mid, "{}")
+                self.assertEqual(snap_mock.call_count, 1)
+
+                # PreInvocation invocationNum == 0 within debounce window is {} no-op
+                out_debounced = qw.run_hook(
+                    "agy-pre-invocation",
+                    stdin_text=json.dumps({"conversationId": "conv-1", "invocationNum": 0}),
+                    env=env,
+                    now=t0 + 60,
+                )
+                self.assertEqual(out_debounced, "{}")
+                self.assertEqual(snap_mock.call_count, 1)
+
+                # If shared cache updates with a newly crossed low threshold, fires immediately
+                low_line = qw.format_status_line(
+                    snap_low, "openai-codex/gpt-6.2-sol:medium", 60, 15, 55, g_off, "ok"
+                )
+                qw.write_text_atomic(cache_path, low_line + "\n")
+                os.utime(cache_path, (t0 + 120, t0 + 120))
+                out_alert = qw.run_hook(
+                    "agy-pre-invocation",
+                    stdin_text=json.dumps({"conversationId": "conv-1", "invocationNum": 0}),
+                    env=env,
+                    now=t0 + 125,
+                )
+                alert_msg = json.loads(out_alert)["injectSteps"][0]["systemMessage"][
+                    "systemMessage"
+                ]
+                self.assertIn("gemini=15%", alert_msg)
+                self.assertEqual(snap_mock.call_count, 1)
+
+                # Same alert does not re-fire on next turn within debounce window
+                out_repeat = qw.run_hook(
+                    "agy-pre-invocation",
+                    stdin_text=json.dumps({"conversationId": "conv-1", "invocationNum": 0}),
+                    env=env,
+                    now=t0 + 130,
+                )
+                self.assertEqual(out_repeat, "{}")
+
+                # After debounce interval (600s), refreshes cleanly
+                out_periodic = qw.run_hook(
+                    "agy-pre-invocation",
+                    stdin_text=json.dumps({"conversationId": "conv-1", "invocationNum": 0}),
+                    env=env,
+                    now=t0 + 800,
+                )
+                self.assertIn("injectSteps", json.loads(out_periodic))
+                self.assertEqual(snap_mock.call_count, 2)
+                os.utime(cache_path, (t0 + 800, t0 + 800))
+
+                # Omitted invocationNum (protojson default 0) is treated as turn start
+                out_omitted = qw.run_hook(
+                    "agy-pre-invocation",
+                    stdin_text=json.dumps({"conversationId": "conv-1"}),
+                    env=env,
+                    now=t0 + 1500,
+                )
+                self.assertIn("injectSteps", json.loads(out_omitted))
+                self.assertEqual(snap_mock.call_count, 3)
+
+                # Malformed or empty payload on agy-pre-invocation is skipped safely
+                self.assertEqual(
+                    qw.run_hook("agy-pre-invocation", stdin_text="", env=env, now=t0 + 2500),
+                    "{}",
+                )
+                self.assertEqual(
+                    qw.run_hook(
+                        "agy-pre-invocation", stdin_text="not-json", env=env, now=t0 + 2500
+                    ),
+                    "{}",
+                )
+                self.assertEqual(snap_mock.call_count, 3)
+
+            # Text hooks (Claude / Codex) + fail-open behavior
+            with (
+                patch.object(qw, "snapshot", return_value=snap_ok),
+                patch.object(qw, "google_status", return_value=g_off),
+            ):
+                os.utime(qw.cache_file_path(env), (t0 + 800, t0 + 800))
+                txt_start = qw.run_hook(
+                    "text-session-start",
+                    stdin_text=json.dumps({"session_id": "sess-1"}),
+                    env=env,
+                    now=t0 + 810,
+                )
+                self.assertIn("baseline model=", txt_start)
+                txt_debounced = qw.run_hook(
+                    "text-periodic",
+                    stdin_text=json.dumps({"session_id": "sess-1"}),
+                    env=env,
+                    now=t0 + 820,
+                )
+                self.assertEqual(txt_debounced, "")
+
+            # Fail-open when snapshot raises and cache is missing
+            with tempfile.TemporaryDirectory() as td_fail:
+                fail_env = {"XDG_RUNTIME_DIR": td_fail}
+                with patch.object(qw, "snapshot", side_effect=RuntimeError("boom")):
+                    self.assertEqual(
+                        qw.run_hook("agy-session-start", stdin_text="not-json", env=fail_env),
+                        "{}",
+                    )
+                    self.assertEqual(
+                        qw.run_hook("text-session-start", stdin_text="", env=fail_env),
+                        "",
+                    )
 
 
 if __name__ == "__main__":
