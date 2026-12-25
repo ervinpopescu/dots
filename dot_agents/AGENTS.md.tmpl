@@ -11,6 +11,8 @@
 
 ## Engineering
 
+- Challenge questionable assumptions. Explain the evidence and trade-offs
+  that matter to the decision.
 - Never use em dash characters; use plain hyphens.
 - Never add an agent as a commit co-author.
 - Never manually edit generated files, including `CHANGELOG.md`.
@@ -28,6 +30,11 @@
   checkout), check whether `SESSION.md` exists at the primary repository
   checkout root; if it exists, read it before starting work for local session
   context, personal workflow overrides, and deferred notes.
+- When zsh aliases `grep` to `rg`, use `command grep -E` for extended
+  regular expressions or use `rg` without `-E`. In ripgrep, `-E` sets the encoding.
+- If rustup reports no default in a worker, check `RUSTUP_HOME` against
+  the login shell. If unset, try the existing toolchains under
+  `${XDG_DATA_HOME:-$HOME/.local/share}/rustup` before changing defaults.
 - Use project-local `tmp/` for intermediate and comparison artifacts, not
   `/tmp`.
 - Record concise notes about deferred, non-blocking bugs or oddities in
@@ -46,6 +53,8 @@
 
 ## Git workflow
 
+- To update a feature or PR branch from its base, rebase it onto the base.
+  Never merge the base into the feature branch.
 - Keep every non-main or feature branch in its own dedicated git worktree,
   typically under `.worktrees/<branch-name>`.
 - Keep the primary repository checkout clean and on `main` or `master`.
