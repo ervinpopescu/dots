@@ -1471,6 +1471,7 @@ def test_parity_cli_handles_readonly_store_and_detects_drift() -> None:
             ignore=shutil.ignore_patterns(
                 ".git",
                 ".worktrees",
+                "tmp",
                 "__pycache__",
                 ".pytest_cache",
                 ".ruff_cache",

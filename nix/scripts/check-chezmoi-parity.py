@@ -343,6 +343,7 @@ def _prepare_legacy_source(repo: Path, dst: Path) -> None:
         ignore=shutil.ignore_patterns(
             ".git",
             ".worktrees",
+            "tmp",
             "__pycache__",
             ".pytest_cache",
             ".ruff_cache",
