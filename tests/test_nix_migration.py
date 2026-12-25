@@ -1895,6 +1895,7 @@ def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
         )
         assert pi_settings["skills"] == ["!skills/ponytail", "!skills/ponytail-*"]
         assert claude_settings["model"] == ("sonnet[1m]" if is_cloudtop else "sonnet")
+        assert claude_settings["cleanupPeriodDays"] == 365
         assert ("UserPromptSubmit" in claude_settings["hooks"]) == (not is_cloudtop)
         has_quota_start = any(
             "quota-watch" in hook.get("command", "")
@@ -1903,6 +1904,16 @@ def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
         )
         assert has_quota_start == (not is_cloudtop)
         assert gemini_settings["skills"] == ["~/.agents/skills"]
+        assert gemini_settings["general"]["sessionRetention"]["maxAge"] == "365d"
+
+    # Keep chezmoi templates aligned and ensure activation enforces retention.
+    assert (
+        '"cleanupPeriodDays": 365'
+        in (REPO_ROOT / "dot_claude/private_settings.json.tmpl").read_text()
+    )
+    assert '"maxAge": "365d"' in (REPO_ROOT / "dot_gemini/settings.json.tmpl").read_text()
+    assert "--preserve cleanupPeriodDays" not in agents_src
+    assert "--preserve general" not in agents_src
     assert "sync-t3-antigravity-hooks.py" in agents_src
     assert (
         '".gemini/config/hooks.json".source = ../../../dot_gemini/config/hooks.json;'
