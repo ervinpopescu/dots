@@ -33,7 +33,7 @@ GOTCHA_RE = re.compile(
 
 HOME_STR = str(Path.home())
 HOME_PREFIX = HOME_STR.rstrip("/") + "/"
-HOME_PATH_RE = re.compile(re.escape(HOME_PREFIX) + r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+){0,2})")
+HOME_PATH_RE = re.compile(re.escape(HOME_PREFIX) + r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+){0,6})")
 HOME_NORM_RE = re.compile(re.escape(HOME_STR) + r"(?=/|$|\s|'|\")")
 
 ERR_PREFIX_RE = re.compile(
@@ -125,16 +125,55 @@ def normalize_error(msg: str) -> str:
 
 def infer_project(text: str) -> str:
     for m in HOME_PATH_RE.finditer(text):
-        rel = m.group(1)
-        if rel.startswith("."):
-            continue
-        parts = rel.split("/")
-        if len(parts) >= 3 and parts[0] in ("prjs", "projects", "work", "src", "repos"):
-            return parts[2]
-        if len(parts) >= 2 and parts[0] in ("projects", "src", "repos"):
-            return parts[1]
-        return parts[0]
+        parts = m.group(1).split("/")
+        match parts:
+            case ["Desktop", "Programming", "mine", "worktrees", repo, *_]:
+                return repo
+            case ["Desktop", "Programming", "cloned", _, "projects", repo, *_]:
+                return repo
+            case ["Desktop", "Programming", _, repo, *_]:
+                return repo
+            case [".t3", "worktrees", repo, *_] | [".treehouse", _, _, repo, *_]:
+                return repo
+            case ["prjs" | "Documents" | "Desktop", repo, *_]:
+                return repo
+            case ["projects" | "work" | "src" | "repos", _, repo, *_]:
+                return repo
+            case ["projects" | "src" | "repos", repo]:
+                return repo
+        if not parts[0].startswith("."):
+            return parts[0]
     return "unknown"
+
+
+# Only match known envelopes at the start. Keep human discussion of notices.
+AUTOMATED_PREFIXES = (
+    "<pi_subagents_notice ",
+    "[pi-loop] Monitor #",
+    "[pi-loop] Loop #",
+    "\u2063FIRSTMATE_OP: ",
+    ": Firstmate instruction waiting: ",
+    "Inspect subagent updates above. Answer pending supervisor requests within your authority.",
+    "The conversation history before this point was compacted into the following summary:",
+    "<task-notification>",
+    "<local-command-stdout>",
+    "<command-name>",
+    '<skill name="',
+)
+
+
+def claude_mirror_ids(path: Path) -> set[str]:
+    """Suppress duplicate events only when a mirror has a matching primary log."""
+    if "remote-control" not in path.parts:
+        return set()
+    mirror = next(d for d in path.parents if d.name == "remote-control")
+    primary = mirror.parent.parent / path.relative_to(mirror)
+    try:
+        with primary.open(encoding="utf-8", errors="replace") as f:
+            return {obj["uuid"] for line in f if (obj := json.loads(line)).get("uuid")}
+    except (OSError, ValueError):
+        # A partial or inaccessible primary must never hide mirror-only events.
+        return set()
 
 
 def extract_text_blocks(val: object, *, skip_tool_results: bool = False) -> str:
@@ -360,7 +399,7 @@ def scan_gemini_file(store: str, sid: str, path: str, cutoff_ts: float) -> dict:
                 if "<USER_REQUEST>" in clean:
                     clean = clean.split("<USER_REQUEST>", 1)[1].split("</USER_REQUEST>", 1)[0]
                 clean = " ".join(clean.split()).strip()
-                if clean:
+                if clean and not clean.startswith(AUTOMATED_PREFIXES):
                     user_msgs.append((ts_iso, f"[{src}] {clean[:400]}"))
             elif typ == "PLANNER_RESPONSE":
                 _collect_gotchas(content, ts_iso, gotchas, limit=12)
@@ -385,19 +424,25 @@ def scan_gemini_file(store: str, sid: str, path: str, cutoff_ts: float) -> dict:
 def scan_jsonl_session(harness: str, sid: str, path: str, cutoff_ts: float) -> dict:
     """Scan a Pi or Claude Code JSONL transcript."""
     p = Path(path)
-    is_sub = harness == "pi" and p.name == "session.jsonl"
-    parent = p.parent.name
-    is_nm = ".no-mistakes-worktrees" in path or "no-mistakes" in path
-    hint_src = (
-        path.replace("--", "/").replace("-", "/") if harness == "pi" else parent.replace("-", "/")
+    is_sub = (harness == "pi" and p.name == "session.jsonl") or (
+        harness == "claude" and p.parent.name == "subagents"
     )
-    proj = infer_project(hint_src)
-    if proj == "unknown":
-        ws_part = next(
+    mirrored_ids = claude_mirror_ids(p) if harness == "claude" else set()
+    is_nm = ".no-mistakes-worktrees" in path or "no-mistakes" in path
+    # The storage directory can itself live inside a different checkout.
+    # Decode only the workspace segment. An explicit cwd below takes priority.
+    workspace = p.parent.name
+    if harness == "pi":
+        workspace = next(
             (part for part in p.parts if part.startswith("--") and part.endswith("--")),
-            parent,
+            workspace,
         )
-        proj = ws_part[:50]
+    elif "projects" in p.parts:
+        workspace = p.parts[p.parts.index("projects") + 1]
+    hint = workspace.replace("--", "/").replace("-", "/")
+    proj = infer_project(hint)
+    if proj == "unknown":
+        proj = workspace[:50]
 
     errs: list[str] = []
     gotchas: list[str] = []
@@ -419,6 +464,13 @@ def scan_jsonl_session(harness: str, sid: str, path: str, cutoff_ts: float) -> d
                 obj = json.loads(line)
             except ValueError:
                 continue
+
+            if mirrored_ids:
+                if obj.get("uuid") in mirrored_ids:
+                    continue
+                # Mirror bookkeeping alone must not create another active session.
+                if "message" not in obj and "uuid" not in obj:
+                    continue
 
             cwd = obj.get("cwd")
             if isinstance(cwd, str) and cwd:
@@ -480,7 +532,7 @@ def scan_jsonl_session(harness: str, sid: str, path: str, cutoff_ts: float) -> d
 
             if role == "user" and not is_nm and not obj.get("isMeta"):
                 clean = " ".join(txt.split()).strip()
-                if clean:
+                if clean and not clean.startswith(AUTOMATED_PREFIXES):
                     user_msgs.append((ts_iso, clean[:400]))
             elif role == "assistant":
                 _collect_gotchas(txt, ts_iso, gotchas, limit=8)
@@ -598,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
         steps_sum[bucket] += r["new_steps"]
 
         proj = r["project"]
-        if proj == "unknown" and ws:
+        if ws and proj in ("unknown", "Desktop", "Documents", "Programming"):
             cand = infer_project(ws)
             if cand != "unknown":
                 proj = cand
@@ -687,7 +739,7 @@ def main(argv: list[str] | None = None) -> int:
     with (out_dir / "gotchas_by_project.txt").open("w", encoding="utf-8") as f:
         for proj in sorted(gotcha_records, key=lambda k: -len(gotcha_records[k])):
             f.write(f"\n=== PROJECT: {proj} ({len(gotcha_records[proj])} lines) ===\n")
-            for line in gotcha_records[proj][:80]:
+            for line in gotcha_records[proj]:
                 f.write(f"  {line}\n")
 
     with (out_dir / "sessions_inventory.json").open("w", encoding="utf-8") as f:
