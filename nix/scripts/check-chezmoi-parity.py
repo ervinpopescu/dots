@@ -612,7 +612,12 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
         "Library/LaunchAgents/local.calibre-books-sync.plist",
     }:
         return True
-    if profile == "aslan" and rel == ".config/notify/config.local.env":
+    if profile == "aslan" and rel in {
+        ".config/notify/config.local.env",
+        ".local/bin/t3",
+        ".config/systemd/user/t3-serve.service",
+        ".config/systemd/user/default.target.wants/t3-serve.service",
+    }:
         return True
     if profile == "cloudtop" and rel == ".config/zsh/env/secrets.local.zsh":
         return True
