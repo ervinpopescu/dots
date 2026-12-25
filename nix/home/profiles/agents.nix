@@ -247,7 +247,7 @@ let
       sessionRetention = {
         enabled = true;
         warningAcknowledged = true;
-        maxAge = "30d";
+        maxAge = "365d";
       };
       enableAutoUpdate = false;
       preferredEditor = "neovim";
@@ -306,6 +306,7 @@ let
   claudeSettings = {
     agentPushNotifEnabled = true;
     autoDreamEnabled = false;
+    cleanupPeriodDays = 365;
     effortLevel = "medium";
     enabledPlugins = {
       "claude-md-management@claude-plugins-official" = true;
