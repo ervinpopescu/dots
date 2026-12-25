@@ -337,9 +337,14 @@ server configuration is reintroduced.
 
 Home Manager installs the CLI and starts `t3-serve.service` as a user service.
 Connect over SSH using the `hetzner` alias. T3 listens on `127.0.0.1:3773` and
-keeps projects, sessions, and device credentials in `~/.t3`. For browser
-access, forward the port with `ssh -N -L 3773:127.0.0.1:3773 hetzner` and run
-`t3 pair` on Aslan. Keep the one-time pairing link private.
+keeps projects, sessions, and device credentials in `~/.t3`.
+
+On the MacBook, `local.t3-aslan-tunnel` forwards `127.0.0.1:13773` to that
+listener over SSH. The Mac's own T3 server uses port 3773. Check the tunnel
+with `launchctl list local.t3-aslan-tunnel` and `t3 environment list`. To
+pair the Mac for the first time, run `t3 pair` on Aslan and then
+`t3 environment link http://127.0.0.1:13773` on the Mac. Enter the one-time
+code at the prompt. Keep pairing codes and provider credentials out of Git.
 
 Check `systemctl --user status t3-serve.service` and `t3 --version` on Aslan.
 The built-in `t3 service status` checks only the upstream installer's unit.

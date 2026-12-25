@@ -1097,8 +1097,9 @@ def test_t3_service_is_aslan_nix_owned() -> None:
             assert parity._is_optional_nix_only(path, profile) == (profile == "aslan")
 
 
-def test_calibre_sync_launchagent_is_macbook_nix_owned() -> None:
-    generated_plist = "Library/LaunchAgents/local.calibre-books-sync.plist"
+@pytest.mark.parametrize("label", ["local.calibre-books-sync", "local.t3-aslan-tunnel"])
+def test_launchagent_is_macbook_nix_owned(label: str) -> None:
+    generated_plist = f"Library/LaunchAgents/{label}.plist"
 
     assert parity._is_optional_nix_only(generated_plist, "macbook")
     assert not parity._is_optional_nix_only(generated_plist, "lenovo")
