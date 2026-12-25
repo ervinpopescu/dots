@@ -44,8 +44,8 @@
   {
     "id": "heeler",
     "notes": "Pairing and device status; plugin build uses npm and runs node hooks.",
-    "ref": "107d24ecc1a5c62619db3417fd0d8bc8cbfb30cb",
-    "source": "ZingerLittleBee/Heeler/plugin"
+    "ref": "63db479e402b0abfb9e7f47e7eb52c1912094796",
+    "source": "ZingerLittleBee/Heeler"
   },
   {
     "id": "devswha.ovis",
