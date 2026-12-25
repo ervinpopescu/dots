@@ -133,6 +133,33 @@ in
   '';
 
   home.file = {
+    # Give the environment link a stable endpoint across desktop restarts.
+    # The Mac's own T3 server already listens on 3773.
+    "Library/LaunchAgents/local.t3-aslan-tunnel.plist".text =
+      lib.generators.toPlist { escape = true; }
+        {
+          Label = "local.t3-aslan-tunnel";
+          ProgramArguments = [
+            "/usr/bin/ssh"
+            "-NT"
+            "-o"
+            "BatchMode=yes"
+            "-o"
+            "ExitOnForwardFailure=yes"
+            "-o"
+            "ConnectTimeout=10"
+            "-o"
+            "ServerAliveInterval=30"
+            "-o"
+            "ServerAliveCountMax=3"
+            "-L"
+            "127.0.0.1:13773:127.0.0.1:3773"
+            "hetzner"
+          ];
+          KeepAlive = true;
+          ThrottleInterval = 30;
+        };
+
     "Library/LaunchAgents/local.calibre-books-sync.plist".text =
       lib.generators.toPlist { escape = true; }
         {
