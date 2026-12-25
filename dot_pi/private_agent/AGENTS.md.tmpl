@@ -7,11 +7,11 @@
 {{ if .is_cloudtop -}}
   - The main session runs on `gemini-4-neon:high` and does not perform direct implementation or write code/tests. It designs the plan, frames the requirements, evaluates trade-offs, and delegates work.
 - **Subagents (Implementation & Work)**:
-  - All file changes, coding, test execution, debugging, and mechanical tasks are carried out by worker subagents using `google/gemini-4-hydrogen:high`.
+  - All file changes, coding, test execution, debugging, and mechanical tasks are carried out by worker subagents using `google/gemini-helium:high`.
 {{ else -}}
-- Use `claude-bridge/claude-opus-5-5:medium` for planning and supervision. Fallbacks: `antigravity/gemini-4-neon:high`, then `openai-codex/gpt-6.2-sol:high`, then `google/gemini-4-neon:high` (paid, last resort).
-- Workers and delegates use `antigravity/gemini-4-hydrogen:high`. If Antigravity is unavailable or low, new launches use `openai-codex/gpt-6-luna:high`, then `google/gemini-4-hydrogen:high` (paid, last resort). Scouts use `claude-bridge/claude-haiku-5-5:high`, reviewers use `openai-codex/gpt-6.2-sol:high`, and oracles use `claude-bridge/claude-opus-5-5:medium`.
-- Default effort is `high`, except Opus defaults to `medium`. Use `/effort` or `:xhigh`/`:max` for hard tasks.
+- Use `claude-bridge/claude-opus-5-6:medium` (or `:low` when conserving Claude quota) for planning and supervision. Fallbacks: `antigravity/gemini-4-neon:high`, `antigravity/claude-opus-5-5:medium` (separate Antigravity `claude_gpt` pool, single-thread fallback only), `openai-codex/gpt-6.3-astra:medium` (lightly) or `openai-codex/gpt-6.2-sol:high`, then `google/gemini-4-neon:high` (paid, last resort).
+- Workers and delegates use `antigravity/gemini-helium:high` for easy coding and `antigravity/gemini-4-neon:high` for hard coding. If Antigravity is unavailable or low, new launches use `openai-codex/gpt-6.2-sol:medium` (or `claude-bridge/claude-sonnet-5-6:low`/`:medium` only when Claude headroom > 40%), then `google/gemini-helium:high` (paid, last resort). Scouts use `antigravity/gemini-helium:low` (fallback `claude-bridge/claude-haiku-5-5:low`), reviewers use `openai-codex/gpt-6.2-sol:high`, verifiers use `openai-codex/gpt-6.3-astra:medium` lightly, and oracles use `claude-bridge/claude-opus-5-6:medium`.
+- Effort defaults: Opus 5.6 `low`/`medium`, Sonnet 5.6 `low`/`medium`, Gemini Neon/Helium `high` (never Helium `low` for coding), GPT-6.2 Sol `medium`/`high`, GPT-6.3 Astra `medium`/`high`. Avoid `max` and `persistent` to save quota. Do not use `gpt-6-luna` or `gemini-4-hydrogen`.
 {{ end }}
 
 ## Subagent Launch Policy
@@ -23,9 +23,10 @@
 {{ if not .is_cloudtop -}}
 ## Fallback Policy
 
-- Check headroom with `quota-watch --once` (or `quota-axi`). Never switch a running worker or an in-flight no-mistakes run.
-- When the planner's current quota is at or below 5%, write a handoff before switching. Fallback order: `antigravity/gemini-4-neon:high`, then `openai-codex/gpt-6.2-sol:high`, then `google/gemini-4-neon:high` (paid, last resort).
-- When Antigravity headroom is at or below 15%, launch new workers on `openai-codex/gpt-6-luna:high`, then `google/gemini-4-hydrogen:high` (paid, last resort).
+- Check headroom with `quota-watch --once` (or `quota-axi`) before spawning workers or long phases. Never switch a running worker or an in-flight no-mistakes run mid-turn.
+- Pause new launches on a provider below: Claude 30% (5-hour) or 40% (weekly), Gemini 20%, Codex 30%.
+- When the planner's current quota is at or below 5%, write a handoff before switching. Fallback order: `antigravity/gemini-4-neon:high`, `antigravity/claude-opus-5-5:medium` (separate `claude_gpt` pool), `openai-codex/gpt-6.3-astra:medium` (lightly) or `openai-codex/gpt-6.2-sol:high`, then `google/gemini-4-neon:high` (paid, last resort).
+- When Antigravity headroom is at or below 20% (or 15% in `quota-watch`), launch new workers on `openai-codex/gpt-6.2-sol:medium`, then `google/gemini-helium:high` (paid, last resort).
 - pi-subagents does not automatically fall back on HTTP 429. Role overrides follow the planner's provider.
 
 {{ end -}}

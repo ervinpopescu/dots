@@ -574,6 +574,12 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
         link_path.parent.mkdir(parents=True, exist_ok=True)
         os.symlink(f"{home_dir}/.agents/AGENTS.md", link_path)
     _write_file(dest, ".codex/hooks.json", (REPO_ROOT / "dot_codex/hooks.json").read_bytes())
+    if not is_cloudtop:
+        _write_file(
+            dest,
+            ".gemini/config/hooks.json",
+            (REPO_ROOT / "dot_gemini/config/hooks.json").read_bytes(),
+        )
     _write_file(
         dest,
         ".local/bin/quota-watch",
@@ -614,7 +620,7 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
         ".pi/agent/APPEND_SYSTEM.md",
         render_template(
             (REPO_ROOT / "dot_pi/private_agent/APPEND_SYSTEM.md.tmpl").read_text(),
-            conditions={".is_cloudtop": is_cloudtop},
+            conditions={".is_cloudtop": is_cloudtop, "not .is_cloudtop": not is_cloudtop},
         ),
     )
 
@@ -960,11 +966,12 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
         "nix/**",
         "secrets/**",
     }
-    # Macbook-only and Linux-desktop-only files added after the baseline commit.
+    # Macbook-only, non-cloudtop, and Linux-desktop-only files added after the baseline commit.
     post_baseline_ignores = {
         ".config/flashspace/**",
         ".config/herdr-nvim/**",
         ".config/karabiner/**",
+        ".gemini/config/hooks.json",
         "Library/**",
         "models/**",
         "bin/gen-image",
@@ -1883,15 +1890,50 @@ def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
         claude_settings = _eval_nix_binding(agents_src, r"claudeSettings\s*=\s*", nix_env)
         gemini_settings = _eval_nix_binding(agents_src, r"geminiSettings\s*=\s*", nix_env)
         assert pi_settings["defaultProvider"] == ("google" if is_cloudtop else "claude-bridge")
+        assert pi_settings["defaultModel"] == (
+            "gemini-4-neon" if is_cloudtop else "claude-opus-5-6"
+        )
         assert pi_settings["skills"] == ["!skills/ponytail", "!skills/ponytail-*"]
         assert claude_settings["model"] == ("sonnet[1m]" if is_cloudtop else "sonnet")
+        assert ("UserPromptSubmit" in claude_settings["hooks"]) == (not is_cloudtop)
+        has_quota_start = any(
+            "quota-watch" in hook.get("command", "")
+            for entry in claude_settings["hooks"]["SessionStart"]
+            for hook in entry.get("hooks", [])
+        )
+        assert has_quota_start == (not is_cloudtop)
         assert gemini_settings["skills"] == ["~/.agents/skills"]
+    assert "sync-t3-antigravity-hooks.py" in agents_src
+    assert (
+        '".gemini/config/hooks.json".source = ../../../dot_gemini/config/hooks.json;'
+        in agents_src
+    )
+    cloudtop_agents_md = render_template(
+        (REPO_ROOT / "dot_agents/AGENTS.md.tmpl").read_text(),
+        conditions={".is_cloudtop": True},
+        values={'include "dot_agents/cloudtop.md.age" | decrypt | trim': "PRIVATE_RULES"},
+    )
+    for forbidden in ("T3 Code", "quota-watch", "claude-bridge", "antigravity/", "openai-codex"):
+        assert forbidden not in cloudtop_agents_md
+    assert "google/gemini-4-neon:high" in cloudtop_agents_md
+    assert "google/gemini-helium:high" in cloudtop_agents_md
+    personal_agents_md = render_template(
+        (REPO_ROOT / "dot_agents/AGENTS.md.tmpl").read_text(),
+        conditions={".is_cloudtop": False},
+    )
+    for expected in (
+        "T3 Code",
+        "quota-watch",
+        "claude-bridge/claude-opus-5-6",
+        "antigravity/gemini-helium",
+    ):
+        assert expected in personal_agents_md
 
     script = REPO_ROOT / "nix/scripts/sync-writable-json.sh"
     assert os.access(script, os.X_OK)
 
     defaults_v1 = {
-        "defaultModel": "claude-opus-5-5",
+        "defaultModel": "claude-opus-5-6",
         "defaultProvider": "claude-bridge",
         "defaultThinkingLevel": "medium",
         "packages": ["npm:pi-effort"],

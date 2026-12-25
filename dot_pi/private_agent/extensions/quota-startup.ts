@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const CACHE_TTL_MS = 180_000;
+const DEFAULT_REFRESH_INTERVAL_MS = 600_000;
 const EXEC_TIMEOUT_MS = 15_000;
 const DEFAULT_GOOGLE_DAILY_USD = 50;
 const READ_CHUNK_BYTES = 64 * 1024;
@@ -19,6 +20,7 @@ export interface QuotaStartupOptions {
   now?: () => Date;
   spentFn?: () => number;
   dirCacheTtlMs?: number;
+  refreshIntervalMs?: number;
 }
 
 interface FileSpendCache {
@@ -400,15 +402,53 @@ export function cacheFilePath(): string {
   return path.join(home, ".cache", "quota-watch-cache.txt");
 }
 
-function readFreshCache(filePath: string): string | undefined {
+function readFreshCache(filePath: string, nowMs: number = Date.now()): string | undefined {
   try {
     const stat = fs.statSync(filePath);
-    if (Date.now() - stat.mtimeMs >= CACHE_TTL_MS) return undefined;
+    if (nowMs - stat.mtimeMs >= CACHE_TTL_MS) return undefined;
     const line = fs.readFileSync(filePath, "utf8").trim().split(/\r?\n/)[0]?.trim();
     return line || undefined;
   } catch {
     return undefined;
   }
+}
+
+export function parseLowQuotaAlerts(line: string | undefined): Set<string> {
+  const alerts = new Set<string>();
+  if (!line) return alerts;
+  const modelMatch = line.match(/\bmodel=(\S+)/);
+  if (modelMatch?.[1]?.startsWith("PAUSE")) alerts.add("pause");
+  const plannerMatch = line.match(/\bplanner=(\S+)/);
+  if (plannerMatch?.[1] === "low") alerts.add("planner_low");
+  for (const [key, threshold, tag] of [
+    ["claude", 30, "claude_low"],
+    ["gemini", 20, "gemini_low"],
+    ["codex", 30, "codex_low"],
+  ] as const) {
+    const m = line.match(new RegExp(`\\b${key}=(\\d+)%`));
+    if (m && Number(m[1]) <= threshold) alerts.add(tag);
+  }
+  return alerts;
+}
+
+function hasNewAlert(prev: Set<string>, next: Set<string>): boolean {
+  for (const tag of next) {
+    if (!prev.has(tag)) return true;
+  }
+  return false;
+}
+
+function refreshIntervalMs(options: QuotaStartupOptions): number {
+  if (typeof options.refreshIntervalMs === "number" && options.refreshIntervalMs > 0) {
+    return options.refreshIntervalMs;
+  }
+  const env = options.env ?? process.env;
+  const raw = env.QUOTA_WATCH_REFRESH_SECS;
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed * 1000;
+  }
+  return DEFAULT_REFRESH_INTERVAL_MS;
 }
 
 function writeCacheAtomic(filePath: string, line: string): void {
@@ -437,18 +477,20 @@ function quotaWatchBinary(): string {
   }
 }
 
-async function loadQuotaBaseline(): Promise<string | undefined> {
+async function loadQuotaBaseline(nowMs: number = Date.now()): Promise<string | undefined> {
   const cachePath = cacheFilePath();
-  const cached = readFreshCache(cachePath);
+  const cached = readFreshCache(cachePath, nowMs);
   if (cached) return cached;
   try {
-    const { stdout } = await execFileAsync(quotaWatchBinary(), ["--once"], {
+    const { stdout } = await execFileAsync(quotaWatchBinary(), ["--cached"], {
       timeout: EXEC_TIMEOUT_MS,
       encoding: "utf8",
     });
     const line = stdout.trim().split(/\r?\n/)[0]?.trim();
     if (!line) return undefined;
-    writeCacheAtomic(cachePath, line);
+    if (!readFreshCache(cachePath, nowMs)) {
+      writeCacheAtomic(cachePath, line);
+    }
     return line;
   } catch {
     return undefined;
@@ -458,10 +500,16 @@ async function loadQuotaBaseline(): Promise<string | undefined> {
 export default function quotaStartup(pi: ExtensionAPI, options: QuotaStartupOptions = {}) {
   let injected = false;
   let baseline: string | undefined;
+  let lastRefreshMs = 0;
+  let lastAlerts = new Set<string>();
+  let pendingFallbackMessage: string | undefined;
 
   pi.on("session_start", () => {
     injected = false;
     baseline = undefined;
+    lastRefreshMs = 0;
+    lastAlerts = new Set<string>();
+    pendingFallbackMessage = undefined;
   });
 
   pi.on("input", (_event, ctx) => {
@@ -481,17 +529,44 @@ export default function quotaStartup(pi: ExtensionAPI, options: QuotaStartupOpti
         return;
       }
     }
+    const nowMs = (options.now?.() ?? new Date()).getTime();
     if (!injected) {
       injected = true;
-      baseline = await loadQuotaBaseline();
+      baseline = await loadQuotaBaseline(nowMs);
+      lastRefreshMs = nowMs;
+      lastAlerts = parseLowQuotaAlerts(baseline);
+      pendingFallbackMessage = baseline;
+    } else if (nowMs - lastRefreshMs >= refreshIntervalMs(options)) {
+      const refreshed = await loadQuotaBaseline(nowMs);
+      lastRefreshMs = nowMs;
+      if (refreshed) {
+        const changed = refreshed !== baseline;
+        baseline = refreshed;
+        lastAlerts = parseLowQuotaAlerts(refreshed);
+        if (changed) pendingFallbackMessage = refreshed;
+      }
+    } else {
+      // Fast path: check fresh shared cache for newly crossed low thresholds without spawning.
+      const cached = readFreshCache(cacheFilePath(), nowMs);
+      if (cached) {
+        const nextAlerts = parseLowQuotaAlerts(cached);
+        if (hasNewAlert(lastAlerts, nextAlerts)) {
+          baseline = cached;
+          lastRefreshMs = nowMs;
+          lastAlerts = nextAlerts;
+          pendingFallbackMessage = cached;
+        }
+      }
     }
     if (!baseline) return;
     if (event.systemPromptOptions?.sections) {
       event.systemPromptOptions.sections.quota_baseline = baseline;
+      pendingFallbackMessage = undefined;
       return;
     }
-    const content = baseline;
-    baseline = undefined;
+    if (!pendingFallbackMessage) return;
+    const content = pendingFallbackMessage;
+    pendingFallbackMessage = undefined;
     return {
       message: {
         customType: "quota-startup",

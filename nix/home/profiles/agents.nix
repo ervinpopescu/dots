@@ -59,16 +59,19 @@ let
       if isCloudtop then
         [
           "google/gemini-4-neon:high"
-          "google/gemini-4-hydrogen:high"
+          "google/gemini-helium:high"
         ]
       else
         [
-          "claude-bridge/claude-opus-5-5:medium"
+          "claude-bridge/claude-opus-5-6:medium"
           "antigravity/gemini-4-neon:high"
+          "antigravity/gemini-helium:high"
+          "antigravity/claude-opus-5-5:medium"
+          "openai-codex/gpt-6.3-astra:medium"
           "openai-codex/gpt-6.2-sol:high"
           "google/gemini-4-neon:high"
         ];
-    defaultModel = if isCloudtop then "gemini-4-neon" else "claude-opus-5-5";
+    defaultModel = if isCloudtop then "gemini-4-neon" else "claude-opus-5-6";
     defaultProvider = if isCloudtop then "google" else "claude-bridge";
     defaultThinkingLevel = if isCloudtop then "high" else "medium";
     hideThinkingBlock = true;
@@ -98,40 +101,41 @@ let
     subagents =
       if isCloudtop then
         {
-          defaultModel = "google/gemini-4-hydrogen:high";
+          defaultModel = "google/gemini-helium:high";
           defaultProvider = "google";
           defaultThinking = "high";
         }
       else
         {
-          defaultModel = "antigravity/gemini-4-hydrogen:high";
+          defaultModel = "antigravity/gemini-helium:high";
           defaultProvider = "antigravity";
           defaultThinking = "high";
           agentOverrides = {
-            worker.model = "antigravity/gemini-4-hydrogen:high";
-            delegate.model = "antigravity/gemini-4-hydrogen:high";
+            worker.model = "antigravity/gemini-helium:high";
+            delegate.model = "antigravity/gemini-helium:high";
             reviewer.model = "openai-codex/gpt-6.2-sol:high";
-            oracle.model = "claude-bridge/claude-opus-5-5:medium";
-            scout.model = "claude-bridge/claude-haiku-5-5:high";
+            oracle.model = "claude-bridge/claude-opus-5-6:medium";
+            scout.model = "antigravity/gemini-helium:low";
           };
           agentOverridesByProvider = {
             openai-codex = {
-              worker.model = "openai-codex/gpt-6-luna:high";
-              delegate.model = "openai-codex/gpt-6-luna:high";
-              scout.model = "openai-codex/gpt-6-luna:high";
-              oracle.model = "openai-codex/gpt-6.2-sol:high";
+              worker.model = "openai-codex/gpt-6.2-sol:medium";
+              delegate.model = "openai-codex/gpt-6.2-sol:medium";
+              scout.model = "openai-codex/gpt-6.2-sol:medium";
+              reviewer.model = "openai-codex/gpt-6.2-sol:high";
+              oracle.model = "openai-codex/gpt-6.3-astra:medium";
             };
             antigravity = {
-              worker.model = "antigravity/gemini-4-hydrogen:high";
-              delegate.model = "antigravity/gemini-4-hydrogen:high";
-              scout.model = "antigravity/gemini-4-hydrogen:high";
+              worker.model = "antigravity/gemini-helium:high";
+              delegate.model = "antigravity/gemini-helium:high";
+              scout.model = "antigravity/gemini-helium:low";
               reviewer.model = "antigravity/gemini-4-neon:high";
               oracle.model = "antigravity/gemini-4-neon:high";
             };
             google = {
-              worker.model = "google/gemini-4-hydrogen:high";
-              delegate.model = "google/gemini-4-hydrogen:high";
-              scout.model = "google/gemini-4-hydrogen:high";
+              worker.model = "google/gemini-helium:high";
+              delegate.model = "google/gemini-helium:high";
+              scout.model = "google/gemini-helium:low";
               reviewer.model = "google/gemini-4-neon:high";
               oracle.model = "google/gemini-4-neon:high";
             };
@@ -143,14 +147,7 @@ let
   piAgentModels = {
     providers = {
       google.modelOverrides = {
-        "gemini-4-hydrogen".contextWindow = 500000;
         "gemini-4-neon".contextWindow = 500000;
-      };
-    }
-    // lib.optionalAttrs (!isCloudtop) {
-      "claude-bridge".modelOverrides = {
-        "claude-opus-5-5".contextWindow = 500000;
-        "claude-sonnet-5-5".contextWindow = 500000;
       };
     }
     # Local inference servers (Splash Qwen4 :8081, Splash Qwen3.6 :8082, llama-server router :8080).
@@ -162,7 +159,10 @@ let
   };
 
   piAppendSystem = template.renderTemplate {
-    conditions.".is_cloudtop" = isCloudtop;
+    conditions = {
+      ".is_cloudtop" = isCloudtop;
+      "not .is_cloudtop" = !isCloudtop;
+    };
   } (builtins.readFile ../../../dot_pi/private_agent/APPEND_SYSTEM.md.tmpl);
 
   agentsTemplate = builtins.readFile ../../../dot_agents/AGENTS.md.tmpl;
@@ -184,6 +184,8 @@ let
     assert builtins.length agentsAroundRules == 2;
     pkgs.writeText "AGENTS.md.prefix" (builtins.elemAt agentsAroundRules 0);
   agentsSuffix = pkgs.writeText "AGENTS.md.suffix" (builtins.elemAt agentsAroundRules 1);
+  cloudtopAgentsFallback =
+    (builtins.elemAt agentsAroundRules 0) + (builtins.elemAt agentsAroundRules 1);
 
   piAgentsTemplate = builtins.readFile ../../../dot_pi/private_agent/AGENTS.md.tmpl;
   piAgentsIncludeTag = ''includeTemplate "dot_agents/AGENTS.md.tmpl" .'';
@@ -210,6 +212,8 @@ let
     assert builtins.length piAgentsAroundRules == 2;
     pkgs.writeText "pi-AGENTS.md.prefix" (builtins.elemAt piAgentsAroundRules 0);
   piAgentsSuffix = pkgs.writeText "pi-AGENTS.md.suffix" (builtins.elemAt piAgentsAroundRules 1);
+  cloudtopPiAgentsFallback =
+    (builtins.elemAt piAgentsAroundRules 0) + (builtins.elemAt piAgentsAroundRules 1);
 
   ageActivation = import ../../lib/age-activation.nix { inherit lib pkgs; };
   agentsMdPath = "${config.home.homeDirectory}/.agents/AGENTS.md";
@@ -345,48 +349,66 @@ let
     voice.enabled = false;
     voice.mode = "hold";
     voiceEnabled = false;
-    hooks.SessionStart = [
-      {
-        matcher = "";
-        hooks = [
-          {
-            type = "command";
-            command = "chrome-devtools-axi";
-            timeout = 10;
-          }
-        ];
-      }
-      {
-        matcher = "";
-        hooks = [
-          {
-            type = "command";
-            command = "gh-axi";
-            timeout = 10;
-          }
-        ];
-      }
-      {
-        matcher = "";
-        hooks = [
-          {
-            type = "command";
-            command = "lavish-axi";
-            timeout = 10;
-          }
-        ];
-      }
-      {
-        matcher = "";
-        hooks = [
-          {
-            type = "command";
-            command = "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --once || true";
-            timeout = 20;
-          }
-        ];
-      }
-    ];
+    hooks = {
+      SessionStart = [
+        {
+          matcher = "";
+          hooks = [
+            {
+              type = "command";
+              command = "chrome-devtools-axi";
+              timeout = 10;
+            }
+          ];
+        }
+        {
+          matcher = "";
+          hooks = [
+            {
+              type = "command";
+              command = "gh-axi";
+              timeout = 10;
+            }
+          ];
+        }
+        {
+          matcher = "";
+          hooks = [
+            {
+              type = "command";
+              command = "lavish-axi";
+              timeout = 10;
+            }
+          ];
+        }
+      ]
+      ++ lib.optionals (!isCloudtop) [
+        {
+          matcher = "";
+          hooks = [
+            {
+              type = "command";
+              command = "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --hook text-session-start || true";
+              timeout = 20;
+            }
+          ];
+        }
+      ];
+    }
+    // lib.optionalAttrs (!isCloudtop) {
+      UserPromptSubmit = [
+        {
+          matcher = "";
+          hooks = [
+            {
+              type = "command";
+              command = "[ -x \"$HOME/.local/bin/quota-watch\" ] && \"$HOME/.local/bin/quota-watch\" --hook text-periodic || true";
+              timeout = 20;
+            }
+          ];
+        }
+      ];
+    };
   };
 
   geminiSettingsFile = pkgs.writeText "gemini-settings.json" (builtins.toJSON geminiSettings);
@@ -422,6 +444,11 @@ in
           ${lib.escapeShellArgs (
             [ config.home.homeDirectory ] ++ map (name: "--exclude=${name}") excludedSkills
           )}
+        ${lib.optionalString (!isCloudtop) ''
+          ${pkgs.python3}/bin/python3 ${../../scripts/sync-t3-antigravity-hooks.py} \
+            "''${sync_flags[@]}" \
+            ${lib.escapeShellArg config.home.homeDirectory}
+        ''}
         ${syncWritableJson}/bin/sync-writable-json \
           "''${sync_flags[@]}" \
           --preserve defaultThinkingLevel \
@@ -462,7 +489,7 @@ in
             identity = "${config.xdg.configHome}/chezmoi/key.txt";
             prefix = agentsPrefix;
             suffix = agentsSuffix;
-            fallback = pkgs.writeText "AGENTS.md" agentsMd;
+            fallback = pkgs.writeText "AGENTS.md" cloudtopAgentsFallback;
           }
         )
       );
@@ -476,7 +503,7 @@ in
             identity = "${config.xdg.configHome}/chezmoi/key.txt";
             prefix = piAgentsPrefix;
             suffix = piAgentsSuffix;
-            fallback = pkgs.writeText "pi-AGENTS.md" piAgentContext;
+            fallback = pkgs.writeText "pi-AGENTS.md" cloudtopPiAgentsFallback;
           }
         )
       );
@@ -487,6 +514,7 @@ in
       // piExtensionFiles
       // lib.optionalAttrs (!isCloudtop) {
         ".agents/AGENTS.md".text = agentsMd;
+        ".gemini/config/hooks.json".source = ../../../dot_gemini/config/hooks.json;
       }
       // {
         # Same as chezmoi's symlink_CLAUDE.md / symlink_GEMINI.md.

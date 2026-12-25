@@ -86,6 +86,7 @@ bin/send_cmd_tmux.py
 .agents/skills/author-swarm/**
 .agents/skills/ship-swarm
 .agents/skills/ship-swarm/**
+.gemini/config/hooks.json
 {{ end }}
 
 {{ if not .is_linux }}
@@ -261,6 +262,7 @@ PROFILES: dict[str, dict[str, object]] = {
 JSON_PARITY_PATHS = {
     ".claude/settings.json",
     ".codex/hooks.json",
+    ".gemini/config/hooks.json",
     ".gemini/settings.json",
     ".pi/agent/keybindings.json",
     ".pi/agent/models.json",

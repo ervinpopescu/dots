@@ -10,12 +10,15 @@
 {{- if .is_cloudtop }}
   "enabledModels": [
     "google/gemini-4-neon:high",
-    "google/gemini-4-hydrogen:high"
+    "google/gemini-helium:high"
   ],
 {{- else }}
   "enabledModels": [
-    "claude-bridge/claude-opus-5-5:medium",
+    "claude-bridge/claude-opus-5-6:medium",
     "antigravity/gemini-4-neon:high",
+    "antigravity/gemini-helium:high",
+    "antigravity/claude-opus-5-5:medium",
+    "openai-codex/gpt-6.3-astra:medium",
     "openai-codex/gpt-6.2-sol:high",
     "google/gemini-4-neon:high"
   ],
@@ -24,7 +27,7 @@
   "defaultModel": "gemini-4-neon",
   "defaultProvider": "google",
 {{- else }}
-  "defaultModel": "claude-opus-5-5",
+  "defaultModel": "claude-opus-5-6",
   "defaultProvider": "claude-bridge",
 {{- end }}
 {{- if .is_cloudtop }}
@@ -58,54 +61,57 @@
   ],
   "subagents": {
 {{- if .is_cloudtop }}
-    "defaultModel": "google/gemini-4-hydrogen:high",
+    "defaultModel": "google/gemini-helium:high",
     "defaultProvider": "google",
     "defaultThinking": "high"
 {{- else }}
-    "defaultModel": "antigravity/gemini-4-hydrogen:high",
+    "defaultModel": "antigravity/gemini-helium:high",
     "defaultProvider": "antigravity",
     "defaultThinking": "high",
     "agentOverrides": {
       "worker": {
-        "model": "antigravity/gemini-4-hydrogen:high"
+        "model": "antigravity/gemini-helium:high"
       },
       "delegate": {
-        "model": "antigravity/gemini-4-hydrogen:high"
+        "model": "antigravity/gemini-helium:high"
       },
       "reviewer": {
         "model": "openai-codex/gpt-6.2-sol:high"
       },
       "oracle": {
-        "model": "claude-bridge/claude-opus-5-5:medium"
+        "model": "claude-bridge/claude-opus-5-6:medium"
       },
       "scout": {
-        "model": "claude-bridge/claude-haiku-5-5:high"
+        "model": "antigravity/gemini-helium:low"
       }
     },
     "agentOverridesByProvider": {
       "openai-codex": {
         "worker": {
-          "model": "openai-codex/gpt-6-luna:high"
+          "model": "openai-codex/gpt-6.2-sol:medium"
         },
         "delegate": {
-          "model": "openai-codex/gpt-6-luna:high"
+          "model": "openai-codex/gpt-6.2-sol:medium"
         },
         "scout": {
-          "model": "openai-codex/gpt-6-luna:high"
+          "model": "openai-codex/gpt-6.2-sol:medium"
+        },
+        "reviewer": {
+          "model": "openai-codex/gpt-6.2-sol:high"
         },
         "oracle": {
-          "model": "openai-codex/gpt-6.2-sol:high"
+          "model": "openai-codex/gpt-6.3-astra:medium"
         }
       },
       "antigravity": {
         "worker": {
-          "model": "antigravity/gemini-4-hydrogen:high"
+          "model": "antigravity/gemini-helium:high"
         },
         "delegate": {
-          "model": "antigravity/gemini-4-hydrogen:high"
+          "model": "antigravity/gemini-helium:high"
         },
         "scout": {
-          "model": "antigravity/gemini-4-hydrogen:high"
+          "model": "antigravity/gemini-helium:low"
         },
         "reviewer": {
           "model": "antigravity/gemini-4-neon:high"
@@ -116,13 +122,13 @@
       },
       "google": {
         "worker": {
-          "model": "google/gemini-4-hydrogen:high"
+          "model": "google/gemini-helium:high"
         },
         "delegate": {
-          "model": "google/gemini-4-hydrogen:high"
+          "model": "google/gemini-helium:high"
         },
         "scout": {
-          "model": "google/gemini-4-hydrogen:high"
+          "model": "google/gemini-helium:low"
         },
         "reviewer": {
           "model": "google/gemini-4-neon:high"
