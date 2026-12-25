@@ -1,0 +1,226 @@
+{
+  "models": [
+    {
+      "dest": "qwen4-35b-a3b",
+      "files": [
+        {
+          "bytes": 17214963808,
+          "local_path": "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+          "path": "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+          "sha256": "baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30"
+        },
+        {
+          "bytes": 11520258240,
+          "local_path": "Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+          "path": "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        },
+        {
+          "bytes": 899283200,
+          "path": "mmproj-F16.gguf",
+          "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"
+        }
+      ],
+      "name": "qwen4",
+      "note": "The repo keeps the two GGUF parts in UD-IQ3_XXS/, the local layout is flat",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+    },
+    {
+      "dest": "qwen4-35b-a3b/splash-dflash2",
+      "files": [
+        {
+          "bytes": 1581,
+          "path": ".gitattributes",
+          "sha256": "8e63f02a5caa4dbc92838d44dddcfa2c1b76f355503fcbeaa3d6512f7fe132ef"
+        },
+        {
+          "bytes": 11338,
+          "path": "LICENSE",
+          "sha256": "a627d1cd8b9abccee0c3ac29ad065ca794927b6c3b5e88680dbc0c9c8655c075"
+        },
+        {
+          "bytes": 2726,
+          "path": "README.md",
+          "sha256": "fc3353bbfc184d0c358fa8089c13263ec286d0ee86e34b8bbc057379dbc792b3"
+        },
+        {
+          "bytes": 286889,
+          "path": "assets/dflash2-figure.png",
+          "sha256": "6d8dcc9a9472bddb644c881fe83050b5343d09bf5ffb0912e5598e55fe671e99"
+        },
+        {
+          "bytes": 2072,
+          "path": "config.json",
+          "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"
+        },
+        {
+          "bytes": 790326328,
+          "path": "model.safetensors",
+          "sha256": "9b707b7f542bedc150929ccaa303f1d9a86214d9ea8dabdb24f09189373881a1"
+        }
+      ],
+      "name": "qwen4",
+      "repo": "incoai/Qwen4-35B-A3B-DFlash2",
+      "revision": "c5a9152602aa9af9165e518f1df3aa09688217fe"
+    },
+    {
+      "dest": "lora/qwen4-heretic-v2-trial25",
+      "files": [
+        {
+          "bytes": 1113,
+          "path": "adapter_config.json",
+          "sha256": "6b0840588cd2f3167874e9a7dea29de65d267da1b7542c46194f3be67cfb6229"
+        },
+        {
+          "bytes": 69657032,
+          "path": "adapter_model.safetensors",
+          "sha256": "08ea529fa80920eab984eda6076e97cb4af3928111440f5ee1082c10766edc85"
+        }
+      ],
+      "name": "qwen4",
+      "repo": "caglios/Qwen4-35B-A3B-heretic-v2-trial25-lora",
+      "revision": "e5dba95101ccc0cf220204e97fb6a7a4fd849e3b"
+    },
+    {
+      "dest": "qwen36-35b-a3b",
+      "files": [
+        {
+          "bytes": 13211155424,
+          "path": "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf",
+          "sha256": "9c964e657212fea1f24905dd7b0a89b82fd807d19fab0b41da14251b07b88fbe"
+        }
+      ],
+      "name": "qwen36",
+      "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+      "revision": "a483e9e6cbd595906af30beda3187c2663a1118c"
+    },
+    {
+      "dest": "qwen36-35b-a3b/splash-dflash2",
+      "files": [
+        {
+          "bytes": 1653,
+          "path": ".gitattributes",
+          "sha256": "3aa0a2b2f0773c5d1f840d523aff23b66a5958f541333336ed738088bc671f28"
+        },
+        {
+          "bytes": 11343,
+          "path": "LICENSE",
+          "sha256": "50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32"
+        },
+        {
+          "bytes": 5173,
+          "path": "README.md",
+          "sha256": "d42aa1b008d20479a6fd3d5df2846d304d5c18a96e8191427bb819d3d30f3b2a"
+        },
+        {
+          "bytes": 286889,
+          "path": "assets/dflash2-figure.png",
+          "sha256": "6d8dcc9a9472bddb644c881fe83050b5343d09bf5ffb0912e5598e55fe671e99"
+        },
+        {
+          "bytes": 1291,
+          "path": "config.json",
+          "sha256": "86d2e8e57e7c70bb867240708d00c0535ae9ed3c828dbdcb21584471c7bbce59"
+        },
+        {
+          "bytes": 1052513456,
+          "path": "model.safetensors",
+          "sha256": "d1f16c0ff85afbe6166fabfae998af3ec16fa11da87da4391b5e0e0a7c796a4d"
+        }
+      ],
+      "name": "qwen36",
+      "repo": "incoai/Qwen3.6-35B-A3B-DFlash2",
+      "revision": "51ef7b6923ad6c14cb1bb41c37a9041446496ab6"
+    },
+    {
+      "dest": "gemma4-26b-heretic",
+      "files": [
+        {
+          "bytes": 13917722144,
+          "path": "gemma-4-26B-A4B-it-ultra-uncensored-heretic.i1-IQ4_XS.gguf",
+          "sha256": "e2f223775fa6e4e2129b7d7802fa7326b8da3fe261e8834baf65b722f9df3742"
+        }
+      ],
+      "name": "gemma4",
+      "repo": "mradermacher/gemma-4-26B-A4B-it-ultra-uncensored-heretic-i1-GGUF",
+      "revision": "9cada68ea11a8f361e4b16a7a97e53d99b0918c0"
+    },
+    {
+      "dest": "image/flux2-klein-4b-q4",
+      "files": [
+        {
+          "bytes": 1580,
+          "path": ".gitattributes",
+          "sha256": "caf3ca02d5e883f643e939cbed54f94237f94c171797f0dfea5e25c7e33315b3"
+        },
+        {
+          "bytes": 2948,
+          "path": "README.md",
+          "sha256": "eb0e4b2314ba76cd0b02e03fa4c764d0fafd613122b0ead27c3370f87dcfbabe"
+        },
+        {
+          "bytes": 2135435237,
+          "path": "text_encoder/0.safetensors",
+          "sha256": "e59ed2b6825cb8ae3d0ba1e8a43575a565d465ce4518b7d79d28020b19b639cd"
+        },
+        {
+          "bytes": 127582075,
+          "path": "text_encoder/1.safetensors",
+          "sha256": "edbdea3187bc4a0ad0e1ecb7152da8e6b344669413d9e45be5e7a2244f398ee3"
+        },
+        {
+          "bytes": 51332,
+          "path": "text_encoder/model.safetensors.index.json",
+          "sha256": "7dc8598806b8bbdb0b87b9dc445ac7cf49d7acc42ae333bd0bc0252e46081ed9"
+        },
+        {
+          "bytes": 4168,
+          "path": "tokenizer/chat_template.jinja",
+          "sha256": "a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8"
+        },
+        {
+          "bytes": 11422650,
+          "path": "tokenizer/tokenizer.json",
+          "sha256": "be75606093db2094d7cd20f3c2f385c212750648bd6ea4fb2bf507a6a4c55506"
+        },
+        {
+          "bytes": 376,
+          "path": "tokenizer/tokenizer_config.json",
+          "sha256": "779410a34a98fb2c6c925a1be6f24d632f1723473161b037f6676eb6c04886c6"
+        },
+        {
+          "bytes": 2145323769,
+          "path": "transformer/0.safetensors",
+          "sha256": "36796395e3946496f3e118f26fe22594b1d7d871342a59dd7824349d91c08266"
+        },
+        {
+          "bytes": 34727728,
+          "path": "transformer/1.safetensors",
+          "sha256": "9730ae148ca4f5ffc62860748b849a70987f0b7301588248bd98a2af9bc15070"
+        },
+        {
+          "bytes": 26908,
+          "path": "transformer/model.safetensors.index.json",
+          "sha256": "dbdecbf3a957b37d15bd943b956dbb25aa648a01df363e7dd5ebbe5ce941358d"
+        },
+        {
+          "bytes": 165107888,
+          "path": "vae/0.safetensors",
+          "sha256": "688ae0c3d2e93573ce8a6d3561d793cf6de5a4207b2e128cad6cd0d71e43b10f"
+        },
+        {
+          "bytes": 17547,
+          "path": "vae/model.safetensors.index.json",
+          "sha256": "e13e551dabf8c088c8b3c6f52fca3f9e64ead5c42dd592586c7a1f868607afa4"
+        }
+      ],
+      "name": "image",
+      "note": "All five safetensors files matched the hashes at this revision",
+      "repo": "mflux-community/flux2-klein-4b-mflux-q4",
+      "revision": "794cd159538149ad9830848508c31f0ea7088e58"
+    }
+  ],
+  "root": "~/models",
+  "verified": "2026-12-25: local SHA-256 of every weight file matched the public repository. No repository is gated."
+}

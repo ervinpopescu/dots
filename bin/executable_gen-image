@@ -3,7 +3,8 @@
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:$PATH"
-MODEL_DIR="${GEN_IMAGE_MODEL:-$HOME/models/image/flux2-klein-4b-q4}"
+DEFAULT_MODEL_DIR="$HOME/models/image/flux2-klein-4b-q4"
+MODEL_DIR="${GEN_IMAGE_MODEL:-$DEFAULT_MODEL_DIR}"
 
 output="image.png"
 width=1024
@@ -134,8 +135,28 @@ if [[ "$edit_image_count" -gt 0 ]]; then
 fi
 
 if [[ ! -d "$MODEL_DIR" ]]; then
-  echo "error: model directory not found: $MODEL_DIR" >&2
+  echo "error: image model is not installed at $MODEL_DIR, run: llm pull image" >&2
   exit 1
+fi
+
+if [[ "$MODEL_DIR" == "$DEFAULT_MODEL_DIR" ]]; then
+  manifest="${LLM_MANIFEST:-$HOME/models/local-models.json}"
+  [[ -f "$manifest" ]] || manifest="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/nix/data/local-models.json"
+  if [[ -f "$manifest" ]] && ! python3 -c '
+import json, os, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+for entry in data.get("models", []):
+    if entry.get("name") != "image":
+        continue
+    for item in entry.get("files", []):
+        p = os.path.join(sys.argv[2], item.get("local_path", item["path"]))
+        if not (os.path.isfile(p) and os.path.getsize(p) > 0):
+            sys.exit(1)
+' "$manifest" "$MODEL_DIR"; then
+    echo "error: image model is not installed at $MODEL_DIR, run: llm pull image" >&2
+    exit 1
+  fi
 fi
 
 if [[ "$edit_image_count" -gt 0 ]]; then
