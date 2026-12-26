@@ -518,12 +518,13 @@ in
         ".gemini/config/hooks.json".source = ../../../dot_gemini/config/hooks.json;
       }
       // {
-        # Same as chezmoi's symlink_CLAUDE.md / symlink_GEMINI.md.
+        # Same as chezmoi's symlink_CLAUDE.md / symlink_GEMINI.md / symlink_AGENTS.md.
         ".claude/CLAUDE.md".source = config.lib.file.mkOutOfStoreSymlink agentsMdPath;
         ".claude/statusline.sh" = {
           source = claudeStatusline;
           executable = true;
         };
+        ".codex/AGENTS.md".source = config.lib.file.mkOutOfStoreSymlink agentsMdPath;
         ".codex/hooks.json".source = ../../../dot_codex/hooks.json;
         ".gemini/GEMINI.md".source = config.lib.file.mkOutOfStoreSymlink agentsMdPath;
         ".local/bin/quota-watch" = {
