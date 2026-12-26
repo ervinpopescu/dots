@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # internal skill names inside a public repository.
 ALLOWED_PUBLIC_SKILLS = frozenset(
     {
-        "author-swarm",
+        "authoring",
         "ebook-pipeline",
         "grill-me",
         "gws-docs",
@@ -37,7 +37,7 @@ ALLOWED_PUBLIC_SKILLS = frozenset(
         "parallel-review-fix-swarm",
         "selective-amend",
         "session-audit",
-        "ship-swarm",
+        "shipping",
     }
 )
 

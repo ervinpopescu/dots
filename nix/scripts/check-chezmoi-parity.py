@@ -82,10 +82,10 @@ bin/send_cmd_tmux.py
 
 {{ if .is_cloudtop }}
 .config/conky/**
-.agents/skills/author-swarm
-.agents/skills/author-swarm/**
-.agents/skills/ship-swarm
-.agents/skills/ship-swarm/**
+.agents/skills/authoring
+.agents/skills/authoring/**
+.agents/skills/shipping
+.agents/skills/shipping/**
 .gemini/config/hooks.json
 {{ end }}
 
@@ -271,6 +271,7 @@ JSON_PARITY_PATHS = {
 
 OUT_OF_STORE_SYMLINK_PATHS = {
     ".claude/CLAUDE.md",
+    ".codex/AGENTS.md",
     ".gemini/GEMINI.md",
     ".config/Code/User/settings.json",
     ".config/Code - OSS/User/settings.json",

@@ -544,7 +544,7 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     agents_src = (REPO_ROOT / "nix/home/profiles/agents.nix").read_text()
     pi_agent_models = _eval_nix_binding(agents_src, r"piAgentModels\s*=\s*", nix_env)
 
-    excluded_skills = {"author-swarm", "ship-swarm"} if is_cloudtop else set()
+    excluded_skills = {"authoring", "shipping"} if is_cloudtop else set()
     for skill_dir in sorted((REPO_ROOT / "dot_agents/skills").iterdir()):
         if not skill_dir.is_dir() or skill_dir.name in excluded_skills:
             continue
@@ -569,7 +569,7 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     # Cloudtop assembles AGENTS.md at activation (decrypted private rules).
     if not is_cloudtop:
         _write_file(dest, ".agents/AGENTS.md", agents_md)
-    for link_rel in (".claude/CLAUDE.md", ".gemini/GEMINI.md"):
+    for link_rel in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md"):
         link_path = dest / link_rel
         link_path.parent.mkdir(parents=True, exist_ok=True)
         os.symlink(f"{home_dir}/.agents/AGENTS.md", link_path)
@@ -1005,6 +1005,13 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
             text=True,
         )
         base_lines = {line.strip() for line in base_ignore.splitlines() if line.strip()}
+        # Skills renamed after the baseline commit.
+        base_lines = {
+            line.replace("skills/author-swarm", "skills/authoring").replace(
+                "skills/ship-swarm", "skills/shipping"
+            )
+            for line in base_lines
+        }
         assert legacy_lines == base_lines | nix_only_ignores | post_baseline_ignores
 
 

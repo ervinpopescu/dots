@@ -33,7 +33,7 @@ dots/                              # Nix/Home Manager source directory
 ├── dot_agents/                    # -> $HOME/.agents
 │   ├── AGENTS.md.tmpl             # global agent guidance (includes cloudtop.md.age on cloudtop)
 │   ├── cloudtop.md.age            # age-encrypted cloudtop rules
-│   └── skills/                    # shared agent skills (gws-docs, incremental-squash, nm-apply-amend, parallel-review-fix-swarm, author-swarm, grill-me, learn, ship-swarm)
+│   └── skills/                    # shared agent skills (gws-docs, incremental-squash, nm-apply-amend, parallel-review-fix-swarm, authoring, grill-me, learn, shipping)
 │
 ├── dot_claude/                    # -> $HOME/.claude
 │   ├── executable_statusline.sh.tmpl # Claude Code statusline script
@@ -41,7 +41,8 @@ dots/                              # Nix/Home Manager source directory
 │   └── symlink_CLAUDE.md.tmpl     # symlink to ~/.agents/AGENTS.md
 │
 ├── dot_codex/                     # -> $HOME/.codex
-│   └── hooks.json                 # Codex CLI session hooks
+│   ├── hooks.json                 # Codex CLI session hooks
+│   └── symlink_AGENTS.md.tmpl     # symlink to ~/.agents/AGENTS.md
 │
 ├── dot_config/                    # -> $HOME/.config
 │   ├── alacritty/                 # Terminal emulator
