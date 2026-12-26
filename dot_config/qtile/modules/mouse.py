@@ -1,14 +1,12 @@
 from libqtile.config import Click, Drag
 from libqtile.lazy import lazy
 
-# from extras.floating_window_snapping import move_snap_window
 from modules.settings import settings
 
 mouse = [
     Drag(
         [settings.keymaps.mod],
         "Button1",
-        # move_snap_window(snap_dist=10),
         lazy.window.set_position(),
         start=lazy.window.get_position(),
     ),
@@ -17,7 +15,6 @@ mouse = [
         "Button3",
         lazy.window.set_size_floating(),
         start=lazy.window.get_size(),
-        # warp_pointer=True,
     ),
     Click(
         [settings.keymaps.mod],
