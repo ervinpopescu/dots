@@ -36,7 +36,7 @@ jobs:
       - name: Install system tools and a Python virtual environment
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends zsh fish shellcheck jq
+          sudo apt-get install -y --no-install-recommends zsh fish shellcheck jq gnu-coreutils
           python -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --upgrade pip
           "$RUNNER_TEMP/venv/bin/pip" install -r tests/requirements.txt
@@ -84,8 +84,13 @@ jobs:
             python3 tests/check_public_hygiene.py --all --check-commits "HEAD~1..HEAD"
           fi
 
+      # The runner's `ln` is uutils; tests that need GNU `ln -T` use `gnuln`.
       - name: pytest
-        run: pytest -v
+        run: |
+          ln --version | head -n1
+          gnuln --version | head -n1
+          # Tests named *_with_nix run in the Nix jobs below.
+          pytest -v -rs -k 'not with_nix'
 
       - name: Bash test suites
         run: |
@@ -162,6 +167,9 @@ jobs:
             system: aarch64-darwin
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The pytest flake evaluation needs a full (not shallow) clone.
+          fetch-depth: 0
 
       # Only outputs cache.nixos.org cannot serve are cached: the Rust tools
       # (5-9 min to compile) and unfree spotify (snapcraft download, up to
@@ -188,6 +196,12 @@ jobs:
         # and every Home Manager / nix-darwin output for this platform without
         # activating anything.
         run: nix flake check --impure -L --show-trace
+
+      - name: Nix-backed pytest
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -r tests/requirements.txt
+          "$RUNNER_TEMP/venv/bin/pytest" -v -rs tests/test_t3_settings.py -k with_nix
 
       - name: Export source-built tools to the cache
         if: steps.tools-cache.outputs.cache-hit != 'true'

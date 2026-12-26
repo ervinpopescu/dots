@@ -72,7 +72,8 @@ match_t3_process() {
   awk '
     /^(\/[^[:space:]]*\/)?(sh|bash|zsh|grep|egrep|fgrep|rg|awk|sed|python[0-9.]*)[[:space:]]/ { next }
     /^\/.*\/T3 Code[^\/]*\.app\/Contents\/MacOS\/T3 Code/ { found = 1 }
-    /^([^[:space:]=]*\/)?t3[[:space:]]+serve([[:space:]]|$)/ { found = 1 }
+    /^([^[:space:]=]*\/)?t3([[:space:]]|$)/ { found = 1 }
+    /^([^[:space:]=]*\/)?node([[:space:]]+-[^[:space:]]+)*[[:space:]]+[^[:space:]=]*\/node_modules\/\.bin\/t3([[:space:]]|$)/ { found = 1 }
     /^([^[:space:]=]*\/)?t3-?code([[:space:]]|$)/ { found = 1 }
     /(^|[[:space:]])\/[^=[:space:]]*\/apps\/server\/dist\/bin\.mjs([[:space:]]|$)/ { found = 1 }
     END { exit (found ? 0 : 1) }

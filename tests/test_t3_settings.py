@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -126,14 +127,21 @@ def _make_stub(bin_dir: Path, name: str, body: str) -> Path:
     return stub
 
 
+def _missing_tool(reason: str):
+    """Skip on a developer machine; in CI a missing tool is a failure."""
+    if os.environ.get("CI"):
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
 def _find_gnu_ln() -> str:
-    sys_ln = shutil.which("ln")
-    if sys_ln:
-        ver = subprocess.run([sys_ln, "--version"], capture_output=True, text=True)
-        if ver.returncode == 0 and "GNU coreutils" in ver.stdout:
-            return sys_ln
-    if shutil.which("gln"):
-        return shutil.which("gln")
+    # Ubuntu ships uutils as `ln` and GNU as `gnuln`; Homebrew uses `gln`.
+    for name in ("ln", "gnuln", "gln"):
+        path = shutil.which(name)
+        if path:
+            ver = subprocess.run([path, "--version"], capture_output=True, text=True)
+            if ver.returncode == 0 and "GNU coreutils" in ver.stdout:
+                return path
     if shutil.which("nix"):
         proc = subprocess.run(
             [
@@ -152,7 +160,7 @@ def _find_gnu_ln() -> str:
             text=True,
         )
         return str(Path(proc.stdout.strip()) / "bin/ln")
-    pytest.skip("GNU ln not available")
+    _missing_tool("GNU ln not available")
 
 
 def _env_with_tools(tmp_path: Path, ps_body: str, gnu_ln: str | None = None) -> dict[str, str]:
@@ -410,6 +418,12 @@ def test_existing_file_fill_skips_when_ps_exits_1(tmp_path):
         "/nix/store/abc-t3-code-0.1/bin/t3 serve --host 127.0.0.1 --port 3773",
         "/usr/bin/node /opt/t3/apps/server/dist/bin.mjs --bootstrap-fd 3",
         "/usr/bin/t3code",
+        "t3",
+        "t3 serve",
+        "t3 --no-browser",
+        "node /opt/app/node_modules/.bin/t3",
+        "/usr/bin/node /opt/app/node_modules/.bin/t3 serve",
+        "node --enable-source-maps /opt/app/node_modules/.bin/t3 serve",
     ],
 )
 def test_existing_file_fill_skips_when_t3_process_is_running(tmp_path, ps_line):
@@ -425,13 +439,18 @@ def test_existing_file_fill_skips_when_t3_process_is_running(tmp_path, ps_line):
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
 
-def test_existing_file_fill_skips_when_server_runtime_pid_is_t3(tmp_path):
+@pytest.mark.parametrize(
+    "args",
+    [
+        "/nix/store/abc-t3-code-0.1/bin/t3 serve --host 127.0.0.1 --port 3773",
+        "t3",
+        "t3 --no-browser",
+        "node /opt/app/node_modules/.bin/t3",
+    ],
+)
+def test_existing_file_fill_skips_when_server_runtime_pid_is_t3(tmp_path, args):
     pid = os.getpid()
-    env = _env_with_ps(
-        tmp_path,
-        "/bin/bash",
-        pid_map={pid: "/nix/store/abc-t3-code-0.1/bin/t3 serve --host 127.0.0.1 --port 3773"},
-    )
+    env = _env_with_ps(tmp_path, "/bin/bash", pid_map={pid: args})
     (tmp_path / "server-runtime.json").write_text(json.dumps({"pid": pid}))
     target = tmp_path / "settings.json"
     original = '{"deviceHosts": [{"name": "example"}]}\n'
@@ -563,7 +582,7 @@ in {
 
 def test_evaluated_host_activation_with_nix():
     if shutil.which("nix") is None:
-        pytest.skip("nix CLI not installed")
+        _missing_tool("nix CLI not installed")
 
     hosts = _eval_hosts_with_nix()
 
@@ -627,27 +646,37 @@ def test_evaluated_host_activation_with_nix():
     }
 
 
-def test_activation_continues_when_userdata_is_a_regular_file(tmp_path):
+def test_activation_continues_when_userdata_is_a_regular_file_with_nix(tmp_path):
     if shutil.which("nix") is None:
-        pytest.skip("nix CLI not installed")
+        _missing_tool("nix CLI not installed")
 
-    hosts = _eval_hosts_with_nix()
-    script_data = hosts["darwinMac"]["data"]
-    drvs = hosts["darwinMac"]["drvs"]
-    for drv in drvs:
+    # Build only for the platform of this host.
+    if sys.platform == "darwin":
+        host, userdata = "darwinMac", "/Users/ervin/.t3/userdata"
+        names = ["settings.json", "client-settings.json"]
+    else:
+        host, userdata = "aslan", "/home/ervin/.t3/userdata"
+        names = ["settings.json"]
+
+    entry = _eval_hosts_with_nix()[host]
+    for drv in entry["drvs"]:
         subprocess.run(["nix", "build", "--no-link", f"{drv}^*"], cwd=REPO_ROOT, check=True)
 
     fake_userdata = tmp_path / ".t3/userdata"
     fake_userdata.parent.mkdir(parents=True)
     fake_userdata.write_text("not a directory\n")
 
-    patched = script_data.replace("/Users/ervin/.t3/userdata", str(fake_userdata))
+    patched = entry["data"].replace(userdata, str(fake_userdata))
+    # Never run the script against the real userdata directory.
+    assert str(fake_userdata) in patched
+    assert userdata not in patched
     res = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", patched],
         capture_output=True,
         text=True,
+        env=os.environ | {"HOME": str(tmp_path)},
     )
     assert res.returncode == 0, res.stderr
-    assert "skipped settings.json" in res.stderr
-    assert "skipped client-settings.json" in res.stderr
+    for name in names:
+        assert f"skipped {name}" in res.stderr
     assert fake_userdata.read_text() == "not a directory\n"
