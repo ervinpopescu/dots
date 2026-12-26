@@ -1,0 +1,781 @@
+"""Unit tests for CPTN fleet tooling (fleet-monitor, render-status-html, thread-usage)."""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import pathlib
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import pytest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def _load(rel_path: str, name: str):
+    path = REPO_ROOT / rel_path
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+FM = _load("bin/executable_fleet-monitor.py", "fleet_monitor_test")
+RH = _load("bin/executable_render-status-html.py", "render_status_html_test")
+TU = _load("bin/executable_thread-usage.py", "tu_test")
+
+
+def _nested_429_error(
+    model: str = "gemini-4-neon",
+    quota_id: str = "GenerateRequestsPerDayPerProjectPerModel-PaidTier3",
+    quota_value: str = "400",
+    retry_delay: str = "80548s",
+    description: str = "Generate content requests per day limit exceeded on Tier 3.",
+) -> str:
+    inner = {
+        "error": {
+            "code": 429,
+            "message": (
+                f"You exceeded your current quota.\n"
+                f"* Quota exceeded for metric: generate_content_paid_tier_3_requests, "
+                f"limit: {quota_value}, model: {model}, description: {description}\n"
+                f"Please retry in 22h22m28s."
+            ),
+            "status": "RESOURCE_EXHAUSTED",
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [
+                        {
+                            "description": description,
+                            "quotaId": quota_id,
+                            "quotaDimensions": {"location": "global", "model": model},
+                            "quotaValue": quota_value,
+                        }
+                    ],
+                },
+                {
+                    "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                    "retryDelay": retry_delay,
+                },
+            ],
+        }
+    }
+    return json.dumps(
+        {"error": {"message": json.dumps(inner), "code": 429, "status": "Too Many Requests"}}
+    )
+
+
+def _write_pi_session(path: pathlib.Path, events: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+
+def _base_quota(**overrides) -> dict:
+    q = {
+        "claude": {
+            "stale": False,
+            "windows": {"five_hour": 70, "seven_day": 70},
+            "minutesToReset": {"five_hour": 240},
+        },
+        "codex": {
+            "stale": False,
+            "windows": {"five_hour": 80, "weekly": 70},
+            "minutesToReset": {"five_hour": 240},
+        },
+        "agy": {
+            "stale": False,
+            "windows": {
+                "gemini_5h": 80,
+                "gemini_weekly": 80,
+                "claude_gpt_5h": 80,
+                "claude_gpt_weekly": 80,
+            },
+            "minutesToReset": {"gemini_5h": 240, "gemini_weekly": 900, "claude_gpt_5h": 240},
+        },
+        "google": {
+            "key_ok": True,
+            "pct": 60,
+            "budget_pct": 60,
+            "reqs": 100,
+            "spent_usd": 20.0,
+            "cache_pct": 92.5,
+            "recent_429": False,
+            "unscoped_429": False,
+            "model_cooldowns": {},
+            "models": {
+                "gemini-4-neon": {"healthy": True, "blocked": False, "pct": 60},
+                "gemini-helium": {"healthy": True, "blocked": False, "pct": 60},
+            },
+        },
+    }
+    q.update(overrides)
+    return q
+
+
+# --- fleet-monitor: config & 5-pool routing ---
+
+
+def test_parse_host_spec_and_config_defaults(tmp_path: pathlib.Path, monkeypatch):
+    monkeypatch.setenv("CPTN_FLEET_CONFIG", str(tmp_path / "missing.json"))
+    cfg = FM.load_config()
+    assert cfg["hosts"] == [{"name": "local", "type": "local"}]
+    assert cfg["excludeThreadIds"] == []
+    assert cfg["inboxEnvId"] == ""
+
+    with pytest.raises(FileNotFoundError):
+        FM.load_config(tmp_path / "explicit-missing.json")
+
+    assert FM.parse_host_spec("mac=local") == {"name": "mac", "type": "local"}
+    assert FM.parse_host_spec("vps=ssh://ops@host.example") == {
+        "name": "vps",
+        "type": "ssh",
+        "target": "ops@host.example",
+    }
+    with pytest.raises(ValueError):
+        FM.parse_host_spec("bad-spec")
+    with pytest.raises(ValueError):
+        FM.parse_host_spec("bad=http://nope")
+
+
+def test_five_pool_routing_and_expiring_5h_priority():
+    q = _base_quota()
+    q["claude"]["minutesToReset"]["five_hour"] = 45
+    q["codex"]["windows"]["five_hour"] = 40
+    q["codex"]["minutesToReset"]["five_hour"] = 45
+    pools = FM.evaluate_pools(q)
+
+    assert pools["claude"]["expiring_5h"] is True
+    assert pools["codex"]["expiring_5h"] is True
+    assert pools["codex"]["healthy"] is True
+
+    hosts = [
+        {
+            "name": "workstation",
+            "type": "local",
+            "nativeAntigravity": True,
+            "claudeEasyViaPi": True,
+        },
+        {"name": "server", "type": "ssh", "nativeAntigravity": False, "claudeEasyViaPi": False},
+    ]
+    routing = FM.build_routing(pools, hosts=hosts)
+
+    # Expiring Claude 5h window moves ahead of non-expiring pools for hard/easy code.
+    assert routing["workstation"]["hard_code"][0]["pool"] == "claude"
+    assert routing["workstation"]["easy_code"][0]["pool"] == "claude"
+    assert routing["workstation"]["easy_code"][0]["instanceId"] == "pi"
+    assert routing["server"]["easy_code"][0]["instanceId"] == "claudeAgent"
+
+    # Codex still leads review, and never preempts coding while reviews may wait.
+    assert routing["workstation"]["review"][0]["pool"] == "codex"
+
+    # Host capability toggles antigravity vs pi for agy_claude.
+    ws_agy_c = next(c for c in routing["workstation"]["hard_code"] if c["pool"] == "agy_claude")
+    srv_agy_c = next(c for c in routing["server"]["hard_code"] if c["pool"] == "agy_claude")
+    assert ws_agy_c["instanceId"] == "antigravity"
+    assert ws_agy_c["single_thread_only"] is True
+    assert srv_agy_c["instanceId"] == "pi"
+    assert all(c["pool"] != "agy_claude" for c in routing["workstation"]["audit"])
+
+
+def test_tight_pool_demoted_and_codex_continue_vs_start():
+    q = _base_quota()
+    q["agy"]["windows"]["gemini_weekly"] = 23  # within 5 pts of 20% stop
+    q["codex"]["windows"]["five_hour"] = 45  # >= 30 continue, < 60 start (not expiring)
+    pools = FM.evaluate_pools(q)
+
+    assert pools["codex"]["healthy"] is False
+    assert pools["codex"]["continue_ok"] is True
+    routing = FM.build_routing(pools)
+    assert routing["local"]["hard_code"][0]["pool"] == "google"
+    assert routing["local"]["review"][0]["pool"] == "google"
+
+    # Running codex thread at 45% 5h is NOT a stop-limit breach because continue_ok is True.
+    hosts_data = {
+        "local": {
+            "threads": [
+                {
+                    "threadId": "t1",
+                    "title": "Review PR",
+                    "provider": "codex",
+                    "model": "gpt-6.2-sol",
+                    "status": "running",
+                }
+            ]
+        }
+    }
+    assert FM.find_stop_limit_breaches(hosts_data, pools) == []
+
+
+# --- fleet-monitor: per-model Google Pi 429 isolation ---
+
+
+def test_parse_google_429_nested_and_fallbacks():
+    ts = datetime(2026, 12, 26, 9, 37, 31, tzinfo=timezone.utc)
+    parsed = FM.parse_google_429(_nested_429_error(), "google/gemini-4-neon", ts)
+    assert parsed is not None
+    assert parsed["model"] == "gemini-4-neon"
+    assert parsed["quota_id"] == "GenerateRequestsPerDayPerProjectPerModel-PaidTier3"
+    assert parsed["quota_value"] == 400
+    assert parsed["is_daily"] is True
+    assert parsed["retry_after_secs"] == 80548.0
+
+    plain = FM.parse_google_429(
+        "HTTP 429 rate limit exceeded. Please retry in 1h30m.", "gemini-helium", ts
+    )
+    assert plain is not None
+    assert plain["model"] == "gemini-helium"
+    assert plain["retry_after_secs"] == 5400.0
+    assert plain["is_daily"] is True
+
+    generic = FM.parse_google_429("RESOURCE_EXHAUSTED: try again later", "", ts)
+    assert generic is not None
+    assert generic["model"] is None
+    assert generic["retry_after_secs"] == FM.DEFAULT_429_COOLDOWN_SECS
+
+    assert FM.parse_google_429("network timeout", "gemini-helium", ts) is None
+
+
+def test_google_neon_daily_rpd_keeps_helium_routable(tmp_path: pathlib.Path):
+    now = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
+    auth = tmp_path / "auth.json"
+    auth.write_text(json.dumps({"google": {"key": "fake-key-for-test"}}), encoding="utf-8")
+    sessions = tmp_path / "sessions"
+    _write_pi_session(
+        sessions / "s1.jsonl",
+        [
+            {
+                "type": "message",
+                "timestamp": "2026-12-26T09:00:00Z",
+                "message": {
+                    "role": "assistant",
+                    "provider": "google",
+                    "model": "gemini-helium",
+                    "stopReason": "stop",
+                    "usage": {
+                        "input": 100,
+                        "cacheRead": 900,
+                        "cacheWrite": 0,
+                        "cost": {"total": 10.0},
+                    },
+                },
+            },
+            # 2h22m before `now` - proves daily cap persists past 10 minutes!
+            {
+                "type": "message",
+                "timestamp": "2026-12-26T09:37:31Z",
+                "message": {
+                    "role": "assistant",
+                    "provider": "google",
+                    "model": "gemini-4-neon",
+                    "stopReason": "error",
+                    "errorMessage": _nested_429_error(
+                        model="gemini-4-neon", retry_delay="80548s"
+                    ),
+                },
+            },
+            # Newer success on helium MUST NOT clear neon's daily cooldown.
+            {
+                "type": "message",
+                "timestamp": "2026-12-26T11:30:00Z",
+                "message": {
+                    "role": "assistant",
+                    "provider": "google",
+                    "model": "gemini-helium",
+                    "stopReason": "stop",
+                    "usage": {"input": 50, "cacheRead": 450, "cost": {"total": 5.0}},
+                },
+            },
+        ],
+    )
+
+    g = FM.scan_google_quota(sessions_dir=sessions, auth_path=auth, daily_usd=50.0, now=now)
+    assert g["key_ok"] is True
+    assert g["spent_usd"] == 15.0
+    assert g["budget_pct"] == 70
+    assert g["pct"] == 70
+    assert g["unscoped_429"] is False
+    assert g["recent_429"] is True
+    assert "gemini-4-neon" in g["model_cooldowns"]
+    assert "gemini-helium" not in g["model_cooldowns"]
+    assert g["models"]["gemini-4-neon"]["healthy"] is False
+    assert g["models"]["gemini-helium"]["healthy"] is True
+
+    q = _base_quota(google=g)
+    pools = FM.evaluate_pools(q)
+    assert pools["google"]["healthy"] is True
+
+    routing = FM.build_routing(pools)
+    assert all(c["pool"] != "google" for c in routing["local"]["review"])
+    assert all(c["pool"] != "google" for c in routing["local"]["hard_code"])
+    assert all(c["pool"] != "google" for c in routing["local"]["audit"])
+    assert any(
+        c["pool"] == "google" and c["model"] == "google/gemini-helium"
+        for c in routing["local"]["easy_code"]
+    )
+
+    # Stop-limit breach flags running neon, NOT running helium.
+    hosts_data = {
+        "local": {
+            "threads": [
+                {
+                    "threadId": "t-helium",
+                    "title": "Easy fix",
+                    "provider": "pi",
+                    "model": "google/gemini-helium",
+                    "status": "running",
+                },
+                {
+                    "threadId": "t-neon",
+                    "title": "Hard fix",
+                    "provider": "pi",
+                    "model": "google/gemini-4-neon",
+                    "status": "running",
+                },
+            ]
+        }
+    }
+    breaches = FM.find_stop_limit_breaches(hosts_data, pools)
+    assert [b["threadId"] for b in breaches] == ["t-neon"]
+
+    # After reset expires, neon becomes routable again.
+    after_reset = now + timedelta(hours=24)
+    g_after = FM.scan_google_quota(
+        sessions_dir=sessions, auth_path=auth, daily_usd=50.0, now=after_reset
+    )
+    assert g_after["model_cooldowns"] == {}
+    assert g_after["models"]["gemini-4-neon"]["healthy"] is True
+
+
+def test_google_helium_429_keeps_neon_routable_and_same_model_success_clears(
+    tmp_path: pathlib.Path,
+):
+    now = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
+    auth = tmp_path / "auth.json"
+    auth.write_text(json.dumps({"google": "fake-key"}), encoding="utf-8")
+    sessions = tmp_path / "sessions"
+    _write_pi_session(
+        sessions / "s1.jsonl",
+        [
+            {
+                "type": "message",
+                "timestamp": "2026-12-26T11:55:00Z",
+                "message": {
+                    "role": "assistant",
+                    "provider": "google",
+                    "model": "gemini-helium",
+                    "stopReason": "error",
+                    "errorMessage": _nested_429_error(model="gemini-helium", retry_delay="3600s"),
+                },
+            }
+        ],
+    )
+    g = FM.scan_google_quota(sessions_dir=sessions, auth_path=auth, now=now)
+    pools = FM.evaluate_pools(_base_quota(google=g))
+    routing = FM.build_routing(pools)
+    assert any(
+        c["pool"] == "google" and c["model"] == "google/gemini-4-neon"
+        for c in routing["local"]["hard_code"]
+    )
+    assert any(
+        c["pool"] == "google" and c["model"] == "google/gemini-4-neon"
+        for c in routing["local"]["review"]
+    )
+    assert all(c["pool"] != "google" for c in routing["local"]["easy_code"])
+    assert all(c["pool"] != "google" for c in routing["local"]["audit"])
+
+    # A later success on gemini-helium clears gemini-helium's cooldown.
+    _write_pi_session(
+        sessions / "s2.jsonl",
+        [
+            {
+                "type": "message",
+                "timestamp": "2026-12-26T11:58:00Z",
+                "message": {
+                    "role": "assistant",
+                    "provider": "google",
+                    "model": "gemini-helium",
+                    "stopReason": "stop",
+                    "usage": {"input": 10, "cacheRead": 0, "cost": {"total": 0.1}},
+                },
+            }
+        ],
+    )
+    g2 = FM.scan_google_quota(sessions_dir=sessions, auth_path=auth, now=now)
+    assert g2["model_cooldowns"] == {}
+    assert g2["models"]["gemini-helium"]["healthy"] is True
+
+
+def test_google_unscoped_429_and_both_models_blocked():
+    pools_unscoped = FM.evaluate_pools(
+        _base_quota(
+            google={
+                "key_ok": True,
+                "pct": 0,
+                "budget_pct": 80,
+                "unscoped_429": True,
+                "model_cooldowns": {},
+                "models": {
+                    "gemini-4-neon": {"healthy": False, "blocked": True, "pct": 0},
+                    "gemini-helium": {"healthy": False, "blocked": True, "pct": 0},
+                },
+            }
+        )
+    )
+    assert pools_unscoped["google"]["healthy"] is False
+    assert pools_unscoped["google"]["pct"] == 0
+
+    pools_both = FM.evaluate_pools(
+        _base_quota(
+            google={
+                "key_ok": True,
+                "pct": 80,
+                "budget_pct": 80,
+                "unscoped_429": False,
+                "model_cooldowns": {"gemini-4-neon": {}, "gemini-helium": {}},
+                "models": {
+                    "gemini-4-neon": {"healthy": False, "blocked": True, "pct": 0},
+                    "gemini-helium": {"healthy": False, "blocked": True, "pct": 0},
+                },
+            }
+        )
+    )
+    assert pools_both["google"]["healthy"] is False
+
+
+# --- fleet-monitor: Mirage inbox diffing & read-only sqlite scan ---
+
+
+def test_mirage_inbox_diff_peek_and_updates(tmp_path: pathlib.Path):
+    state = tmp_path / "state" / "inbox.json"
+    raw1 = [
+        {
+            "threadId": "g1",
+            "title": "💬 Team Chat",
+            "kind": "gchat",
+            "itemCount": 2,
+            "maxOrdinal": 1,
+            "lastPreview": "hello",
+        }
+    ]
+    # peek=True must not create state file.
+    d_peek = FM.diff_mirage_inbox(
+        {"mirageInboxRaw": list(raw1)}, state_path=state, env_id="env-1", peek=True
+    )
+    assert d_peek["baselineInitialized"] is True
+    assert not state.exists()
+
+    # Non-peek writes baseline.
+    FM.diff_mirage_inbox(
+        {"mirageInboxRaw": list(raw1)}, state_path=state, env_id="env-1", peek=False
+    )
+    assert state.is_file()
+
+    # Subsequent poll with updated gchat + new consult.
+    raw2 = [
+        {
+            "threadId": "g1",
+            "title": "💬 Team Chat",
+            "kind": "gchat",
+            "itemCount": 4,
+            "maxOrdinal": 3,
+            "lastPreview": "new message",
+        },
+        {
+            "threadId": "c1",
+            "title": "🩺 Consult Alice",
+            "kind": "consult",
+            "itemCount": 1,
+            "maxOrdinal": 0,
+            "lastPreview": "please review",
+        },
+    ]
+    d2 = FM.diff_mirage_inbox(
+        {"mirageInboxRaw": raw2}, state_path=state, env_id="env-1", peek=True
+    )
+    assert len(d2["newGchatMessages"]) == 1
+    assert d2["newGchatMessages"][0]["newItems"] == 2
+    assert "t3-thread://v2/env-1/g1" in d2["newGchatMessages"][0]["link"]
+    assert len(d2["newConsults"]) == 1
+    assert d2["newConsults"][0]["threadId"] == "c1"
+
+    # Missing inbox data reports error cleanly.
+    err = FM.diff_mirage_inbox({"error": "ssh failed"}, state_path=state)
+    assert err["error"] == "ssh failed"
+    assert err["newGchatMessages"] == []
+
+
+def test_scan_local_sqlite_read_only(tmp_path: pathlib.Path):
+    db = tmp_path / "statev2.sqlite"
+    con = sqlite3.connect(db)
+    con.executescript(
+        """
+        CREATE TABLE orchestration_v2_projection_threads (
+            thread_id TEXT, title TEXT, created_at TEXT, updated_at TEXT,
+            archived_at TEXT, deleted_at TEXT, provider_instance_id TEXT, default_provider TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runs (
+            thread_id TEXT, run_id TEXT, ordinal INT, provider TEXT,
+            provider_instance_id TEXT, status TEXT, completed_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_turn_items (
+            thread_id TEXT, run_id TEXT, ordinal INT, type TEXT, status TEXT, payload_json TEXT
+        );
+        INSERT INTO orchestration_v2_projection_threads VALUES
+            ('excl', 'Captain', '2026-12-26T00:00:00Z', '2026-12-26T02:00:00Z', NULL, NULL, 'pi', 'pi'),
+            ('t-ok', 'Worker', '2026-12-26T00:00:00Z', '2026-12-26T01:00:00Z', NULL, NULL, 'pi', 'pi'),
+            ('m-1', '💬 Inbox', '2026-12-26T00:00:00Z', '2026-12-26T01:00:00Z', NULL, NULL, 'mirage', 'mirage');
+        INSERT INTO orchestration_v2_projection_runs VALUES
+            ('excl', 'r0', 1, 'pi', 'pi', 'running', NULL, '{"model":"google/gemini-helium"}'),
+            ('t-ok', 'r1', 1, 'pi', 'pi', 'completed', '2026-12-26T01:00:00Z', '{"model":"google/gemini-4-neon"}');
+        INSERT INTO orchestration_v2_projection_turn_items VALUES
+            ('t-ok', 'r1', 1, 'system_notice', 'done', '{"text":"429 quota exceeded"}'),
+            ('m-1', 'r2', 0, 'user_message', 'done', '{"text":"hi there"}');
+        """
+    )
+    con.commit()
+    con.close()
+
+    cfg = {
+        "excludeThreadIds": ["excl"],
+        "inboxProviders": ["mirage"],
+        "inboxPrefixes": ["💬", "🩺"],
+    }
+    res = FM.scan_host({"name": "local", "type": "local", "dbPath": str(db)}, cfg)
+    assert [t["threadId"] for t in res["threads"]] == ["t-ok"]
+    assert res["threads"][0]["alerts"][0].startswith("quota_msg:")
+    assert [m["threadId"] for m in res["mirageInboxRaw"]] == ["m-1"]
+
+
+# --- render-status-html ---
+
+
+def test_render_html_empty_and_full_and_xss(tmp_path: pathlib.Path):
+    empty = RH.render_html({}, now=datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc))
+    assert "<!doctype html>" in empty.lower()
+    assert 'name="viewport"' in empty
+    assert "@media (max-width: 639px)" in empty
+    assert "No active workers right now." in empty
+    assert "0 NEW (0 tracked)" in empty
+
+    # Ensure XSS payloads in every dynamic field are escaped or rejected.
+    xss_title = '<script>alert("t")</script>'
+    xss_note = "Check <img src=x onerror=alert(1)> PR #42"
+    queue_md = (
+        "## Bold Goals\n"
+        "| # | Project | Host | State | Thread |\n"
+        "| - | - | - | - | - |\n"
+        "| 1 | demo-app | local | ready-for-captain: PR #12 | t1 |\n"
+        '| 2 | bad"repo | local | <script>:oops | t2 |\n'
+    )
+    monitor = {
+        "hosts": {
+            "local": {
+                "threads": [
+                    {
+                        "title": xss_title,
+                        "provider": "pi",
+                        "status": "running",
+                    }
+                ]
+            }
+        },
+        "pools": {
+            "claude": {
+                "healthy": True,
+                "five_hour": 55,
+                "weekly": 60,
+                "five_hour_min_to_reset": 120,
+            },
+            "codex": {
+                "healthy": True,
+                "five_hour": 70,
+                "weekly": 65,
+                "five_hour_min_to_reset": 180,
+            },
+            "agy_gemini": {
+                "healthy": False,
+                "five_hour": 14,
+                "weekly": 14,
+                "weekly_min_to_reset": 300,
+            },
+            "agy_claude": {
+                "healthy": False,
+                "five_hour": 9,
+                "weekly": 9,
+                "five_hour_min_to_reset": 60,
+            },
+            "google": {
+                "healthy": True,
+                "pct": 62,
+                "spent_usd": 18.5,
+                "cache_pct": 93.1,
+                "model_cooldowns": {"gemini-4-neon": {"minutes_to_reset": 1340}},
+                "models": {
+                    "gemini-4-neon": {"healthy": False},
+                    "gemini-helium": {"healthy": True},
+                },
+            },
+        },
+        "mirageInbox": {
+            "trackedCount": 5,
+            "newConsults": [{"title": "<b>c</b>", "preview": "<script>x</script>"}],
+        },
+        "stopLimitBreaches": [{"title": xss_title, "pool": "agy_gemini"}],
+        "routing": {
+            "local": {
+                "easy_code": [{"pool": "google", "model": "google/gemini-helium"}],
+                "hard_code": [{"pool": "claude", "model": "claude-opus-5-6"}],
+                "review": [{"pool": "codex", "model": "gpt-6.2-sol"}],
+                "audit": [],
+            }
+        },
+    }
+    full = RH.render_html(
+        monitor,
+        note=xss_note,
+        queue_md=queue_md,
+        repo_owner="example-owner",
+        tz_name="UTC",
+        tracked_items=[{"work": "Extra", "state": "pr-open: PR #9", "repo": "dots"}],
+        extra_links=[
+            {"label": "Safe", "url": "https://example.invalid/report"},
+            {"label": "Bad", "url": "javascript:alert(1)"},
+        ],
+        now=datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc),
+    )
+    assert "<script>" not in full
+    assert "<img src=x" not in full
+    assert "javascript:alert(1)" not in full
+    assert "&lt;script&gt;alert(&quot;t&quot;)&lt;/script&gt;" in full
+    assert "https://github.com/example-owner/demo-app/pull/12" in full
+    assert "PARTIAL" in full
+    assert "held: 4-neon 22h" in full
+    assert "https://example.invalid/report" in full
+
+    # CLI writes output HTML and cache JSON.
+    mon_path = tmp_path / "mon.json"
+    out_path = tmp_path / "out.html"
+    cache_path = tmp_path / "cache.json"
+    mon_path.write_text(json.dumps(monitor), encoding="utf-8")
+    rc = RH.main(
+        [
+            "--monitor-json",
+            str(mon_path),
+            "--output",
+            str(out_path),
+            "--cache",
+            str(cache_path),
+            "--repo-owner",
+            "example-owner",
+        ]
+    )
+    assert rc == 0
+    assert out_path.is_file()
+    assert cache_path.is_file()
+
+
+# --- thread-usage ---
+
+
+def test_thread_usage_parsing_dedupe_and_merge(tmp_path: pathlib.Path):
+    sessions = tmp_path / "projects" / "p1"
+    sessions.mkdir(parents=True)
+    log_file = sessions / "session.jsonl"
+    lines = [
+        "not valid json",
+        json.dumps(
+            {
+                "timestamp": "2026-12-25T10:00:00Z",
+                "cwd": "/x/worktrees/old-branch",
+                "message": {
+                    "id": "m-old",
+                    "model": "claude-sonnet-5-6",
+                    "usage": {"input_tokens": 999},
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "timestamp": "2026-12-26T01:00:00Z",
+                "cwd": "/x/worktrees/feat-a",
+                "message": {
+                    "id": "m1",
+                    "model": "claude-opus-5-6",
+                    "usage": {
+                        "input_tokens": 1000,
+                        "cache_creation_input_tokens": 2000,
+                        "cache_read_input_tokens": 5000,
+                        "output_tokens": 400,
+                    },
+                },
+            }
+        ),
+        # Duplicate message.id in same file should be counted once.
+        json.dumps(
+            {
+                "timestamp": "2026-12-26T01:00:01Z",
+                "cwd": "/x/worktrees/feat-a",
+                "message": {
+                    "id": "m1",
+                    "model": "claude-opus-5-6",
+                    "usage": {
+                        "input_tokens": 1000,
+                        "cache_creation_input_tokens": 2000,
+                        "cache_read_input_tokens": 5000,
+                        "output_tokens": 400,
+                    },
+                },
+            }
+        ),
+        # Message without id should NOT be collapsed with another id-less message.
+        json.dumps(
+            {
+                "timestamp": "2026-12-26T02:00:00Z",
+                "cwd": "/x/worktrees/feat-b",
+                "message": {
+                    "model": "claude-haiku-5-5",
+                    "usage": {"input_tokens": 500, "output_tokens": 50},
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "timestamp": "2026-12-26T02:01:00Z",
+                "cwd": "/x/worktrees/feat-b",
+                "message": {
+                    "model": "claude-haiku-5-5",
+                    "usage": {"input_tokens": 500, "output_tokens": 50},
+                },
+            }
+        ),
+    ]
+    log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    rows = TU.scan_local_sessions(tmp_path / "projects", since="2026-12-26T00:00")
+    assert set(rows.keys()) == {"feat-a", "feat-b"}
+    assert rows["feat-a"][0] == 1
+    assert rows["feat-a"][1] == 1000
+    assert rows["feat-b"][0] == 2
+    assert rows["feat-b"][1] == 1000
+
+    TU.merge_rows(rows, {"feat-c": [3, 100, 0, 0, 100, "claude-sonnet-5-6"]}, prefix="remote")
+    summary = TU.summarize_rows(rows)
+    assert summary[0]["folder"] == "feat-a"
+    assert any(item["folder"] == "remote:feat-c" for item in summary)
+
+    table = TU.format_table(summary)
+    assert "est$" in table
+    assert "feat-a" in table
+    assert "remote:feat-c" in table
+
+    with patch.object(TU, "scan_remote_sessions", return_value={}):
+        assert (
+            TU.main(["2026-12-26T00:00", "--sessions-dir", str(tmp_path / "projects"), "--json"])
+            == 0
+        )
