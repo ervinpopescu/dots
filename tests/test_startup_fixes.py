@@ -341,6 +341,87 @@ def test_bundle_completions_pass_compaudit_below_a_writable_store(tmp_path):
 
 
 @needs_zsh
+@pytest.mark.parametrize("source", ["zshrc", "zsh_nix"])
+def test_abbr_tmpdir_avoids_shared_tmp_and_untrusted_dirs(tmp_path, source):
+    if source == "zshrc":
+        text = (REPO_ROOT / "dot_config/zsh/dot_zshrc.tmpl").read_text()
+        start = text.index("export ABBR_TMPDIR=")
+        end = text.index('ABBR_USER_ABBREVIATIONS_FILE="$ZDOTDIR"/files/abbreviations')
+        block = text[start:end]
+    else:
+        start = ZSH_NIX.index("export ABBR_TMPDIR=")
+        end = ZSH_NIX.index('export ABBR_USER_ABBREVIATIONS_FILE="$ZDOTDIR"/files/abbreviations')
+        block = ZSH_NIX[start:end].replace("''${", "${")
+        assert "[[ -n $ABBR_TMPDIR ]] || return 1" in ZSH_NIX
+
+    uid = os.getuid()
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir(mode=0o700)
+    private_tmp = tmp_path / "private_tmp"
+    private_tmp.mkdir(mode=0o700)
+    gw_dir = tmp_path / "gw"
+    gw_dir.mkdir(mode=0o770)
+    ww_dir = tmp_path / "ww"
+    ww_dir.mkdir(mode=0o777)
+    gw_dir.chmod(0o770)
+    ww_dir.chmod(0o777)
+    link_dir = tmp_path / "runtime_link"
+    link_dir.symlink_to(runtime)
+    reg_file = tmp_path / "not_a_dir"
+    reg_file.write_text("x")
+    unsafe_home = tmp_path / "unsafe_home"
+    unsafe_home.mkdir()
+    unsafe_home.chmod(0o777)
+
+    def run_block(home_dir: Path, **extra_env: str) -> str:
+        env = {"HOME": str(home_dir), "PATH": os.environ["PATH"], **extra_env}
+        return subprocess.run(
+            [ZSH, "-f", "-u", "-c", f"{block}\nprint -r -- $ABBR_TMPDIR"],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.rstrip("\n")
+
+    expected_fallback = f"{home}/.cache/zsh-abbr-{uid}/"
+
+    # Prefer a valid XDG_RUNTIME_DIR, stripping any trailing slash.
+    assert run_block(home, XDG_RUNTIME_DIR=str(runtime)) == f"{runtime}/zsh-abbr-{uid}/"
+    assert run_block(home, XDG_RUNTIME_DIR=f"{runtime}/") == f"{runtime}/zsh-abbr-{uid}/"
+
+    # Keep private per-user TMPDIR (macOS) when XDG_RUNTIME_DIR is unset.
+    assert run_block(home, TMPDIR=str(private_tmp)) == f"{private_tmp}/zsh-abbr-{uid}/"
+
+    # Never fall back to shared /tmp when XDG_RUNTIME_DIR and TMPDIR are unset or /tmp.
+    assert run_block(home) == expected_fallback
+    assert run_block(home, TMPDIR="/tmp") == expected_fallback
+
+    # Reject symlinks (with or without trailing slash), files, missing, and writable dirs.
+    for bad in (
+        str(link_dir),
+        f"{link_dir}/",
+        str(reg_file),
+        str(tmp_path / "missing"),
+        str(gw_dir),
+        str(ww_dir),
+        "/tmp",
+    ):
+        assert run_block(home, XDG_RUNTIME_DIR=bad) == expected_fallback
+
+    # Reject a directory owned by another user.
+    if uid != 0:
+        assert run_block(home, XDG_RUNTIME_DIR="/", TMPDIR="/") == expected_fallback
+
+    # Unsafe XDG_CACHE_HOME falls through to $HOME/.cache when $HOME is safe.
+    assert run_block(home, XDG_CACHE_HOME=str(ww_dir)) == expected_fallback
+
+    # If even $HOME is writable by others, refuse to pick /tmp.
+    assert run_block(unsafe_home) == ""
+
+
+@needs_zsh
 def test_zprofile_exports_the_homebrew_completion_folder(tmp_path):
     text = (REPO_ROOT / "dot_config/zsh/dot_zprofile.tmpl").read_text()
     block = re.search(r"^if \[\[ -d /opt/homebrew \]\]; then\n.*?^fi$", text, re.M | re.S)[0]
