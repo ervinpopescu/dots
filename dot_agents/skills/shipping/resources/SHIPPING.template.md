@@ -1,6 +1,6 @@
 # Shipping & Verification Playbook (`SHIPPING.md`)
 
-> Copy this file to `<repo-root>/SHIPPING.md` (committed), `<repo-root>/.agents/SHIPPING.md` (local/git-excluded), or `~/.agents/ship-swarm-repos/<repo-name>.md` (user-level, outside the repo) and fill in the repository-specific commands and rules read by `/shipping`.
+> Copy this file to `<repo-root>/SHIPPING.md` (committed), `<repo-root>/.agents/SHIPPING.md` (local/git-excluded), or `~/.agents/shipping-repos/<repo-name>.md` (user-level, outside the repo) and fill in the repository-specific commands and rules read by the `shipping` skill.
 
 ## 1. Repository & Worktree Topology
 
@@ -15,7 +15,7 @@
 
 - **User-Level Agent Skills (`no-mistakes` & `ponytail`):**
   - Keep external agent skills installed at user level (`~/.agents/skills/`), never vendored into the repo.
-  - **no-mistakes (optional):** Mode: `<enabled | disabled | ask>` (default: `ask`). When enabled, verify `no-mistakes` (`check_no_mistakes_version.sh`) and user-level skill (`~/.agents/skills/no-mistakes/SKILL.md`). When disabled, Stage 1 (`nm-driver`) and `/nm-apply-amend` are skipped, running `/incremental-squash` directly on the branch.
+  - **no-mistakes (optional):** Mode: `<enabled | disabled | ask>` (default: `ask`). When enabled, verify `no-mistakes` (`check_no_mistakes_version.sh`) and user-level skill (`~/.agents/skills/no-mistakes/SKILL.md`). When disabled, `/nm-apply-amend` is also skipped. `/incremental-squash` always runs.
   - **ponytail (mandatory):** Verify user-level `DietrichGebert/ponytail` (`ensure_ponytail_skill.sh` -> `~/.agents/skills/ponytail/SKILL.md`, `ponytail-review/SKILL.md`, `ponytail-debt/SKILL.md`).
 - **Secrets & Test Data Guardrails:**
   - Never read or copy `.env` into worktrees; load environment variables via repository recipes or `load_dotenv`.
@@ -49,7 +49,7 @@
   - Merge PR: `gh pr merge <id> --merge`
 - **Human-Review Stamp Args (`<STAMP_ARGS>` for `shipping/scripts/stamp_human_review.py`):** `<e.g. --cli-arg=--repo=OWNER/REPO or empty when default gh repo context suffices>`
 - **Interactive Confirmation & Execution Policy:**
-  - Present a single upfront interactive prompt at Phase 0 summarizing the target branch(es) and planned stages (including whether optional `no-mistakes` is enabled or skipped). After upfront confirmation, execute confirmed stages smoothly without per-step interruptions, stopping only for genuine blockers or the Human-Review Merge Gate. Use the runtime's native interactive confirmation prompt when available.
+  - Present a single upfront interactive prompt before work starts, summarizing the target branch(es) and planned stages (including whether optional `no-mistakes` is enabled or skipped). After upfront confirmation, execute confirmed stages smoothly without per-step interruptions, stopping only for genuine blockers or the Human-Review Merge Gate. Use the runtime's native interactive confirmation prompt when available.
 - **Required CI Checks (must pass `SUCCESS` on final squashed `HEAD` SHA):**
   - `<check-1>`
   - `<check-2>`
@@ -60,13 +60,14 @@
 
 ---
 
-## 4. Pre-Merge Change Verification Matrix (`verifier`)
+## 4. Pre-Merge Change Verification Matrix
 
-Match `git diff --name-only origin/<default-branch>..HEAD` against the rows below and execute **every** matching row before handing off to `shipper`:
+Match `git diff --name-only origin/<default-branch>..HEAD` against the rows below and execute **every** matching row before the PR is ready:
 
 | Touched Paths                 | Required Pre-Merge Verification                                                                                                                                                                                                                         |
 | :---------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `**/*` (all branches)         | `<e.g. just lint && just test-fast>`, plus `/ponytail-review` (`0` `Must fix` / `Should fix` findings across `origin/<default-branch>..HEAD` and connected callers/tests) and `/ponytail-debt` (`0` `no-trigger` `shortcut:` comments on touched files) |
+| Runtime behavior (any path)   | E2E gate of the `shipping` skill: `<web: start command, URL, test account and flows for the live browser; other: how to use the real CLI, API or package>`. Mandatory.                                                                                  |
 | `<backend/**>`                | `<unit/integration tests + local backend smoke check>`                                                                                                                                                                                                  |
 | `<ui/** or frontend/**>`      | `<production build, unit + E2E specs, start local stack, inspect UI in Chrome across light/dark themes>`                                                                                                                                                |
 | `<terraform/** or deploy/**>` | `<infra unit tests + non-interactive read-only terraform plan -lock=false -input=false>`                                                                                                                                                                |
@@ -74,7 +75,7 @@ Match `git diff --name-only origin/<default-branch>..HEAD` against the rows belo
 
 ---
 
-## 5. Post-Merge Deployment & Live Smoke Matrix (`shipper`)
+## 5. Post-Merge Deployment & Live Smoke Matrix
 
 Run these **after** PR merge and `git pull --ff-only` in the primary checkout on `<main|master>`, **before** deleting `.worktrees/<branch>` and branch refs:
 
@@ -93,16 +94,16 @@ Run these **after** PR merge and `git pull --ff-only` in the primary checkout on
 
 ---
 
-## 6. Human-Review & Release-Scope Merge Gate Triggers (`verifier` & `shipper`)
+## 6. Human-Review & Release-Scope Merge Gate Triggers
 
-Even when local verification and PR CI pass, `shipper` **halts before `pr merge`** (`@coordinator [human-review] PR #<num>`), stamps `[HUMAN REVIEW]` on the PR title + `human-review` label on GitHub + a `## Human Review Required` section on the PR body + `git config branch.<branch>.description "HUMAN_REVIEW: ..."`, and keeps `.worktrees/<branch>` intact whenever ANY of the following hold (unless the user explicitly grants merge sign-off for that PR):
+Even when local verification and PR CI pass, **halt before `pr merge`**, report `[human-review]`, stamp `[HUMAN REVIEW]` on the PR title + `human-review` label on GitHub + a `## Human Review Required` section on the PR body + `git config branch.<branch>.description "HUMAN_REVIEW: ..."`, and keep `.worktrees/<branch>` intact whenever ANY of the following hold (unless a human approves that exact green `HEAD` SHA; a new SHA needs a new approval):
 
 0. **Future-Release / Out-of-Scope Gate (Overrides Pre-Approved `LGTM`):**
    - Only merge PRs planned for the **active/current release milestone** onto `main`. Hold future-release or backlog PRs open on their feature branches even when CI is green and `LGTM` / merge pre-approval was already provided, unless the user explicitly promotes that specific PR into the current release.
 
 1. **Process / Verification Anomalies:**
    - `no-mistakes` completed with any `test_override_reason`, skipped check, or `> 2` disputed review/fix cycles.
-   - Required live E2E, staging, or plan verification could not exercise the changed code path end-to-end (for example, mocked external auth boundary).
+   - No E2E check exercised the changed path end-to-end, or a part was a fake (for example, mocked external auth boundary).
 2. **Sensitive Repository Paths & Surfaces:**
    - **Infra, CI/CD & Release Gates:** `<e.g. terraform/**, .github/workflows/**, deploy/**, security/**, Dockerfile*, nginx/**>`
    - **Auth, Secrets, DLP & Sandboxing:** `<e.g. OAuth/CSP/CORS config, credential/token storage, redaction, extension host_permissions, SQL/command allowlists, binary self-updaters>`
