@@ -9,10 +9,7 @@ usage() {
 dry_run=0
 seed_only=0
 merge=0
-# --merge: top-level merge, the defaults win over the existing file.
-# --fill: top-level merge, the existing file wins; only missing keys are added.
-# shellcheck disable=SC2016
-merge_filter='.[0] + $defaults[0]'
+fill=0
 preserve_keys=()
 while (($#)); do
   case "$1" in
@@ -29,9 +26,7 @@ while (($#)); do
       shift
       ;;
     --fill)
-      merge=1
-      # shellcheck disable=SC2016
-      merge_filter='$defaults[0] + .[0]'
+      fill=1
       shift
       ;;
     --preserve)
@@ -64,6 +59,114 @@ defaults_file=$2
 if ! jq -e 'type == "object"' "$defaults_file" >/dev/null 2>&1; then
   echo "sync-writable-json: invalid defaults JSON object: $defaults_file" >&2
   exit 1
+fi
+
+# Return 0 if a T3 Code desktop app or server appears to be running.
+t3_is_running() {
+  local dir=$1
+  local runtime_file="$dir/server-runtime.json"
+  local runtime_pid ps_cmd
+
+  if [[ -f $runtime_file ]]; then
+    runtime_pid=$(jq -r '(.pid | select(type == "number" and floor == . and . > 0)) // empty' "$runtime_file" 2>/dev/null || true)
+    if [[ -n $runtime_pid ]] && kill -0 "$runtime_pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+
+  if ps_cmd=$(command -v ps 2>/dev/null); then
+    :
+  elif [[ -x /bin/ps ]]; then
+    ps_cmd=/bin/ps
+  else
+    # Fail closed if process status cannot be checked.
+    echo "sync-writable-json: ps unavailable; assuming T3 Code may be running" >&2
+    return 0
+  fi
+
+  local rc=0
+  "$ps_cmd" -axo args= 2>/dev/null | awk '
+    /^(\/[^[:space:]]*\/)?(sh|bash|zsh|grep|egrep|fgrep|rg|awk|sed|python[0-9.]*)[[:space:]]/ { next }
+    /^\/.*\/T3 Code[^\/]*\.app\/Contents\/MacOS\/T3 Code/ { found = 1 }
+    /^([^[:space:]=]*\/)?t3[[:space:]]+serve([[:space:]]|$)/ { found = 1 }
+    /^([^[:space:]=]*\/)?t3-?code([[:space:]]|$)/ { found = 1 }
+    /(^|[[:space:]])\/[^=[:space:]]*\/apps\/server\/dist\/bin\.mjs([[:space:]]|$)/ { found = 1 }
+    END { exit (found ? 0 : 1) }
+  ' || rc=$?
+  if ((rc == 0)); then
+    return 0
+  elif ((rc == 1)); then
+    return 1
+  fi
+  # Fail closed if process status cannot be determined.
+  echo "sync-writable-json: process check failed; assuming T3 Code may be running" >&2
+  return 0
+}
+
+if ((fill)); then
+  if [[ -L $target_file ]]; then
+    echo "sync-writable-json: refusing to fill symlink: $target_file" >&2
+    exit 0
+  fi
+  if [[ -e $target_file && ! -f $target_file ]]; then
+    echo "sync-writable-json: refusing to fill non-regular path: $target_file" >&2
+    exit 0
+  fi
+  if ((dry_run)); then
+    echo "Would sync writable JSON settings at $target_file"
+    exit 0
+  fi
+
+  target_dir=$(dirname -- "$target_file")
+  target_base=$(basename -- "$target_file")
+  tmp=
+  trap 'rm -f -- "${tmp:-}"' EXIT
+
+  if [[ ! -e $target_file ]]; then
+    mkdir -p -- "$target_dir"
+    tmp=$(mktemp "$target_dir/.${target_base}.fill.XXXXXX")
+    chmod 0600 "$tmp"
+    jq -S '.' "$defaults_file" >"$tmp"
+    # link(2) is atomic and fails with EEXIST, so a concurrent T3 create wins.
+    if ln -- "$tmp" "$target_file" 2>/dev/null; then
+      rm -f -- "$tmp"
+      tmp=
+      exit 0
+    fi
+    if [[ -e $target_file || -L $target_file ]]; then
+      echo "sync-writable-json: target appeared concurrently; leaving it untouched: $target_file" >&2
+      exit 0
+    fi
+    echo "sync-writable-json: failed to seed file: $target_file" >&2
+    exit 1
+  fi
+
+  if t3_is_running "$target_dir"; then
+    echo "sync-writable-json: T3 Code is running; skipping fill of existing file: $target_file" >&2
+    exit 0
+  fi
+  if ! jq -e -s 'length == 1 and (.[0] | type == "object")' "$target_file" >/dev/null 2>&1; then
+    echo "sync-writable-json: refusing to fill non-object JSON: $target_file" >&2
+    exit 0
+  fi
+  tmp=$(mktemp "$target_dir/.${target_base}.fill.XXXXXX")
+  chmod 0600 "$tmp"
+  if ! jq -S -s --slurpfile defaults "$defaults_file" '$defaults[0] + .[0]' "$target_file" >"$tmp" 2>/dev/null; then
+    echo "sync-writable-json: unable to fill JSON; leaving it untouched: $target_file" >&2
+    exit 0
+  fi
+  if jq -e -s --slurpfile desired "$tmp" 'length == 1 and .[0] == $desired[0]' "$target_file" >/dev/null 2>&1; then
+    rm -f -- "$tmp"
+    tmp=
+    exit 0
+  fi
+  if [[ -L $target_file || -d $target_file ]]; then
+    echo "sync-writable-json: refusing to replace non-regular path: $target_file" >&2
+    exit 0
+  fi
+  mv -f -- "$tmp" "$target_file"
+  tmp=
+  exit 0
 fi
 
 if ((merge)) && { [[ -L $target_file && ! -f $target_file ]] || [[ -e $target_file && ! -f $target_file ]]; }; then
@@ -106,7 +209,7 @@ elif ((merge)); then
   lock_wait=0
   until mkdir -- "$lock_dir" 2>/dev/null; do
     if ((lock_wait >= 300)); then
-      echo "sync-writable-json: target file is locked; leaving it untouched" >&2
+      echo "sync-writable-json: auth file is locked; leaving it untouched" >&2
       exit 0
     fi
     sleep 0.1
@@ -121,7 +224,7 @@ elif ((merge)); then
       echo "sync-writable-json: refusing to merge into non-object JSON" >&2
       exit 0
     fi
-    if ! jq -S -s --slurpfile defaults "$defaults_file" "$merge_filter" "$target_file" >"$merged_tmp" 2>/dev/null; then
+    if ! jq -S -s --slurpfile defaults "$defaults_file" '.[0] + $defaults[0]' "$target_file" >"$merged_tmp" 2>/dev/null; then
       echo "sync-writable-json: unable to merge JSON; leaving it untouched" >&2
       exit 0
     fi

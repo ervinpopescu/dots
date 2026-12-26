@@ -16,8 +16,10 @@ let
     name = "sync-writable-json";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.gawk
       pkgs.jq
-    ];
+    ]
+    ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.procps;
     text = builtins.readFile ../../scripts/sync-writable-json.sh;
   };
 
