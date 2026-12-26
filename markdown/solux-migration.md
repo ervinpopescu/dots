@@ -81,12 +81,6 @@ curl -sI https://aslan.archnet.lol/solux/assets/nonexistent-chunk.js | grep -E "
 Once static delivery is verified:
 
 ```bash
-retire-solux-service.sh
-```
-
-Or manually:
-
-```bash
 systemctl --user stop solux.service
 systemctl --user disable solux.service
 rm -f ~/.config/systemd/user/solux.service
