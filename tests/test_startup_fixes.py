@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -338,6 +339,172 @@ def test_bundle_completions_pass_compaudit_below_a_writable_store(tmp_path):
     assert load(tmp_path, [folder], "terraform") == "_terraform"
     audit = f"autoload -Uz +X compaudit; fpath=('{folder}'); compaudit && print secure"
     assert zsh(audit, tmp_path) == "secure"
+
+
+@needs_zsh
+@pytest.mark.parametrize("source", ["zshrc", "zsh_nix"])
+def test_abbr_tmpdir_avoids_shared_tmp_and_untrusted_dirs(tmp_path, source):
+    if source == "zshrc":
+        text = (REPO_ROOT / "dot_config/zsh/dot_zshrc.tmpl").read_text()
+        start = text.index("export ABBR_TMPDIR=")
+        end = text.index('ABBR_USER_ABBREVIATIONS_FILE="$ZDOTDIR"/files/abbreviations')
+        block = text[start:end]
+        assert '} && zplug "olets/zsh-abbr"' in block
+    else:
+        start = ZSH_NIX.index("export ABBR_TMPDIR=")
+        end = ZSH_NIX.index('export ABBR_USER_ABBREVIATIONS_FILE="$ZDOTDIR"/files/abbreviations')
+        block = ZSH_NIX[start:end].replace("''${", "${")
+        assert "[[ -n $ABBR_TMPDIR ]] || return 1" in ZSH_NIX
+
+    def run_block(
+        home_dir: Path | None,
+        *,
+        interactive: bool = False,
+        prefix: str = "",
+        **extra_env: str,
+    ) -> subprocess.CompletedProcess[str]:
+        env = {"PATH": os.environ["PATH"]}
+        # Apply HOME/XDG overrides after /etc/zsh/zshenv, which resets XDG_* on some hosts.
+        setup = []
+        if home_dir is None:
+            setup.append("unset HOME")
+        else:
+            env["HOME"] = str(home_dir)
+        setup.append("unset XDG_CACHE_HOME TMPDIR")
+        for key, value in extra_env.items():
+            setup.append(f"export {key}={shlex.quote(value)}")
+        args = [ZSH, "-f", "-u"] + (["-i"] if interactive else []) + ["-c"]
+        script = "\n".join(
+            [
+                *setup,
+                "unsetopt extended_glob",
+                "setopt glob_subst",
+                'zplug() { print -r -- "ZPLUG:$*"; }',
+                prefix,
+                block,
+                'print -r -- "ABBR=$ABBR_TMPDIR"',
+            ]
+        )
+        return subprocess.run(
+            [*args, script],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+
+    def abbr_from(proc: subprocess.CompletedProcess[str]) -> tuple[str, bool]:
+        lines = proc.stdout.splitlines()
+        abbr = next(line.removeprefix("ABBR=") for line in lines if line.startswith("ABBR="))
+        loaded = any(line.startswith("ZPLUG:olets/zsh-abbr") for line in lines)
+        return abbr, loaded
+
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+
+    # Normal start with unset XDG_CACHE_HOME and TMPDIR=/tmp never falls back to /tmp.
+    res = run_block(home, TMPDIR="/tmp")
+    abbr, loaded = abbr_from(res)
+    expected_home = home / ".cache" / "zsh-abbr-tmp"
+    assert abbr == f"{expected_home}/"
+    assert (expected_home.stat().st_mode & 0o777) == 0o700
+    assert res.stderr == ""
+    assert loaded == (source == "zshrc")
+
+    # Explicit XDG_CACHE_HOME (with trailing slash) and umask 000 creates mode 0700.
+    cache_umask = tmp_path / "cache_umask"
+    cache_umask.mkdir(mode=0o700)
+    res = run_block(home, prefix="umask 000", XDG_CACHE_HOME=f"{cache_umask}/")
+    abbr, loaded = abbr_from(res)
+    target = cache_umask / "zsh-abbr-tmp"
+    assert abbr == f"{target}/"
+    assert (target.stat().st_mode & 0o777) == 0o700
+    assert loaded == (source == "zshrc")
+
+    # Paths with glob characters and spaces still pass.
+    weird_cache = tmp_path / "cache (with) [chars]"
+    weird_cache.mkdir(mode=0o700)
+    abbr, _ = abbr_from(run_block(home, XDG_CACHE_HOME=str(weird_cache)))
+    assert abbr == f"{weird_cache}/zsh-abbr-tmp/"
+
+    # Writable dirs (0777, 0775, 0757, 0720, 0702) are rejected and warn only when interactive.
+    for mode in (0o777, 0o775, 0o757, 0o720, 0o702):
+        cache = tmp_path / f"bad_mode_{mode:o}"
+        cache.mkdir(mode=0o700)
+        bad = cache / "zsh-abbr-tmp"
+        bad.mkdir()
+        bad.chmod(mode)
+        quiet = run_block(home, XDG_CACHE_HOME=str(cache))
+        assert abbr_from(quiet) == ("", False)
+        assert quiet.stderr == ""
+        noisy = run_block(home, interactive=True, XDG_CACHE_HOME=str(cache))
+        assert abbr_from(noisy) == ("", False)
+        assert "zsh-abbr skipped" in noisy.stderr
+
+    # Symlink (valid target or dangling) and regular file are rejected.
+    sym_cache = tmp_path / "sym_cache"
+    sym_cache.mkdir(mode=0o700)
+    (sym_cache / "zsh-abbr-tmp").symlink_to(expected_home)
+    assert abbr_from(run_block(home, XDG_CACHE_HOME=str(sym_cache))) == ("", False)
+
+    dangling_cache = tmp_path / "dangling_cache"
+    dangling_cache.mkdir(mode=0o700)
+    (dangling_cache / "zsh-abbr-tmp").symlink_to(tmp_path / "does-not-exist")
+    assert abbr_from(run_block(home, XDG_CACHE_HOME=str(dangling_cache))) == ("", False)
+
+    file_cache = tmp_path / "file_cache"
+    file_cache.mkdir(mode=0o700)
+    (file_cache / "zsh-abbr-tmp").write_text("x")
+    assert abbr_from(run_block(home, XDG_CACHE_HOME=str(file_cache))) == ("", False)
+
+    # Unset XDG_CACHE_HOME and HOME are rejected cleanly.
+    res = run_block(None, interactive=True)
+    assert abbr_from(res) == ("", False)
+    assert "zsh-abbr skipped" in res.stderr
+
+    # Other owner: root-owned / fails the extracted qualifier and XDG_CACHE_HOME=/.
+    if os.getuid() != 0:
+        glob_line = next(line for line in block.splitlines() if "(#qN/Uf:go-w:)" in line).strip()
+        out = subprocess.run(
+            [
+                ZSH,
+                "-f",
+                "-c",
+                f'setopt extended_glob no_glob_subst; dir="/"; {glob_line}; print $#ok',
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        assert out == "0"
+        res = run_block(home, interactive=True, XDG_CACHE_HOME="/")
+        assert abbr_from(res) == ("", False)
+        assert "zsh-abbr skipped" in res.stderr
+
+    # Two shells starting at the same time both succeed with mode 0700.
+    race_cache = tmp_path / "race_cache"
+    race_cache.mkdir(mode=0o700)
+    env = {"HOME": str(home), "PATH": os.environ["PATH"]}
+    cmd = [
+        ZSH,
+        "-f",
+        "-u",
+        "-c",
+        (
+            f"export XDG_CACHE_HOME={shlex.quote(str(race_cache))}\n"
+            'zplug() { print -r -- "ZPLUG:$*"; }\n'
+            f'{block}\nprint -r -- "ABBR=$ABBR_TMPDIR"'
+        ),
+    ]
+    p1 = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    p2 = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    for proc in (p1, p2):
+        stdout, stderr = proc.communicate(timeout=10)
+        assert proc.returncode == 0
+        assert stderr == ""
+        assert f"ABBR={race_cache}/zsh-abbr-tmp/" in stdout.splitlines()
+    assert ((race_cache / "zsh-abbr-tmp").stat().st_mode & 0o777) == 0o700
 
 
 @needs_zsh
