@@ -1,13 +1,13 @@
-# Multi-Track Authoring Playbook (`AUTHORING.md`)
+# Authoring Playbook (`AUTHORING.md`)
 
-> Copy this file to `<repo-root>/AUTHORING.md` (committed), `<repo-root>/.agents/AUTHORING.md` (local/git-excluded), or `~/.agents/author-swarm-repos/<repo-name>.md` (user-level, outside the repo) and fill in the repository-specific rules read by `/authoring`. If omitted, `/authoring` falls back to `SHIPPING.md`, `AGENTS.md`, and `SESSION.md`.
+> Copy this file to `<repo-root>/AUTHORING.md` (committed), `<repo-root>/.agents/AUTHORING.md` (local/git-excluded), or `~/.agents/authoring-repos/<repo-name>.md` (user-level, outside the repo) and fill in the repository-specific rules read by the `authoring` skill. If omitted, the skill falls back to `SHIPPING.md`, `AGENTS.md`, and `SESSION.md`.
 
 ## 1. Repository & Branch Conventions
 
 - **Primary Checkout:** `<absolute-path-or-repo-root>` (must stay clean on `<main|master>`)
 - **Worktree Layout:** `.worktrees/<slug>` (`<= 11` lowercase `[a-z0-9_-]` chars so swarm names like `pre-verifier-<slug>` stay `<= 24` chars)
 - **Branch Naming:** `<user>/<type>/<release-or-slug>` (e.g. `jdoe/feat/v141-topic`)
-- **Default Handoff Mode:** `<stop-at-pr-open | auto-chain-shipping>`
+- **Default Handoff Mode:** `<stop-at-pr-open | continue-with-shipping>`
 - **Branch Tracker / Issue Sync:** `<optional path to BRANCH_TRACKER.md + sync command>`
 - **Non-Interactive PATH (optional):** `<toolchain PATH exports if required by non-interactive shells>`
 
@@ -18,7 +18,7 @@
 - **Frozen Paths (ZERO edits permitted):**
   - `<e.g. backend/legacy_app/**/*.py (pure .sql migrations only)>`
 - **Read-Only Infra / Deploy Rule:**
-  - Never run cloud resource mutations, `terraform apply`, or deploy commands from authoring workers; read-only `terraform validate` and `terraform plan -lock=false -input=false` only.
+  - Never run cloud resource mutations, `terraform apply`, or deploy commands while authoring; read-only `terraform validate` and `terraform plan -lock=false -input=false` only.
 - **Dependency & Generated-File Policy:**
   - `<e.g. Avoid new go.mod / package.json dependencies without explicit approval; regenerate sqlc/OpenAPI via repo recipes instead of hand-editing>`
 
@@ -26,7 +26,7 @@
 
 ## 3. Shared Hot-File Ownership & Merge Order
 
-List files commonly touched by multiple tracks so Phase 0 partitions slices cleanly and sets serial merge order:
+List files commonly touched by multiple tracks so a swarm can split them cleanly and set the serial merge order:
 
 | Hot File / Surface                | Partitioning Rule                                                                                 |
 | :-------------------------------- | :------------------------------------------------------------------------------------------------ |
@@ -36,11 +36,12 @@ List files commonly touched by multiple tracks so Phase 0 partitions slices clea
 
 ---
 
-## 4. Per-Track Verification Matrix (`author` & `pre-verifier`)
+## 4. Verification Matrix Before PR Open
 
 | Touched Paths       | Required Local Verification Before PR Open                                                                        |
 | :------------------ | :---------------------------------------------------------------------------------------------------------------- |
 | `**/*` (all tracks) | `<e.g. just lint>`, `/ponytail-review` (`0` Must fix / Should fix), `/ponytail-debt` (`0` `no-trigger` shortcuts) |
+| Runtime behavior    | E2E gate of the `shipping` skill: `<how to start and use the changed flow locally; web: URL and browser steps>`   |
 | `<backend/**>`      | `<e.g. cd backend && go vet ./... && staticcheck ./... && go test -race -count=1 ./...>`                          |
 | `<bridge/**>`       | `<e.g. just test-bridge-go && just lint-bridge-go && just check-bridge-goldens && just build-bridge-go>`          |
 | `<ui/**>`           | `<e.g. npm run lint && npm test && npx ng build>`                                                                 |

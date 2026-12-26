@@ -98,11 +98,21 @@
   codenames, and emails out of public OSS commits, PR titles/bodies/comments,
   and `no-mistakes --intent` text; if one leaks into a GitHub PR or comment,
   edit it out and delete the old edit revision.
+{{- if .is_cloudtop }}
+- Run `/incremental-squash` before a PR is marked ready, merged or deployed.
 - **Release-scope merge gate:** Only merge PRs/branches that belong to the
   **active/current release milestone** onto `main`/`master`. Hold future-release
   or backlog PRs open on their feature branches even when CI is green and the
   user has already pre-approved / given `LGTM`, unless the user explicitly asks
   to pull that specific PR into the current release.
+{{- else }}
+- Load the `authoring` skill before a change that ends in a PR. Load the
+  `shipping` skill before a PR is opened, marked ready, merged, deployed or
+  cleaned up, and run `/incremental-squash` before that. This applies to an
+  agent that works alone; a swarm is the exception, and the skills say when.
+  If your runtime does not list the skill, read
+  `~/.agents/skills/{authoring,shipping}/SKILL.md`.
+{{- end }}
 {{- if .is_cloudtop }}
 
 {{ include "dot_agents/cloudtop.md.age" | decrypt | trim }}
