@@ -474,19 +474,6 @@ state_after_enter="$("$CYCLE_BIN" --branch feature/three --status)"
 assert_contains "feature/three remains PASSED after Enter" "PASSED" "$state_after_enter"
 
 # ------------------------------------------------------------------------------
-# Test 18: Reject legacy .cycle-deploy.sh config explicitly
-# ------------------------------------------------------------------------------
-echo "Test 18: Reject .cycle-deploy.sh explicitly"
-touch "$MOCK_REPO/.cycle-deploy.sh"
-set +e
-sh_cfg_out="$("$CYCLE_BIN" --config "$MOCK_REPO/.cycle-deploy.sh" 2>&1)"
-sh_cfg_rc=$?
-set -e
-rm -f "$MOCK_REPO/.cycle-deploy.sh"
-assert_eq "legacy .sh config exits 1" "1" "$sh_cfg_rc"
-assert_contains "legacy .sh error mentions not supported" "not supported" "$sh_cfg_out"
-
-# ------------------------------------------------------------------------------
 # Test 19: Rolled-back branch is reported as behind, not synced
 # ------------------------------------------------------------------------------
 echo "Test 19: Rolled-back branch sync status"

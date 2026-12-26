@@ -49,20 +49,6 @@ def initialize_firefox_theme():
 initialize_firefox_theme()
 
 
-# Read a message from stdin and decode it.
-def get_message():
-    raw_length = sys.stdin.buffer.read(4)
-
-    if not raw_length:
-        sys.exit(0)
-    message_length = struct.unpack("=I", raw_length)[0]
-    message = sys.stdin.buffer.read(message_length).decode("utf-8")
-    try:
-        return json.loads(message)
-    except json.JSONDecodeError:
-        sys.exit(1)
-
-
 # Encode a message for transmission, given its content.
 def encode_message(message_content):
     encoded_content = json.dumps(message_content).encode("utf-8")

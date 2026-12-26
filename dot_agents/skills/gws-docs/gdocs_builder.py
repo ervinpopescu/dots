@@ -825,15 +825,6 @@ def extract_inline_formatting(raw_text):
     return clean_text, spans
 
 
-def extract_formatting(raw_text):
-    """
-    Backwards compatibility helper: returns clean_text and bold_ranges list of (start, end).
-    """
-    clean_text, spans = extract_inline_formatting(raw_text)
-    bold_ranges = [(s["start"], s["end"]) for s in spans if s.get("bold")]
-    return clean_text, bold_ranges
-
-
 def is_metadata_line(line):
     clean = line.strip()
     if clean.startswith("- "):
