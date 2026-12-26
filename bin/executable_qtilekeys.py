@@ -133,7 +133,6 @@ def keyslist():
         "XF86AudioPause": "",
         "XF86MonBrightnessUp": " +",
         "XF86MonBrightnessDown": " -",
-        # "Escape": "Esc",
     }
     for row in keyslist:
         for col_index in (0, 1):

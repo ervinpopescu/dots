@@ -6,8 +6,6 @@ import subprocess
 
 import gi
 
-# from time import sleep
-
 gi.require_version("Gtk", "3.0")
 gi.require_version("AppIndicator3", "0.1")
 from gi.repository import AppIndicator3 as appindicator
@@ -22,13 +20,6 @@ class Indicator:
         self.battery_profile = None
         self.vbc()
 
-        _icons_folder = "/usr/share/icons/Papirus-Dark/symbolic/status"
-        # self.filenames = {
-        #     "ic": f"{icons_folder}/power-profile-balanced-symbolic.svg",
-        #     "bs": f"{icons_folder}/power-profile-power-saver-symbolic.svg",
-        #     "ep": f"{icons_folder}/power-profile-performance-symbolic.svg",
-        # }
-        # self.icon_filename: str = self.filenames[self.vp]
         self.icon_filename = os.path.join(
             os.getenv("XDG_DATA_HOME", os.path.join(os.path.expanduser("~/.local/share"))),
             "systray_profile",
@@ -42,8 +33,6 @@ class Indicator:
         self.indicator.set_status(appindicator.IndicatorStatus.ACTIVE)
         self.indicator.set_menu(self.menu())
         self.vpc()
-        # self.change_icon()
-        # self.start_timer()
 
     def vbc(self):
         f = subprocess.check_output("ideapad-perf -vb".split())
@@ -130,8 +119,6 @@ class Indicator:
             stderr=subprocess.DEVNULL,
         )
         self.vpc()
-        # if self.vp == string:
-        #     self.indicator.set_icon_full(self.filenames[string], "")
 
     def change_battery_mode(self, source, string):
         subprocess.call(
@@ -140,16 +127,12 @@ class Indicator:
             stderr=subprocess.DEVNULL,
         )
         self.vbc()
-        # if self.battery_profile == string:
-        #     self.indicator.set_icon_full(self.filenames[string], "")
 
     def change_icon(self):
         initial_vp = self.vp
         self.vpc()
         if initial_vp != self.vp:
-            # self.indicator.set_icon_full(self.filenames[self.vp], "")
             self.indicator.set_menu(self.menu())
-        # for timer
         return True
 
     def start_timer(self):
