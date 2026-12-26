@@ -153,7 +153,7 @@ def _run(args: argparse.Namespace) -> int:
         f"\n\n{SECTION_HEADER}\n\n"
         f"- **Trigger:** {args.reason}\n"
         "- **Approval:** Comment `/approve` or `APPROVED_MERGE` on this PR after "
-        "the `HEAD` commit timestamp (or approve via PR review) so `/ship-swarm` "
+        "the `HEAD` commit timestamp (or approve via PR review) so `/shipping` "
         "can merge.\n"
     )
     new_body = body if SECTION_HEADER in body else body.rstrip() + section

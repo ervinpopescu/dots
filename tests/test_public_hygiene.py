@@ -18,7 +18,7 @@ def test_repo_passes_public_hygiene_scan() -> None:
 
 
 def test_path_policy_blocks_unapproved_skills_and_plaintext_secrets() -> None:
-    assert hygiene.check_path_policy("dot_agents/skills/author-swarm/SKILL.md") == []
+    assert hygiene.check_path_policy("dot_agents/skills/authoring/SKILL.md") == []
     assert hygiene.check_path_policy("dot_agents/skills/ebook-pipeline/SKILL.md") == []
     assert hygiene.check_path_policy("dot_agents/skills/grill-me/SKILL.md") == []
     assert hygiene.check_path_policy("dot_agents/skills/gws-docs/SKILL.md") == []
@@ -26,7 +26,7 @@ def test_path_policy_blocks_unapproved_skills_and_plaintext_secrets() -> None:
     assert hygiene.check_path_policy("dot_agents/skills/learn/SKILL.md") == []
     assert hygiene.check_path_policy("dot_agents/skills/local-image-gen/SKILL.md") == []
     assert hygiene.check_path_policy("dot_agents/skills/session-audit/SKILL.md") == []
-    assert hygiene.check_path_policy("dot_agents/skills/ship-swarm/SKILL.md") == []
+    assert hygiene.check_path_policy("dot_agents/skills/shipping/SKILL.md") == []
 
     bad_skill = hygiene.check_path_policy("dot_agents/skills/internal-only-skill/SKILL.md")
     assert bad_skill and "unapproved skill" in bad_skill[0]

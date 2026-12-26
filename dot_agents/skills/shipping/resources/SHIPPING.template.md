@@ -1,6 +1,6 @@
 # Shipping & Verification Playbook (`SHIPPING.md`)
 
-> Copy this file to `<repo-root>/SHIPPING.md` (committed), `<repo-root>/.agents/SHIPPING.md` (local/git-excluded), or `~/.agents/ship-swarm-repos/<repo-name>.md` (user-level, outside the repo) and fill in the repository-specific commands and rules read by `/ship-swarm`.
+> Copy this file to `<repo-root>/SHIPPING.md` (committed), `<repo-root>/.agents/SHIPPING.md` (local/git-excluded), or `~/.agents/ship-swarm-repos/<repo-name>.md` (user-level, outside the repo) and fill in the repository-specific commands and rules read by `/shipping`.
 
 ## 1. Repository & Worktree Topology
 
@@ -47,7 +47,7 @@
   - Create / Update PR: `gh pr create` / `gh pr edit <id>`
   - Inspect CI Checks: `gh pr checks <id>`
   - Merge PR: `gh pr merge <id> --merge`
-- **Human-Review Stamp Args (`<STAMP_ARGS>` for `ship-swarm/scripts/stamp_human_review.py`):** `<e.g. --cli-arg=--repo=OWNER/REPO or empty when default gh repo context suffices>`
+- **Human-Review Stamp Args (`<STAMP_ARGS>` for `shipping/scripts/stamp_human_review.py`):** `<e.g. --cli-arg=--repo=OWNER/REPO or empty when default gh repo context suffices>`
 - **Interactive Confirmation & Execution Policy:**
   - Present a single upfront interactive prompt at Phase 0 summarizing the target branch(es) and planned stages (including whether optional `no-mistakes` is enabled or skipped). After upfront confirmation, execute confirmed stages smoothly without per-step interruptions, stopping only for genuine blockers or the Human-Review Merge Gate. Use the runtime's native interactive confirmation prompt when available.
 - **Required CI Checks (must pass `SUCCESS` on final squashed `HEAD` SHA):**
