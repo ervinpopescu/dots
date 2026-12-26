@@ -160,7 +160,6 @@ let
 
   serverBinEntries = [
     "notify-alert.sh"
-    "retire-solux-service.sh"
     "systemd-notify-failure.sh"
   ];
 
