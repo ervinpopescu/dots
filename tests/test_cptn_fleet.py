@@ -190,16 +190,18 @@ def test_five_pool_routing_and_expiring_5h_priority():
 def test_tight_pool_demoted_and_codex_continue_vs_start():
     q = _base_quota()
     q["agy"]["windows"]["gemini_weekly"] = 23  # within 5 pts of 20% stop
-    q["codex"]["windows"]["five_hour"] = 45  # >= 30 continue, < 60 start (not expiring)
+    q["codex"]["windows"]["five_hour"] = 35  # > 30 continue, < 40 start (not expiring)
     pools = FM.evaluate_pools(q)
 
     assert pools["codex"]["healthy"] is False
     assert pools["codex"]["continue_ok"] is True
+    assert pools["codex"]["stop_limit"]["start_five_hour"] == 40
+    assert pools["codex"]["stop_limit"]["five_hour"] == 30
     routing = FM.build_routing(pools)
     assert routing["local"]["hard_code"][0]["pool"] == "google"
     assert routing["local"]["review"][0]["pool"] == "google"
 
-    # Running codex thread at 45% 5h is NOT a stop-limit breach because continue_ok is True.
+    # Running codex thread at 35% 5h is NOT a stop-limit breach because continue_ok is True.
     hosts_data = {
         "local": {
             "threads": [
@@ -214,6 +216,145 @@ def test_tight_pool_demoted_and_codex_continue_vs_start():
         }
     }
     assert FM.find_stop_limit_breaches(hosts_data, pools) == []
+
+    # At 40% 5h, Codex starts new work again.
+    q["codex"]["windows"]["five_hour"] = 40
+    assert FM.evaluate_pools(q)["codex"]["healthy"] is True
+
+
+def test_claude_low_5h_and_last_30m_no_floor():
+    q = _base_quota()
+    q["claude"]["windows"] = {"five_hour": 12, "seven_day": 50}
+    q["claude"]["minutesToReset"] = {"five_hour": 120, "seven_day": 600}
+    p_mid = FM.evaluate_pools(q)["claude"]
+    assert p_mid["healthy"] is False  # < 15% start
+    assert p_mid["continue_ok"] is True  # > 10% stop
+    assert p_mid["stop_limit"]["five_hour"] == 10
+    assert p_mid["stop_limit"]["start_five_hour"] == 15
+    assert p_mid["weekly_min_to_reset"] == 600
+
+    # At 10% 5h outside the last 30m, running Claude work breaches the stop limit.
+    q["claude"]["windows"]["five_hour"] = 10
+    p_stop = FM.evaluate_pools(q)
+    assert p_stop["claude"]["continue_ok"] is False
+    hosts_data = {
+        "local": {
+            "threads": [
+                {
+                    "threadId": "c-run",
+                    "title": "Claude task",
+                    "provider": "claudeAgent",
+                    "model": "claude-opus-5-6",
+                    "status": "running",
+                }
+            ]
+        }
+    }
+    assert [b["threadId"] for b in FM.find_stop_limit_breaches(hosts_data, p_stop)] == ["c-run"]
+
+    # In the last 30m before reset, no floor blocks running work and start allows > 3%.
+    q["claude"]["windows"]["five_hour"] = 5
+    q["claude"]["minutesToReset"]["five_hour"] = 25
+    p_last = FM.evaluate_pools(q)["claude"]
+    assert p_last["continue_ok"] is True
+    assert p_last["healthy"] is True
+    assert p_last["stop_limit"]["five_hour"] == 0
+    assert p_last["expiring_5h"] is True
+    assert FM.find_stop_limit_breaches(hosts_data, {"claude": p_last}) == []
+
+    # Weekly floor (40%) still blocks Claude even in the last 30m.
+    q["claude"]["windows"]["seven_day"] = 40
+    p_wk = FM.evaluate_pools(q)["claude"]
+    assert p_wk["continue_ok"] is False
+    assert p_wk["healthy"] is False
+
+
+def test_google_host_start_and_stop_limits_configurable(tmp_path: pathlib.Path, monkeypatch):
+    hosts = [
+        {"name": "host_a", "type": "local"},
+        {"name": "host_b", "type": "ssh", "target": "ops@host-b.example"},
+    ]
+    q = _base_quota()
+    q["google"].update(
+        {
+            "spent_usd": 52.0,
+            "day_usd": 100.0,
+            "spent_by_host": {"host_a": 40.0, "host_b": 12.0},
+            "spend_complete": True,
+        }
+    )
+    pools = FM.evaluate_pools(q)
+    assert pools["google"]["healthy"] is True
+    assert pools["google"]["max_concurrent"] == 3
+    assert pools["google"]["stop_limit"]["pct"] == 5
+
+    # host_a hit the $40 start limit: no new Google worker on host_a, host_b stays open.
+    routing = FM.build_routing(pools, hosts=hosts)
+    assert all(c["pool"] != "google" for c in routing["host_a"]["easy_code"])
+    assert any(c["pool"] == "google" for c in routing["host_b"]["easy_code"])
+
+    # Running worker on host_a at $40 (< $46 stop) is NOT a breach yet.
+    running_hosts = {
+        "host_a": {
+            "threads": [
+                {
+                    "threadId": "g-a",
+                    "title": "Google work A",
+                    "provider": "pi",
+                    "model": "google/gemini-helium",
+                    "status": "running",
+                }
+            ]
+        },
+        "host_b": {
+            "threads": [
+                {
+                    "threadId": "g-b",
+                    "title": "Google work B",
+                    "provider": "pi",
+                    "model": "google/gemini-helium",
+                    "status": "running",
+                }
+            ]
+        },
+    }
+    assert FM.find_stop_limit_breaches(running_hosts, pools) == []
+
+    # At $46 host spend, host_a breaches the stop limit while host_b does not.
+    q["google"]["spent_by_host"]["host_a"] = 46.0
+    pools_stop = FM.evaluate_pools(q)
+    assert [b["threadId"] for b in FM.find_stop_limit_breaches(running_hosts, pools_stop)] == [
+        "g-a"
+    ]
+
+    # Custom host limits via config / env vars override defaults.
+    cfg_path = tmp_path / "fleet.json"
+    cfg_path.write_text(
+        json.dumps({"googleHostStartUsd": 30.0, "googleHostStopUsd": 35.0}),
+        encoding="utf-8",
+    )
+    cfg = FM.load_config(cfg_path)
+    assert cfg["googleHostStartUsd"] == 30.0
+    assert cfg["googleHostStopUsd"] == 35.0
+
+    monkeypatch.setenv("CPTN_FLEET_GOOGLE_HOST_START_USD", "25")
+    monkeypatch.setenv("CPTN_FLEET_GOOGLE_HOST_STOP_USD", "32")
+    cfg_env = FM.load_config(cfg_path)
+    assert cfg_env["googleHostStartUsd"] == 25.0
+    assert cfg_env["googleHostStopUsd"] == 32.0
+
+    # Total spend between start ($88) and stop ($95) pauses new starts without breaching.
+    q["google"].update({"spent_usd": 90.0, "spent_by_host": {"host_a": 45.0, "host_b": 45.0}})
+    pools_mid = FM.evaluate_pools(q)
+    assert pools_mid["google"]["healthy"] is False
+    assert pools_mid["google"]["continue_ok"] is True
+    assert FM.find_stop_limit_breaches(running_hosts, pools_mid) == []
+
+    # Missing host spend blocks new starts while preserving continue_ok.
+    q["google"].update({"spent_usd": 20.0, "spend_complete": False})
+    pools_inc = FM.evaluate_pools(q)
+    assert pools_inc["google"]["healthy"] is False
+    assert pools_inc["google"]["continue_ok"] is True
 
 
 # --- fleet-monitor: per-model Google Pi 429 isolation ---
@@ -676,7 +817,7 @@ def test_mirage_inbox_diff_peek_and_updates(tmp_path: pathlib.Path):
     assert len(d3["caseUpdates"]) == 1
     assert d3["caseUpdates"][0]["newItems"] == 1
     rendered_case = RH.render_html({"mirageInbox": d3})
-    assert "CASE:" in rendered_case
+    assert "Case updated:" in rendered_case
     assert "Case 101" in rendered_case
 
     # Missing inbox data reports error cleanly.
@@ -752,9 +893,9 @@ def test_render_html_empty_and_full_and_xss(tmp_path: pathlib.Path):
     empty = RH.render_html({}, now=datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc))
     assert "<!doctype html>" in empty.lower()
     assert 'name="viewport"' in empty
-    assert "@media (max-width: 639px)" in empty
-    assert "No active workers right now." in empty
-    assert "0 NEW (0 tracked)" in empty
+    assert "@media(max-width:640px)" in empty
+    assert "No workers run now." in empty
+    assert "No new messages or consults." in empty
 
     # Ensure XSS payloads in every dynamic field are escaped or rejected.
     xss_title = '<script>alert("t")</script>'
@@ -763,7 +904,7 @@ def test_render_html_empty_and_full_and_xss(tmp_path: pathlib.Path):
         "## Bold Goals\n"
         "| # | Project | Host | State | Thread |\n"
         "| - | - | - | - | - |\n"
-        "| 1 | demo-app | local | ready-for-captain: PR #12 | t1 |\n"
+        "| 1 | demo-app | local | pr-open: ready-to-merge, PR #12 | t1 |\n"
         '| 2 | bad"repo | local | <script>:oops | t2 |\n'
     )
     monitor = {
@@ -807,6 +948,7 @@ def test_render_html_empty_and_full_and_xss(tmp_path: pathlib.Path):
                 "healthy": True,
                 "pct": 62,
                 "spent_usd": 18.5,
+                "day_usd": 100.0,
                 "cache_pct": 93.1,
                 "model_cooldowns": {"gemini-4-neon": {"minutes_to_reset": 1340}},
                 "models": {
@@ -847,8 +989,9 @@ def test_render_html_empty_and_full_and_xss(tmp_path: pathlib.Path):
     assert "javascript:alert(1)" not in full
     assert "&lt;script&gt;alert(&quot;t&quot;)&lt;/script&gt;" in full
     assert "https://github.com/example-owner/demo-app/pull/12" in full
-    assert "PARTIAL" in full
-    assert "held: 4-neon 22h" in full
+    assert "Takes new work (partial)" in full
+    assert "4-neon used up (22h)" in full
+    assert "$18.50 of $100 spent today" in full
     assert "https://example.invalid/report" in full
 
     # CLI writes output HTML and cache JSON.
@@ -871,6 +1014,87 @@ def test_render_html_empty_and_full_and_xss(tmp_path: pathlib.Path):
     assert rc == 0
     assert out_path.is_file()
     assert cache_path.is_file()
+
+
+def test_render_html_all_sections_visible_on_open():
+    queue_md = (
+        "## Bold Goals\n"
+        "| # | Project | Host | State | Thread |\n"
+        "| - | - | - | - | - |\n"
+        "| 1 | alpha | host_a | pr-open [fixes-queued]: PR #11 (draft). Fix bug. | t1 |\n"
+        "| 2 | beta | host_a | pr-open [ready-for-recheck]: PR #12. Recheck. | t2 |\n"
+        "| 3 | gamma | host_b | pr-open: PR #13. First review. | t3 |\n"
+        "| 4 | delta | host_b | pr-open [hold]: PR #14. Waiting. | t4 |\n"
+        "| 5 | epsilon | host_a | paused: Next sprint. | t5 |\n"
+        "| 6 | zeta | host_b | merged: PR #15, not deployed. | t6 |\n"
+        "| 7 | eta | host_a | done: Shipped. | t7 |\n"
+        "| 8 | theta | host_a | pr-open: ready-to-merge, PR #16. | t8 |\n"
+    )
+    monitor = {
+        "pools": {
+            "codex": {
+                "healthy": False,
+                "five_hour": 25,
+                "weekly": 50,
+                "five_hour_min_to_reset": 40,
+            },
+            "claude": {
+                "healthy": False,
+                "five_hour": 8,
+                "weekly": 45,
+                "five_hour_min_to_reset": 90,
+            },
+            "agy_gemini": {
+                "healthy": False,
+                "five_hour": 15,
+                "weekly": 15,
+                "weekly_min_to_reset": 300,
+            },
+            "agy_claude": {
+                "healthy": False,
+                "five_hour": 20,
+                "weekly": 20,
+                "five_hour_min_to_reset": 120,
+            },
+            "google": {
+                "healthy": False,
+                "pct": 4,
+                "spent_usd": 96.0,
+                "day_usd": 100.0,
+                "min_to_reset": 200,
+                "blocked_models": {"gemini-4-neon": "2026-12-27T08:00:00+00:00"},
+            },
+        },
+        "routing": {
+            "host_a": {"easy_code": [{"pool": "google", "model": "google/gemini-helium"}]}
+        },
+    }
+    page = RH.render_html(
+        monitor,
+        queue_md=queue_md,
+        repo_owner="example-owner",
+        tz_name="UTC",
+        now=datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc),
+    )
+    # Every section is rendered directly open with no <details> wrappers.
+    assert "<details" not in page
+    assert "<summary" not in page
+    for heading in (
+        "Ready to merge",
+        "Merged, not live",
+        "Quota left",
+        "Fixes to make",
+        "Fixed, review checks again",
+        "Waiting for the first review",
+        "On hold",
+        "Paused or not started",
+        "Finished",
+        "Next model for each task",
+    ):
+        assert heading in page
+    assert "All quotas are at their stop limits. They reset in this order:" in page
+    assert "4-neon used up until Sun 08:00" in page
+    assert "<p>, not deployed" not in page
 
 
 # --- thread-usage ---

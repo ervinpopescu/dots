@@ -29,7 +29,24 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 
 EXPIRING_5H_MINUTES = 90
-DEFAULT_GOOGLE_DAILY_USD = 50.0
+# Claude: unused 5-hour quota is lost at reset, so the floor is low and drops
+# in the last 30 minutes before reset.
+CLAUDE_5H_STOP = 10
+CLAUDE_5H_START = 15
+CLAUDE_5H_NO_FLOOR_MINUTES = 30
+CLAUDE_WEEKLY_STOP = 40
+# Codex: keep 5-hour headroom for reviews before starting new coding work.
+CODEX_5H_STOP = 30
+CODEX_5H_START = 40
+CODEX_5H_EXPIRING_START = 35
+CODEX_WEEKLY_STOP = 30
+# Paid Google: combined daily budget across hosts, plus per-host limits so
+# a running worker can commit and push before a single-host hard cap stops it.
+DEFAULT_GOOGLE_DAILY_USD = 100.0
+DEFAULT_GOOGLE_START_USD = 88.0
+DEFAULT_GOOGLE_STOP_USD = 95.0
+DEFAULT_GOOGLE_HOST_START_USD = 40.0
+DEFAULT_GOOGLE_HOST_STOP_USD = 46.0
 DEFAULT_GOOGLE_RPD = 10000
 DEFAULT_GOOGLE_MODELS = ("gemini-4-neon", "gemini-helium")
 DEFAULT_429_COOLDOWN_SECS = 600
@@ -323,6 +340,36 @@ def load_config(config_path: str | pathlib.Path | None = None) -> dict:
     if exclude_env.strip():
         exclude_ids.extend(part.strip() for part in exclude_env.split(",") if part.strip())
 
+    def _opt_float(env_key: str, data_key: str) -> float | None:
+        raw = os.environ.get(env_key)
+        if raw is None or raw == "":
+            raw = data.get(data_key)
+        return float(raw) if raw not in (None, "") else None
+
+    google_daily = _opt_float("GOOGLE_DAILY_USD", "googleDailyUsd")
+    if google_daily is None:
+        google_daily = DEFAULT_GOOGLE_DAILY_USD
+    google_start = _opt_float("CPTN_FLEET_GOOGLE_START_USD", "googleStartUsd")
+    if google_start is None:
+        google_start = (
+            DEFAULT_GOOGLE_START_USD
+            if google_daily == DEFAULT_GOOGLE_DAILY_USD
+            else round(google_daily * 0.88, 2)
+        )
+    google_stop = _opt_float("CPTN_FLEET_GOOGLE_STOP_USD", "googleStopUsd")
+    if google_stop is None:
+        google_stop = (
+            DEFAULT_GOOGLE_STOP_USD
+            if google_daily == DEFAULT_GOOGLE_DAILY_USD
+            else round(google_daily * 0.95, 2)
+        )
+    google_host_start = _opt_float("CPTN_FLEET_GOOGLE_HOST_START_USD", "googleHostStartUsd")
+    if google_host_start is None:
+        google_host_start = DEFAULT_GOOGLE_HOST_START_USD
+    google_host_stop = _opt_float("CPTN_FLEET_GOOGLE_HOST_STOP_USD", "googleHostStopUsd")
+    if google_host_stop is None:
+        google_host_stop = DEFAULT_GOOGLE_HOST_STOP_USD
+
     return {
         "hosts": hosts,
         "inboxHost": data.get("inboxHost") or "",
@@ -342,11 +389,11 @@ def load_config(config_path: str | pathlib.Path | None = None) -> dict:
             or data.get("googleAuthPath")
             or "~/.pi/agent/auth.json"
         ).expanduser(),
-        "googleDailyUsd": float(
-            os.environ.get("GOOGLE_DAILY_USD")
-            or data.get("googleDailyUsd")
-            or DEFAULT_GOOGLE_DAILY_USD
-        ),
+        "googleDailyUsd": google_daily,
+        "googleStartUsd": google_start,
+        "googleStopUsd": google_stop,
+        "googleHostStartUsd": google_host_start,
+        "googleHostStopUsd": google_host_stop,
         "googleRpd": int(
             float(os.environ.get("GOOGLE_RPD") or data.get("googleRpd") or DEFAULT_GOOGLE_RPD)
         ),
@@ -769,6 +816,9 @@ def aggregate_google_quota(
     auth_path: pathlib.Path | None = None,
     *,
     daily_usd: float = DEFAULT_GOOGLE_DAILY_USD,
+    start_usd: float | None = None,
+    stop_usd: float | None = None,
+    spent_by_host: dict[str, float | None] | None = None,
     rpd: int = DEFAULT_GOOGLE_RPD,
     known_models: tuple[str, ...] = DEFAULT_GOOGLE_MODELS,
     env: dict | None = None,
@@ -778,6 +828,29 @@ def aggregate_google_quota(
     now_dt = now or datetime.now(timezone.utc)
     now_ts = now_dt.timestamp()
     key_ok = has_google_key(auth_path=auth_path, env=env)
+    eff_start_usd = (
+        float(start_usd)
+        if start_usd is not None
+        else (
+            DEFAULT_GOOGLE_START_USD
+            if daily_usd == DEFAULT_GOOGLE_DAILY_USD
+            else round(daily_usd * 0.88, 2)
+        )
+    )
+    eff_stop_usd = (
+        float(stop_usd)
+        if stop_usd is not None
+        else (
+            DEFAULT_GOOGLE_STOP_USD
+            if daily_usd == DEFAULT_GOOGLE_DAILY_USD
+            else round(daily_usd * 0.95, 2)
+        )
+    )
+    spend_complete = (
+        bool(spent_by_host) and all(v is not None for v in spent_by_host.values())
+        if spent_by_host is not None
+        else True
+    )
 
     reqs = 0
     spent = 0.0
@@ -854,11 +927,13 @@ def aggregate_google_quota(
 
     models_status: dict[str, dict] = {}
     all_models = sorted(set(known_models) | set(model_cooldowns.keys()))
+    rpd_ok = rpd <= 0 or reqs < rpd
+    spend_start_ok = spend_complete and spent < eff_start_usd and rpd_ok
     for model in all_models:
         cd = model_cooldowns.get(model)
         blocked = bool(active_unscoped) or (cd is not None)
         entry: dict = {
-            "healthy": bool(key_ok) and not blocked and budget_pct > 20,
+            "healthy": bool(key_ok) and not blocked and spend_start_ok,
             "blocked": blocked,
             "pct": None if not key_ok else (0 if blocked else budget_pct),
         }
@@ -892,6 +967,11 @@ def aggregate_google_quota(
         "budget_pct": budget_pct if key_ok else None,
         "reqs": reqs,
         "spent_usd": round(spent, 2),
+        "day_usd": round(daily_usd, 2),
+        "start_usd": round(eff_start_usd, 2),
+        "stop_usd": round(eff_stop_usd, 2),
+        "spent_by_host": dict(spent_by_host) if spent_by_host is not None else None,
+        "spend_complete": spend_complete,
         "cache_pct": round(100.0 * cache_read / prompt_tokens, 1) if prompt_tokens else None,
         "recent_429": bool(active_unscoped) or bool(model_cooldowns),
         "unscoped_429": bool(active_unscoped),
@@ -928,6 +1008,7 @@ def read_quota(
     cfg: dict,
     *,
     google_summaries: list[dict] | None = None,
+    spent_by_host: dict[str, float | None] | None = None,
     now: datetime | None = None,
 ) -> dict:
     now_dt = now or datetime.now(timezone.utc)
@@ -936,6 +1017,9 @@ def read_quota(
             google_summaries,
             auth_path=cfg["googleAuthPath"],
             daily_usd=cfg["googleDailyUsd"],
+            start_usd=cfg.get("googleStartUsd"),
+            stop_usd=cfg.get("googleStopUsd"),
+            spent_by_host=spent_by_host,
             rpd=cfg["googleRpd"],
             known_models=cfg["googleModels"],
             now=now_dt,
@@ -994,23 +1078,47 @@ def read_quota(
     return out
 
 
-def _google_model_healthy(google_pool: dict, model: str) -> bool:
+def _google_model_routable(google_pool: dict, model: str) -> bool:
     if not google_pool.get("key_ok", False):
         return False
     if google_pool.get("unscoped_429"):
         return False
-    pct = google_pool.get("budget_pct", google_pool.get("pct"))
-    if pct is None or pct <= 20:
+    bare = _bare_model(model)
+    if bare in (google_pool.get("blocked_models") or {}):
+        return False
+    if bare in (google_pool.get("model_cooldowns") or {}):
+        return False
+    models = google_pool.get("models") or {}
+    return not (bare in models and models[bare].get("blocked"))
+
+
+def _google_model_healthy(google_pool: dict, model: str) -> bool:
+    if not _google_model_routable(google_pool, model):
+        return False
+    if not google_pool.get("healthy", False):
         return False
     bare = _bare_model(model)
     models = google_pool.get("models") or {}
     if bare in models:
         return bool(models[bare].get("healthy"))
-    cooldowns = google_pool.get("model_cooldowns") or {}
-    return bare not in cooldowns
+    return True
 
 
-def evaluate_pools(quota: dict) -> dict:
+def _google_host_spent(info: dict, host_name: str) -> float:
+    return float((info.get("spent_by_host") or {}).get(host_name) or 0.0)
+
+
+def evaluate_pools(
+    quota: dict,
+    *,
+    google_daily_usd: float | None = None,
+    google_start_usd: float | None = None,
+    google_stop_usd: float | None = None,
+    google_host_start_usd: float | None = None,
+    google_host_stop_usd: float | None = None,
+    now: datetime | None = None,
+) -> dict:
+    now_dt = now or datetime.now(timezone.utc)
     pools: dict = {}
 
     # 1. Claude Pro
@@ -1019,19 +1127,35 @@ def evaluate_pools(quota: dict) -> dict:
     cl_m = cl.get("minutesToReset") or {}
     cl_5h = _num_int(cl_w.get("five_hour"))
     cl_wk = _num_int(cl_w.get("seven_day"))
-    cl_healthy = (cl_5h is not None and cl_5h > 30) and (cl_wk is not None and cl_wk > 40)
+    cl_last_minutes = (
+        cl_m.get("five_hour") is not None and cl_m["five_hour"] <= CLAUDE_5H_NO_FLOOR_MINUTES
+    )
+    cl_week_ok = cl_wk is not None and cl_wk > CLAUDE_WEEKLY_STOP
+    cl_continue_ok = (
+        cl_week_ok and cl_5h is not None and (cl_5h > CLAUDE_5H_STOP or cl_last_minutes)
+    )
+    cl_start_ok = (
+        cl_week_ok
+        and cl_5h is not None
+        and (cl_5h >= CLAUDE_5H_START or (cl_last_minutes and cl_5h > 3))
+    )
     cl_expiring = (
-        cl_healthy
-        and (cl_5h is not None and cl_5h >= 35)
+        cl_start_ok
         and cl_m.get("five_hour") is not None
         and cl_m["five_hour"] <= EXPIRING_5H_MINUTES
     )
     pools["claude"] = {
-        "healthy": cl_healthy,
+        "healthy": cl_start_ok,
+        "continue_ok": cl_continue_ok,
         "five_hour": cl_5h,
         "weekly": cl_wk,
-        "stop_limit": {"five_hour": 30, "weekly": 40},
+        "stop_limit": {
+            "five_hour": 0 if cl_last_minutes else CLAUDE_5H_STOP,
+            "weekly": CLAUDE_WEEKLY_STOP,
+            "start_five_hour": 3 if cl_last_minutes else CLAUDE_5H_START,
+        },
         "five_hour_min_to_reset": cl_m.get("five_hour"),
+        "weekly_min_to_reset": cl_m.get("seven_day"),
         "expiring_5h": cl_expiring,
         "max_concurrent": 1,
         "stale": bool(cl.get("stale")),
@@ -1045,26 +1169,29 @@ def evaluate_pools(quota: dict) -> dict:
     cx_wk = _num_int(cx_w.get("weekly"))
     cx_min = cx_m.get("five_hour")
     cx_expiring = (
-        (cx_5h is not None and cx_5h > 35)
-        and (cx_wk is not None and cx_wk > 30)
+        (cx_5h is not None and cx_5h > CODEX_5H_EXPIRING_START)
+        and (cx_wk is not None and cx_wk > CODEX_WEEKLY_STOP)
         and (cx_min is not None and cx_min <= EXPIRING_5H_MINUTES)
     )
-    cx_start_ok = ((cx_5h is not None and cx_5h >= 60) or cx_expiring) and (
-        cx_wk is not None and cx_wk > 30
+    cx_start_ok = ((cx_5h is not None and cx_5h >= CODEX_5H_START) or cx_expiring) and (
+        cx_wk is not None and cx_wk > CODEX_WEEKLY_STOP
     )
-    cx_continue_ok = (cx_5h is not None and cx_5h > 30) and (cx_wk is not None and cx_wk > 30)
+    cx_continue_ok = (cx_5h is not None and cx_5h > CODEX_5H_STOP) and (
+        cx_wk is not None and cx_wk > CODEX_WEEKLY_STOP
+    )
     pools["codex"] = {
         "healthy": cx_start_ok,
         "continue_ok": cx_continue_ok,
         "five_hour": cx_5h,
         "weekly": cx_wk,
         "stop_limit": {
-            "five_hour": 30,
-            "weekly": 30,
-            "start_five_hour": 60,
-            "expiring_start_five_hour": 35,
+            "five_hour": CODEX_5H_STOP,
+            "weekly": CODEX_WEEKLY_STOP,
+            "start_five_hour": CODEX_5H_START,
+            "expiring_start_five_hour": CODEX_5H_EXPIRING_START,
         },
         "five_hour_min_to_reset": cx_min,
+        "weekly_min_to_reset": cx_m.get("weekly"),
         "expiring_5h": cx_expiring,
         "max_concurrent": 1,
         "stale": bool(cx.get("stale")),
@@ -1111,65 +1238,159 @@ def evaluate_pools(quota: dict) -> dict:
         "weekly": ac_wk,
         "stop_limit": {"five_hour": 30, "weekly": 30},
         "five_hour_min_to_reset": agy_m.get("claude_gpt_5h"),
+        "weekly_min_to_reset": agy_m.get("claude_gpt_weekly"),
         "expiring_5h": ac_expiring,
         "max_concurrent": 1,
         "single_thread_only": True,
         "stale": bool(agy.get("stale")),
     }
 
-    # 5. Pi Google API (with per-model 429 isolation)
+    # 5. Pi Google API (with per-model 429 isolation and per-host spend caps)
     g = quota.get("google") or {}
+    g_day_usd = float(
+        google_daily_usd
+        if google_daily_usd is not None
+        else (g.get("day_usd") if g.get("day_usd") is not None else DEFAULT_GOOGLE_DAILY_USD)
+    )
+    g_start_usd = float(
+        google_start_usd
+        if google_start_usd is not None
+        else (
+            g.get("start_usd")
+            if g.get("start_usd") is not None
+            else (
+                DEFAULT_GOOGLE_START_USD
+                if g_day_usd == DEFAULT_GOOGLE_DAILY_USD
+                else round(g_day_usd * 0.88, 2)
+            )
+        )
+    )
+    g_stop_usd = float(
+        google_stop_usd
+        if google_stop_usd is not None
+        else (
+            g.get("stop_usd")
+            if g.get("stop_usd") is not None
+            else (
+                DEFAULT_GOOGLE_STOP_USD
+                if g_day_usd == DEFAULT_GOOGLE_DAILY_USD
+                else round(g_day_usd * 0.95, 2)
+            )
+        )
+    )
+    g_host_start_usd = float(
+        google_host_start_usd
+        if google_host_start_usd is not None
+        else (
+            g.get("host_start_usd")
+            if g.get("host_start_usd") is not None
+            else DEFAULT_GOOGLE_HOST_START_USD
+        )
+    )
+    g_host_stop_usd = float(
+        google_host_stop_usd
+        if google_host_stop_usd is not None
+        else (
+            g.get("host_stop_usd")
+            if g.get("host_stop_usd") is not None
+            else DEFAULT_GOOGLE_HOST_STOP_USD
+        )
+    )
     g_key_ok = bool(g.get("key_ok"))
     g_unscoped = bool(g.get("unscoped_429"))
     g_models = g.get("models") or {}
     g_cooldowns = g.get("model_cooldowns") or {}
+    g_blocked_models = g.get("blocked_models") or {}
     g_pct = _num_int(g.get("pct"))
     g_budget_pct = _num_int(g.get("budget_pct"))
     if g_budget_pct is None:
         g_budget_pct = g_pct
     # Legacy callers may pass only recent_429=True without per-model cooldowns.
-    legacy_global_429 = bool(g.get("recent_429")) and not g_cooldowns and not g_models
+    legacy_global_429 = (
+        bool(g.get("recent_429")) and not g_cooldowns and not g_models and not g_blocked_models
+    )
     if legacy_global_429:
         g_unscoped = True
-    any_model_healthy = (
-        any(bool(info.get("healthy")) for info in g_models.values()) if g_models else True
-    )
+    g_spent = _number(g.get("spent_usd"))
+    g_spend_complete = bool(g.get("spend_complete", True))
+    g_rpd_ok = g_budget_pct is None or g_budget_pct > 0
+    if g_models:
+        any_model_healthy = any(not bool(info.get("blocked")) for info in g_models.values())
+    else:
+        any_model_healthy = "gemini-helium" not in g_blocked_models
     g_healthy = (
         g_key_ok
+        and g_spend_complete
         and not g_unscoped
-        and (g_budget_pct is not None and g_budget_pct > 20)
+        and g_spent < g_start_usd
+        and g_rpd_ok
         and any_model_healthy
     )
+    g_continue = g_key_ok and not g_unscoped and g_spent < g_stop_usd and g_rpd_ok
     healthy_models = (
         [m for m, info in sorted(g_models.items()) if info.get("healthy")]
         if g_models
         else list(g.get("healthy_models") or [])
     )
+    stop_pct = max(0, int(100 - 100 * g_stop_usd / g_day_usd)) if g_day_usd > 0 else 0
+    g_min = 24 * 60 - (now_dt.hour * 60 + now_dt.minute)
     pools["google"] = {
         "healthy": g_healthy,
+        "continue_ok": g_continue,
         "key_ok": g_key_ok,
         "pct": 0 if (g_key_ok and g_unscoped) else g_budget_pct,
         "budget_pct": g_budget_pct,
         "reqs": g.get("reqs", 0),
-        "spent_usd": g.get("spent_usd", 0.0),
+        "spent_usd": round(g_spent, 2),
+        "day_usd": round(g_day_usd, 2),
+        "start_usd": round(g_start_usd, 2),
+        "stop_usd": round(g_stop_usd, 2),
+        "host_start_usd": round(g_host_start_usd, 2),
+        "host_stop_usd": round(g_host_stop_usd, 2),
+        "spent_by_host": g.get("spent_by_host"),
+        "spend_complete": g_spend_complete,
         "cache_pct": g.get("cache_pct"),
-        "recent_429": bool(g.get("recent_429")) or bool(g_cooldowns) or g_unscoped,
+        "recent_429": bool(g.get("recent_429"))
+        or bool(g_cooldowns)
+        or bool(g_blocked_models)
+        or g_unscoped,
         "unscoped_429": g_unscoped,
         "model_cooldowns": g_cooldowns,
+        "blocked_models": g_blocked_models,
         "models": g_models,
         "healthy_models": healthy_models,
-        "stop_limit": {"pct": 20},
+        "stop_limit": {"pct": stop_pct},
+        "min_to_reset": g_min,
         "expiring_5h": False,
-        "max_concurrent": 2,
+        "max_concurrent": 3,
     }
 
     return pools
 
 
-def _candidate(pool: str, host: dict, task_class: str, pools: dict) -> dict | None:
+def _candidate(
+    pool: str,
+    host: dict,
+    task_class: str,
+    pools: dict,
+    *,
+    google_host_start_usd: float | None = None,
+) -> dict | None:
     info = pools.get(pool) or {}
     if not info.get("healthy"):
         return None
+    if pool == "google":
+        h_start = (
+            float(google_host_start_usd)
+            if google_host_start_usd is not None
+            else float(
+                info.get("host_start_usd")
+                if info.get("host_start_usd") is not None
+                else DEFAULT_GOOGLE_HOST_START_USD
+            )
+        )
+        if _google_host_spent(info, str(host.get("name") or "")) >= h_start:
+            return None
     htype = host.get("type", "local")
     native_agy = bool(host.get("nativeAntigravity", htype == "local"))
     claude_easy_via_pi = bool(host.get("claudeEasyViaPi", htype == "local"))
@@ -1357,7 +1578,12 @@ def _candidate(pool: str, host: dict, task_class: str, pools: dict) -> dict | No
     return spec
 
 
-def build_routing(pools: dict, hosts: list[dict] | None = None) -> dict:
+def build_routing(
+    pools: dict,
+    hosts: list[dict] | None = None,
+    *,
+    google_host_start_usd: float | None = None,
+) -> dict:
     host_list = hosts if hosts else [{"name": "local", "type": "local"}]
     base_order = {
         "review": ["codex", "google", "agy_gemini"],
@@ -1372,7 +1598,13 @@ def build_routing(pools: dict, hosts: list[dict] | None = None) -> dict:
         for task_class, order in base_order.items():
             cands = []
             for idx, pool in enumerate(order):
-                cand = _candidate(pool, host, task_class, pools)
+                cand = _candidate(
+                    pool,
+                    host,
+                    task_class,
+                    pools,
+                    google_host_start_usd=google_host_start_usd,
+                )
                 if cand is None:
                     continue
                 expiring_rank = (
@@ -1386,7 +1618,8 @@ def build_routing(pools: dict, hosts: list[dict] | None = None) -> dict:
                     or (
                         pool == "claude"
                         and (
-                            (info.get("five_hour") or 0) <= 35 or (info.get("weekly") or 0) <= 45
+                            (info.get("five_hour") or 0) <= CLAUDE_5H_START
+                            or (info.get("weekly") or 0) <= 45
                         )
                     )
                     or (
@@ -1420,7 +1653,12 @@ def _thread_pool(provider: str, model: str) -> str | None:
     return None
 
 
-def find_stop_limit_breaches(hosts_data: dict[str, dict], pools: dict) -> list[dict]:
+def find_stop_limit_breaches(
+    hosts_data: dict[str, dict],
+    pools: dict,
+    *,
+    google_host_stop_usd: float | None = None,
+) -> list[dict]:
     breaches = []
     for hname, data in hosts_data.items():
         for thread in data.get("threads") or []:
@@ -1431,12 +1669,21 @@ def find_stop_limit_breaches(hosts_data: dict[str, dict], pools: dict) -> list[d
             if not pool:
                 continue
             info = pools.get(pool) or {}
-            if pool == "codex":
-                ok = bool(info.get("continue_ok", info.get("healthy")))
-            elif pool == "google":
-                ok = _google_model_healthy(info, model)
-            else:
-                ok = bool(info.get("healthy"))
+            ok = bool(info.get("continue_ok", info.get("healthy")))
+            if pool == "google" and ok:
+                h_stop = (
+                    float(google_host_stop_usd)
+                    if google_host_stop_usd is not None
+                    else float(
+                        info.get("host_stop_usd")
+                        if info.get("host_stop_usd") is not None
+                        else DEFAULT_GOOGLE_HOST_STOP_USD
+                    )
+                )
+                if _google_host_spent(info, hname) >= h_stop or not _google_model_routable(
+                    info, model
+                ):
+                    ok = False
             if not ok:
                 breaches.append(
                     {
@@ -1564,6 +1811,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--inbox-state", default=None, help="Override inbox state JSON path")
     ap.add_argument("--sessions-dir", default=None, help="Override Pi sessions directory")
     ap.add_argument("--auth-path", default=None, help="Override Pi auth.json path")
+    ap.add_argument(
+        "--google-host-start-usd",
+        type=float,
+        default=None,
+        help="Do not start new paid Google workers on a host at or above this spend",
+    )
+    ap.add_argument(
+        "--google-host-stop-usd",
+        type=float,
+        default=None,
+        help="Report running paid Google workers as breaches at or above this host spend",
+    )
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -1579,15 +1838,23 @@ def main(argv: list[str] | None = None) -> int:
         cfg["googleSessionsDir"] = pathlib.Path(args.sessions_dir).expanduser()
     if args.auth_path:
         cfg["googleAuthPath"] = pathlib.Path(args.auth_path).expanduser()
+    if args.google_host_start_usd is not None:
+        cfg["googleHostStartUsd"] = args.google_host_start_usd
+    if args.google_host_stop_usd is not None:
+        cfg["googleHostStopUsd"] = args.google_host_stop_usd
 
     now_dt = datetime.now(timezone.utc)
     hosts_data: dict[str, dict] = {}
     google_summaries: list[dict] = []
+    spent_by_host: dict[str, float | None] = {}
     for host in cfg["hosts"]:
         hdata = scan_host(host, cfg, scan_google=not args.no_quota, now=now_dt)
         gsummary = hdata.pop("googleSummary", None)
         if isinstance(gsummary, dict):
             google_summaries.append(gsummary)
+            spent_by_host[host["name"]] = round(_number(gsummary.get("spent")), 2)
+        else:
+            spent_by_host[host["name"]] = None
         hosts_data[host["name"]] = hdata
 
     inbox_host_name = cfg["inboxHost"]
@@ -1624,11 +1891,44 @@ def main(argv: list[str] | None = None) -> int:
     quota = (
         {}
         if args.no_quota
-        else read_quota(cfg, google_summaries=google_summaries or None, now=now_dt)
+        else read_quota(
+            cfg,
+            google_summaries=google_summaries,
+            spent_by_host=spent_by_host,
+            now=now_dt,
+        )
     )
-    pools = {} if args.no_quota else evaluate_pools(quota)
-    routing = {} if args.no_quota else build_routing(pools, hosts=cfg["hosts"])
-    breaches = [] if args.no_quota else find_stop_limit_breaches(hosts_data, pools)
+    pools = (
+        {}
+        if args.no_quota
+        else evaluate_pools(
+            quota,
+            google_daily_usd=cfg["googleDailyUsd"],
+            google_start_usd=cfg["googleStartUsd"],
+            google_stop_usd=cfg["googleStopUsd"],
+            google_host_start_usd=cfg["googleHostStartUsd"],
+            google_host_stop_usd=cfg["googleHostStopUsd"],
+            now=now_dt,
+        )
+    )
+    routing = (
+        {}
+        if args.no_quota
+        else build_routing(
+            pools,
+            hosts=cfg["hosts"],
+            google_host_start_usd=cfg["googleHostStartUsd"],
+        )
+    )
+    breaches = (
+        []
+        if args.no_quota
+        else find_stop_limit_breaches(
+            hosts_data,
+            pools,
+            google_host_stop_usd=cfg["googleHostStopUsd"],
+        )
+    )
 
     payload: dict = {
         "hosts": hosts_data,
