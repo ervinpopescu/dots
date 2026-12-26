@@ -118,7 +118,39 @@ let
     zstyle ":omz:alpha:lib:git" async-prompt no
 
     # zsh-abbr configuration must be set before sourcing the plugin.
-    export ABBR_TMPDIR="''${TMPDIR:-/tmp}/zsh-abbr-''${UID}/"
+    # Keep ABBR_TMPDIR out of shared /tmp because zsh-abbr sources files from
+    # it without checking ownership or permissions.
+    export ABBR_TMPDIR=""
+    () {
+      local base
+      local -A st
+      if zmodload -F zsh/stat b:zstat 2>/dev/null; then
+        for base in "''${XDG_RUNTIME_DIR:-}" "''${TMPDIR:-}" "''${XDG_CACHE_HOME:-}" "''${HOME:-}/.cache"; do
+          base=''${base%/}
+          [[ -n $base ]] || continue
+          if zstat -L -H st -- "$base" 2>/dev/null \
+            && (( (st[mode] & 8#170000) == 8#040000 && st[uid] == EUID && (st[mode] & 8#0022) == 0 )); then
+            ABBR_TMPDIR="''${base}/zsh-abbr-''${UID}/"
+            return 0
+          fi
+        done
+        if [[ -n ''${HOME:-} ]]; then
+          base=''${HOME%/}
+          if [[ -n $base ]] && zstat -L -H st -- "$base" 2>/dev/null \
+            && (( (st[mode] & 8#170000) == 8#040000 && st[uid] == EUID && (st[mode] & 8#0022) == 0 )); then
+            ABBR_TMPDIR="''${base}/.cache/zsh-abbr-''${UID}/"
+          fi
+        fi
+      else
+        for base in "''${XDG_RUNTIME_DIR:-}" "''${TMPDIR:-}" "''${XDG_CACHE_HOME:-}" "''${HOME:-}/.cache"; do
+          base=''${base%/}
+          if [[ -n $base && $base != /tmp && $base != /var/tmp && ! -L $base && -d $base && -O $base ]]; then
+            ABBR_TMPDIR="''${base}/zsh-abbr-''${UID}/"
+            return 0
+          fi
+        done
+      fi
+    }
     export ABBR_USER_ABBREVIATIONS_FILE="$ZDOTDIR"/files/abbreviations
 
     fpath=(
@@ -151,6 +183,7 @@ let
     _zsh_abbr_loaded=0
     _load_zsh_abbr() {
       (( _zsh_abbr_loaded )) && return 0
+      [[ -n $ABBR_TMPDIR ]] || return 1
       _zsh_abbr_loaded=1
       # zsh-abbr chains to a user accept-line, which would recurse into the
       # lazy Enter wrapper.
