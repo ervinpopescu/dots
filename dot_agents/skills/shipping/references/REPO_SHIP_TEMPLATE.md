@@ -42,7 +42,7 @@
   gh pr merge <id> --merge
   ```
 
-- **Human-Review Stamp Args (`<STAMP_ARGS>` for `ship-swarm/scripts/stamp_human_review.py`):** `<e.g. --cli-arg=--repo=OWNER/REPO or empty when default gh repo context suffices>`
+- **Human-Review Stamp Args (`<STAMP_ARGS>` for `shipping/scripts/stamp_human_review.py`):** `<e.g. --cli-arg=--repo=OWNER/REPO or empty when default gh repo context suffices>`
 - **Interactive confirmation policy:** Confirm target branch(es) and planned stages (including whether optional `no-mistakes` is enabled) once upfront at Phase 0 via the runtime's native interactive prompt; after upfront confirmation, execute confirmed stages smoothly without per-step interruptions, stopping only for genuine blockers or the Human-Review Merge Gate.
 - **Required CI checks:** `<list-of-required-check-names>`
 - **Fast-forward / rebase rule:** Check `git fetch origin main` before merging; if `origin/main` advanced, rebase cleanly, verify `git range-diff`, force-push, and re-verify CI.

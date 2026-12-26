@@ -1,13 +1,13 @@
 # Multi-Track Authoring Playbook (`AUTHORING.md`)
 
-> Copy this file to `<repo-root>/AUTHORING.md` (committed), `<repo-root>/.agents/AUTHORING.md` (local/git-excluded), or `~/.agents/author-swarm-repos/<repo-name>.md` (user-level, outside the repo) and fill in the repository-specific rules read by `/author-swarm`. If omitted, `/author-swarm` falls back to `SHIPPING.md`, `AGENTS.md`, and `SESSION.md`.
+> Copy this file to `<repo-root>/AUTHORING.md` (committed), `<repo-root>/.agents/AUTHORING.md` (local/git-excluded), or `~/.agents/author-swarm-repos/<repo-name>.md` (user-level, outside the repo) and fill in the repository-specific rules read by `/authoring`. If omitted, `/authoring` falls back to `SHIPPING.md`, `AGENTS.md`, and `SESSION.md`.
 
 ## 1. Repository & Branch Conventions
 
 - **Primary Checkout:** `<absolute-path-or-repo-root>` (must stay clean on `<main|master>`)
 - **Worktree Layout:** `.worktrees/<slug>` (`<= 11` lowercase `[a-z0-9_-]` chars so swarm names like `pre-verifier-<slug>` stay `<= 24` chars)
 - **Branch Naming:** `<user>/<type>/<release-or-slug>` (e.g. `jdoe/feat/v141-topic`)
-- **Default Handoff Mode:** `<stop-at-pr-open | auto-chain-ship-swarm>`
+- **Default Handoff Mode:** `<stop-at-pr-open | auto-chain-shipping>`
 - **Branch Tracker / Issue Sync:** `<optional path to BRANCH_TRACKER.md + sync command>`
 - **Non-Interactive PATH (optional):** `<toolchain PATH exports if required by non-interactive shells>`
 

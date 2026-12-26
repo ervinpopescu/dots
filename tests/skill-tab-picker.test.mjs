@@ -15,7 +15,7 @@ const SAMPLE_SKILLS = [
   },
   { name: "grill-me", description: "Stress-test design assumptions (pny)" },
   { name: "learn", description: "Distill lessons from recent sessions" },
-  { name: "ship-swarm", description: "Run release checks and land changes" },
+  { name: "shipping", description: "Run release checks and land changes" },
 ];
 
 function createMockTheme() {
@@ -323,7 +323,7 @@ test("filterSkills sorts alphabetically when query is empty and prioritizes name
   const alpha = filterSkills(SAMPLE_SKILLS, "");
   assert.deepEqual(
     alpha.map((s) => s.name),
-    ["code-review", "grill-me", "learn", "ponytail", "ship-swarm"],
+    ["code-review", "grill-me", "learn", "ponytail", "shipping"],
   );
 
   // "grill-me" has "(pny)" in description, while "ponytail" matches "pny" in its name.
@@ -424,9 +424,9 @@ test("SkillPickerOverlay enforces width bounds, caches renders, and handles keyb
   overlay.handleInput("\x1b[A"); // Wrap to bottom
   assert.equal(overlay.getSelectedIndex(), 4);
 
-  // Enter confirms highlighted skill ("ship-swarm")
+  // Enter confirms highlighted skill ("shipping")
   overlay.handleInput("\r");
-  assert.deepEqual(results, ["ship-swarm"]);
+  assert.deepEqual(results, ["shipping"]);
 });
 
 test("SkillPickerOverlay supports PageUp/PageDown viewport navigation, Tab confirm, and Esc/Ctrl+C cancel", () => {

@@ -1,5 +1,5 @@
 ---
-name: author-swarm
+name: authoring
 description: >-
   Orchestrates a multi-agent parallel authoring swarm across isolated git
   worktrees under .worktrees/: triages and partitions backlog or release issues
@@ -7,15 +7,15 @@ description: >-
   (author with /ponytail full discipline and native tests -> independent
   pre-verifier with /ponytail-review, /ponytail-debt, and repo policy/freeze
   checks), opens clean PRs with tracker/issue updates, and optionally
-  auto-chains finished PRs directly into /ship-swarm. Use when invoking
-  /author-swarm or asking to implement multiple issues, tracks, or features in
+  auto-chains finished PRs directly into /shipping. Use when invoking
+  /authoring or asking to implement multiple issues, tracks, or features in
   parallel via a swarm.
 user-invocable: true
 ---
 
-# Parallel Multi-Track Authoring Swarm (`author-swarm`)
+# Parallel Multi-Track Authoring Swarm (`authoring`)
 
-Drives one or more scoped issues or feature tracks concurrently in dedicated `.worktrees/<slug>` checkouts from backlog triage and file-ownership partitioning through lean `/ponytail full` implementation, independent pre-PR review, and clean PR opening - stopping at PR open by default or auto-chaining each finished PR straight into `/ship-swarm`.
+Drives one or more scoped issues or feature tracks concurrently in dedicated `.worktrees/<slug>` checkouts from backlog triage and file-ownership partitioning through lean `/ponytail full` implementation, independent pre-PR review, and clean PR opening - stopping at PR open by default or auto-chaining each finished PR straight into `/shipping`.
 
 ---
 
@@ -42,8 +42,8 @@ Drives one or more scoped issues or feature tracks concurrently in dedicated `.w
           v
   [Stage 3: PR Open & Handoff]
   push branch + open PR (NEVER merge) + update tracker (if configured)
-    |-- default: stop at PR open -> report ready for /ship-swarm
-    +-- --ship / auto-chain: immediately onboard PR into /ship-swarm
+    |-- default: stop at PR open -> report ready for /shipping
+    +-- --ship / auto-chain: immediately onboard PR into /shipping
         while remaining authoring tracks continue running
 ```
 
@@ -52,8 +52,8 @@ Drives one or more scoped issues or feature tracks concurrently in dedicated `.w
 ## Core Invariants
 
 0. **Prerequisites (check before spawning anything):**
-   - `<SKILLS_DIR>` is the directory containing this skill's folder (and companion `ship-swarm`). Substitute its absolute path into every worker brief.
-   - **ponytail is installed at user level:** Verify `<PONYTAIL_DIR>` (`${AGENTS_SKILLS_DIR:-$HOME/.agents/skills}`) holds `ponytail/SKILL.md`, `ponytail-review/SKILL.md`, and `ponytail-debt/SKILL.md` (run `bash <SKILLS_DIR>/ship-swarm/scripts/ensure_ponytail_skill.sh` if `ship-swarm` is present). Never vendor external skills into a repo.
+   - `<SKILLS_DIR>` is the directory containing this skill's folder (and companion `shipping`). Substitute its absolute path into every worker brief.
+   - **ponytail is installed at user level:** Verify `<PONYTAIL_DIR>` (`${AGENTS_SKILLS_DIR:-$HOME/.agents/skills}`) holds `ponytail/SKILL.md`, `ponytail-review/SKILL.md`, and `ponytail-debt/SKILL.md` (run `bash <SKILLS_DIR>/shipping/scripts/ensure_ponytail_skill.sh` if `shipping` is present). Never vendor external skills into a repo.
    - **Model selection:** Assign independent models across `author-<slug>` (implementation) and `pre-verifier-<slug>` (independent verifier) unless the user requested specific models.
    - **PR CLI availability:** Confirm the repository PR CLI named in the resolved playbook (`AUTHORING.md` or fallback `SHIPPING.md`, e.g. `gh`) exists before Stage 3 pushes/opens PRs.
 
@@ -105,21 +105,21 @@ Drives one or more scoped issues or feature tracks concurrently in dedicated `.w
    - At Phase 0: if an issue tracker or branch tracker (such as `BRANCH_TRACKER.md` or a sync command in `AUTHORING.md` / `SESSION.md`) is configured, mark scoped issues in-progress and record the tracks there.
    - At Stage 3 (`PR open`): push the verified branch (`git push -u origin <BRANCH>`), open the PR via the repo PR CLI with a crisp summary, test results, and `Not checked:` caveats, bookmark the PR URL, and update any configured branch tracker.
 
-7. **Configurable `/ship-swarm` Auto-Chain Handoff:**
-   - **Default (`stop at PR open`):** When all tracks open clean PRs, present a single consolidated table (Track, PR link, Head SHA, Issues, `ponytail` summary, `Not checked:` caveats, recommended serial merge order) and offer to launch `/ship-swarm` via an interactive prompt.
-   - **Auto-chain (`--ship` or user asked to author and ship):** Do NOT wait for slower tracks before shipping completed ones. As soon as any track posts `@coordinator [pr-ready]`, immediately onboard that PR into `/ship-swarm` (spawning `nm-driver-<slug>`, `nm-squasher-<slug>`, `verifier-<slug>`, `shipper-<slug>` per `<SKILLS_DIR>/ship-swarm/SKILL.md`) while remaining authoring tracks continue running concurrently, and serialize Stage 4 merges strictly one at a time.
+7. **Configurable `/shipping` Auto-Chain Handoff:**
+   - **Default (`stop at PR open`):** When all tracks open clean PRs, present a single consolidated table (Track, PR link, Head SHA, Issues, `ponytail` summary, `Not checked:` caveats, recommended serial merge order) and offer to launch `/shipping` via an interactive prompt.
+   - **Auto-chain (`--ship` or user asked to author and ship):** Do NOT wait for slower tracks before shipping completed ones. As soon as any track posts `@coordinator [pr-ready]`, immediately onboard that PR into `/shipping` (spawning `nm-driver-<slug>`, `nm-squasher-<slug>`, `verifier-<slug>`, `shipper-<slug>` per `<SKILLS_DIR>/shipping/SKILL.md`) while remaining authoring tracks continue running concurrently, and serialize Stage 4 merges strictly one at a time.
 
 ---
 
 ## Execution Checklist
 
 ```text
-author-swarm Progress:
+authoring Progress:
 - [ ] Phase 0: Check prerequisites (ponytail, PR CLI), resolve AUTHORING.md / SHIPPING.md / AGENTS.md / SESSION.md, partition work into disjoint file-ownership tracks (<= 11-char <slug> + hot-file merge order), confirm plan with user if ambiguous, mark issues in-progress and update branch tracker (if configured), and create isolated .worktrees/<slug> worktrees
 - [ ] Phase 1: Spawn concurrent per-track workers (author-<slug> + pre-verifier-<slug>) with self-contained briefs
 - [ ] Phase 2: Relay live [state] updates, arbitrate [gate] / [blocker] escalations, enforce <= 2 pre-verifier bounce loops per track
-- [ ] Phase 3: On each [pr-ready], bookmark PR URL, update branch tracker (if configured), tear down finished authoring workers for that track, and either hold for final summary (default) or immediately onboard into /ship-swarm (--ship)
-- [ ] Phase 4: Present consolidated PR summary (ending with plain-English Not checked / shortcut disclosures and recommended merge order) and offer /ship-swarm if not auto-chained
+- [ ] Phase 3: On each [pr-ready], bookmark PR URL, update branch tracker (if configured), tear down finished authoring workers for that track, and either hold for final summary (default) or immediately onboard into /shipping (--ship)
+- [ ] Phase 4: Present consolidated PR summary (ending with plain-English Not checked / shortcut disclosures and recommended merge order) and offer /shipping if not auto-chained
 ```
 
 ---
@@ -128,14 +128,14 @@ author-swarm Progress:
 
 Keep worker briefs provider-neutral and dispatch orchestration according to the active runtime. On every runtime:
 
-- Stage order per track: `author-<slug>` -> `pre-verifier-<slug>` -> PR open -> (optional `/ship-swarm`).
+- Stage order per track: `author-<slug>` -> `pre-verifier-<slug>` -> PR open -> (optional `/shipping`).
 - Run tracks concurrently; keep each track strictly inside its own `.worktrees/<slug>` checkout.
 - Relay concise `[state]` updates to the user as tracks move between `implementing`, `pre-verifying`, `fixing`, and `pr-ready`.
 
 ### Pi Runtime (Primary Default)
 
 - Spawn isolated `author-<slug>` subagents (`pi-subagents`) in parallel inside each track's `<WORKTREE>`.
-- As each `author-<slug>` finishes, spawn an independent `pre-verifier-<slug>` subagent against `<WORKTREE>` (bouncing back to `author-<slug>` on findings, max 2 loops), then push/open the PR and hand off to `/ship-swarm` if `--ship` is enabled.
+- As each `author-<slug>` finishes, spawn an independent `pre-verifier-<slug>` subagent against `<WORKTREE>` (bouncing back to `author-<slug>` on findings, max 2 loops), then push/open the PR and hand off to `/shipping` if `--ship` is enabled.
 
 ### Multi-Agent Swarm / Orchestrator Runtime
 
@@ -145,8 +145,8 @@ Keep worker briefs provider-neutral and dispatch orchestration according to the 
 - Monitor event streams, relay `[state]` updates to the user, and arbitrate `[gate]` or `[blocker]` escalations.
 - Clean per-track teardown & auto-chain:
   - When `pre-verifier-<slug>` posts `@coordinator [pr-ready] PR #<num> ...`, bookmark the PR URL artifact, update any configured branch tracker (such as `BRANCH_TRACKER.md`), and terminate that track's finished `author-<slug>` and `pre-verifier-<slug>` workers.
-  - If `--ship` / auto-chain is enabled, immediately spawn `nm-driver-<slug>`, `nm-squasher-<slug>`, `verifier-<slug>`, and `shipper-<slug>` on the same board (per `<SKILLS_DIR>/ship-swarm/SKILL.md`).
-  - Once all tracks finish (and no `/ship-swarm` tracks remain active), post `[done] <summary>` without any `@`.
+  - If `--ship` / auto-chain is enabled, immediately spawn `nm-driver-<slug>`, `nm-squasher-<slug>`, `verifier-<slug>`, and `shipper-<slug>` on the same board (per `<SKILLS_DIR>/shipping/SKILL.md`).
+  - Once all tracks finish (and no `/shipping` tracks remain active), post `[done] <summary>` without any `@`.
 
 ---
 
@@ -204,18 +204,18 @@ You are an independent reviewer: do NOT edit source files concurrently with `aut
    - When 100% green:
      - Push branch (`git push -u origin <BRANCH>` or `--force-with-lease` if re-verified after a bounce) and open (or update) the PR via `<PR_CLI_CREATE_CMD>` targeting `<DEFAULT_BRANCH>` (include issue links, concise architecture/change summary, exact verification results, and `Not checked:` caveats). Do NOT merge.
      - Post `[state] <BRANCH>: PR #<num> opened at <HEAD_SHA>` followed by:
-       `@coordinator [pr-ready] Track <TRACK_ID> PR #<num> (<PR_URL>) opened at <HEAD_SHA> (branch <BRANCH>, issues <ISSUE_IDS>), ponytail=<Ship | Lean | shortcut count + Not checked summary>. Ready for /ship-swarm.`
+       `@coordinator [pr-ready] Track <TRACK_ID> PR #<num> (<PR_URL>) opened at <HEAD_SHA> (branch <BRANCH>, issues <ISSUE_IDS>), ponytail=<Ship | Lean | shortcut count + Not checked summary>. Ready for /shipping.`
 ```
 
 ---
 
 ## Key Pitfalls & Prevention
 
-| Pitfall                                                                        | Prevention                                                                                                                                                                                                                        |
-| :----------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Concurrent tracks collide on shared files (`background.js`, routers, schemas)  | Map owned paths and shared hot-file boundaries in Phase 0; split into non-overlapping slices or document serial merge order upfront.                                                                                              |
-| Authoring worker accidentally violates a repo freeze or runs `terraform apply` | Embed explicit freeze paths and read-only infra rules in both `author` and `pre-verifier` briefs, and check `git diff --name-only` in Stage 2.                                                                                    |
-| `pre-verifier` duplicates all of `/ship-swarm` (slow, burning resources)       | Keep `pre-verifier` fast and targeted (policy/freeze check, `/ponytail-review` + `/ponytail-debt`, fast local tests); leave optional `no-mistakes` (if enabled), full pre-merge matrix, CI polling, and merging to `/ship-swarm`. |
-| Infinite `pre-verifier <-> author` ping-pong on a disputed finding             | Cap bounce loops at 2 per track; escalate `@coordinator [blocker]` on the 3rd failure for user arbitration.                                                                                                                       |
-| Authoring swarm sits waiting for the slowest track before shipping ready PRs   | In `--ship` / auto-chain mode, onboard each PR into `/ship-swarm` immediately upon `[pr-ready]` while slower authoring tracks keep running.                                                                                       |
-| Worktree or `$PRIMARY` gets corrupted by inherited git env vars                | Always `unset GIT_DIR GIT_WORK_TREE`, never set `TMPDIR` inside a worktree, and never edit `$PRIMARY`.                                                                                                                            |
+| Pitfall                                                                        | Prevention                                                                                                                                                                                                                      |
+| :----------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Concurrent tracks collide on shared files (`background.js`, routers, schemas)  | Map owned paths and shared hot-file boundaries in Phase 0; split into non-overlapping slices or document serial merge order upfront.                                                                                            |
+| Authoring worker accidentally violates a repo freeze or runs `terraform apply` | Embed explicit freeze paths and read-only infra rules in both `author` and `pre-verifier` briefs, and check `git diff --name-only` in Stage 2.                                                                                  |
+| `pre-verifier` duplicates all of `/shipping` (slow, burning resources)         | Keep `pre-verifier` fast and targeted (policy/freeze check, `/ponytail-review` + `/ponytail-debt`, fast local tests); leave optional `no-mistakes` (if enabled), full pre-merge matrix, CI polling, and merging to `/shipping`. |
+| Infinite `pre-verifier <-> author` ping-pong on a disputed finding             | Cap bounce loops at 2 per track; escalate `@coordinator [blocker]` on the 3rd failure for user arbitration.                                                                                                                     |
+| Authoring swarm sits waiting for the slowest track before shipping ready PRs   | In `--ship` / auto-chain mode, onboard each PR into `/shipping` immediately upon `[pr-ready]` while slower authoring tracks keep running.                                                                                       |
+| Worktree or `$PRIMARY` gets corrupted by inherited git env vars                | Always `unset GIT_DIR GIT_WORK_TREE`, never set `TMPDIR` inside a worktree, and never edit `$PRIMARY`.                                                                                                                          |

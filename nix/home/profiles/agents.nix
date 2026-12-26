@@ -22,8 +22,8 @@ let
 
   skillEntries = builtins.readDir ../../../dot_agents/skills;
   excludedSkills = lib.optionals isCloudtop [
-    "author-swarm"
-    "ship-swarm"
+    "authoring"
+    "shipping"
   ];
   skillFiles = lib.listToAttrs (
     map
