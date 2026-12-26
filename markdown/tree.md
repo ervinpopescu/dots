@@ -41,7 +41,8 @@ dots/                              # Nix/Home Manager source directory
 │   └── symlink_CLAUDE.md.tmpl     # symlink to ~/.agents/AGENTS.md
 │
 ├── dot_codex/                     # -> $HOME/.codex
-│   └── hooks.json                 # Codex CLI session hooks
+│   ├── hooks.json                 # Codex CLI session hooks
+│   └── symlink_AGENTS.md.tmpl     # symlink to ~/.agents/AGENTS.md
 │
 ├── dot_config/                    # -> $HOME/.config
 │   ├── alacritty/                 # Terminal emulator

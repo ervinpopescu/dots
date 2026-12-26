@@ -569,7 +569,7 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     # Cloudtop assembles AGENTS.md at activation (decrypted private rules).
     if not is_cloudtop:
         _write_file(dest, ".agents/AGENTS.md", agents_md)
-    for link_rel in (".claude/CLAUDE.md", ".gemini/GEMINI.md"):
+    for link_rel in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md"):
         link_path = dest / link_rel
         link_path.parent.mkdir(parents=True, exist_ok=True)
         os.symlink(f"{home_dir}/.agents/AGENTS.md", link_path)
