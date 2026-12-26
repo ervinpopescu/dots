@@ -986,6 +986,9 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
         "bin/update-qtile.py",
         "bin/volleyball.py",
     }
+    removed_post_baseline_ignores = {
+        "bin/retire-solux-service.sh",
+    }
     assert nix_only_ignores <= legacy_lines
     has_commit = subprocess.run(
         [
@@ -1005,7 +1008,10 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
             text=True,
         )
         base_lines = {line.strip() for line in base_ignore.splitlines() if line.strip()}
-        assert legacy_lines == base_lines | nix_only_ignores | post_baseline_ignores
+        expected = (
+            base_lines | nix_only_ignores | post_baseline_ignores
+        ) - removed_post_baseline_ignores
+        assert legacy_lines == expected
 
 
 def test_all_nix_relative_paths_exist() -> None:

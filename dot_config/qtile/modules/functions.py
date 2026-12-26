@@ -36,13 +36,6 @@ def window_to_next_group(qtile: Qtile):
 
 
 @lazy.function
-def switch_win_in_group(qtile: Qtile):
-    focus_history = [win for win in qtile.current_group.focus_history if win.name != "qalttab"]
-    if len(focus_history) >= 2:
-        qtile.current_group.focus(focus_history[-2])
-
-
-@lazy.function
 def toggle_minimize_all(qtile: Qtile, current_group: bool = False):
     target_groups = [qtile.current_group] if current_group else qtile.groups
     for group in target_groups:

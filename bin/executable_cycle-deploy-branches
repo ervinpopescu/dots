@@ -23,9 +23,6 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 
-# ==============================================================================
-# ANSI Color & Formatting Utilities
-# ==============================================================================
 class Colors:
     RESET = "\033[0m"
     BOLD = "\033[1m"
@@ -52,9 +49,6 @@ if not sys.stdout.isatty():
     Colors.disable()
 
 
-# ==============================================================================
-# Git Helpers
-# ==============================================================================
 def get_git_output(cmd: List[str], cwd: Optional[str] = None) -> str:
     try:
         return subprocess.check_output(cmd, cwd=cwd, text=True, stderr=subprocess.DEVNULL).strip()
@@ -161,9 +155,6 @@ def get_commit_difference(worktree: str, saved_commit: str, current_commit: str)
         return "diff"
 
 
-# ==============================================================================
-# Environment & String Expansion
-# ==============================================================================
 def expand_template(template: str, env: Dict[str, str]) -> str:
     """Expands ${VAR:-default}, ${VAR}, and $VAR against env dictionary."""
 
@@ -191,9 +182,6 @@ def expand_template(template: str, env: Dict[str, str]) -> str:
     return s
 
 
-# ==============================================================================
-# Configuration Management
-# ==============================================================================
 def find_config_file(
     main_repo: str,
     worktree: Optional[str] = None,
@@ -339,12 +327,6 @@ def load_config(config_path: str, main_repo: str) -> Config:
         sys.stderr.write(f"❌ Error: Config file not found: {config_path}\n")
         sys.exit(1)
 
-    if config_path.endswith(".sh"):
-        sys.stderr.write(
-            f"❌ Error: Legacy .cycle-deploy.sh config '{config_path}' is not supported; please migrate to .cycle-deploy.json.\n"
-        )
-        sys.exit(1)
-
     try:
         with open(config_path, "r", encoding="utf-8") as f:
             raw = json.load(f)
@@ -457,9 +439,6 @@ def extract_branch_test_plan(
     return None
 
 
-# ==============================================================================
-# State File Management
-# ==============================================================================
 def resolve_state_file_path(
     main_repo: str,
     git_common_dir: Optional[str],
@@ -612,9 +591,6 @@ class StateManager:
             )
 
 
-# ==============================================================================
-# Overview Status Display
-# ==============================================================================
 ANSI_REGEX = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -793,9 +769,6 @@ def print_status_table(
     )
 
 
-# ==============================================================================
-# Helper for Example Configuration Template
-# ==============================================================================
 EXAMPLE_CONFIG_TEMPLATE = """{
   "name": "my-project",
   "env": {
@@ -825,9 +798,6 @@ EXAMPLE_CONFIG_TEMPLATE = """{
 }"""
 
 
-# ==============================================================================
-# Execution Engine & Orchestrator
-# ==============================================================================
 class CycleDeployer:
 
     def __init__(self, args: argparse.Namespace) -> None:
@@ -1050,17 +1020,6 @@ class CycleDeployer:
             for w in targets
         )
         if not has_target_config:
-            legacy_paths = [os.path.join(self.main_repo, ".cycle-deploy.sh")] + [
-                os.path.join(w.get("worktree", ""), ".cycle-deploy.sh")
-                for w in targets
-                if w.get("worktree")
-            ]
-            legacy_found = next((p for p in legacy_paths if os.path.isfile(p)), None)
-            if legacy_found:
-                sys.stderr.write(
-                    f"❌ Error: Legacy .cycle-deploy.sh config '{legacy_found}' is not supported; please migrate to .cycle-deploy.json.\n"
-                )
-                return 1
             print(
                 f"\n{Colors.RED}❌ Error: No cycle-deploy configuration found in {self.main_repo}.{Colors.RESET}"
             )
@@ -1702,9 +1661,6 @@ class CycleDeployer:
         print(f"{Colors.GREEN}✓ Dry-run completed for {branch}.{Colors.RESET}\n")
 
 
-# ==============================================================================
-# Argument Parsing & Entrypoint
-# ==============================================================================
 def create_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cycle-deploy-branches",

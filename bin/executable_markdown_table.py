@@ -14,7 +14,6 @@ def main():
             row_sep="markdown",
             quote=False,
             padding_weight="center",
-            # multiline=True,
         )
         .getMarkdown()
     )
