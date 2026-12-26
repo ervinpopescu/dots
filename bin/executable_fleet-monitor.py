@@ -35,9 +35,9 @@ DEFAULT_GOOGLE_MODELS = ("gemini-4-neon", "gemini-helium")
 DEFAULT_429_COOLDOWN_SECS = 600
 COOLDOWN_LOOKBACK_HOURS = 36
 
-DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)(h|m|s)", re.IGNORECASE)
+DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)(?![A-Za-z])", re.IGNORECASE)
 RETRY_IN_RE = re.compile(
-    r"retry\s+in\s+((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)",
+    r"retry\s+in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s)\s*)+)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 MODEL_TEXT_RE = re.compile(r"\bmodel:\s*([A-Za-z0-9._/-]+)", re.IGNORECASE)
@@ -48,135 +48,236 @@ DEFAULT_INBOX_PROVIDERS = ("mirage",)
 DEFAULT_INBOX_PREFIXES = ("💬", "🩺")
 
 REMOTE_SCRIPT_TEMPLATE = r"""
-import json, pathlib, re, sqlite3
+import datetime, json, pathlib, re, sqlite3
 CFG = __CFG_JSON__
 QUOTA_RE = re.compile(
     r"(usage limit|5-hour|third-party usage|429|resource_exhausted|rate[ -]?limit|"
     r"quota.*(reached|exceeded|exhausted)|acp turn exceeded|timed out|deadline)",
     re.IGNORECASE,
 )
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+def _bare(m):
+    s = str(m or "").strip()
+    if "/" in s:
+        s = s.split("/", 1)[1]
+    return s.split(":", 1)[0].strip()
+def _scan_google(sessions_dir, day_start_iso, cache_cutoff_iso, cooldown_cutoff_iso):
+    root = pathlib.Path(sessions_dir).expanduser() if sessions_dir else (pathlib.Path.home() / ".pi/agent/sessions")
+    if not root.is_dir():
+        return {"reqs": 0, "spent": 0.0, "cacheRead": 0.0, "promptTokens": 0.0, "latestOkByModel": {}, "errors": []}
+    day_start = datetime.datetime.fromisoformat(day_start_iso.replace("Z", "+00:00"))
+    cache_cutoff = datetime.datetime.fromisoformat(cache_cutoff_iso.replace("Z", "+00:00"))
+    cooldown_cutoff = datetime.datetime.fromisoformat(cooldown_cutoff_iso.replace("Z", "+00:00"))
+    mtime_floor = min(day_start.timestamp(), cache_cutoff.timestamp(), cooldown_cutoff.timestamp())
+    reqs = 0
+    spent = 0.0
+    cache_read = 0.0
+    prompt_tokens = 0.0
+    latest_ok = {}
+    latest_err = {}
+    for path in root.rglob("*.jsonl"):
+        try:
+            if path.stat().st_mtime < mtime_floor:
+                continue
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if '"google"' not in line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if obj.get("type") != "message":
+                        continue
+                    msg = obj.get("message") or {}
+                    if msg.get("role") != "assistant" or msg.get("provider") != "google":
+                        continue
+                    ts_raw = obj.get("timestamp")
+                    if not isinstance(ts_raw, str) or not ts_raw:
+                        continue
+                    try:
+                        ts = datetime.datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                    except ValueError:
+                        continue
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=datetime.timezone.utc)
+                    ts_sec = ts.timestamp()
+                    m = _bare(msg.get("model"))
+                    usage = msg.get("usage") or {}
+                    if ts >= day_start:
+                        reqs += 1
+                        cost = (usage.get("cost") or {}).get("total")
+                        if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                            spent += float(cost)
+                    reason = str(msg.get("stopReason") or "")
+                    if reason == "error":
+                        if ts >= cooldown_cutoff:
+                            err = str(msg.get("errorMessage") or "")
+                            upper = err.upper()
+                            if "429" in err or "RESOURCE_EXHAUSTED" in upper or "RATE LIMIT" in upper or "QUOTA EXCEEDED" in upper:
+                                prev = latest_err.get(m)
+                                if prev is None or ts_sec >= prev[0]:
+                                    latest_err[m] = (ts_sec, ts.isoformat().replace("+00:00", "Z"), m, err[:2500])
+                    elif reason != "aborted":
+                        ok = reason in ("stop", "toolUse", "length") or any(_num(usage.get(k)) > 0 for k in ("input", "output", "cacheRead", "cacheWrite"))
+                        if ok and m and ts_sec > latest_ok.get(m, 0.0):
+                            latest_ok[m] = ts_sec
+                        if ts >= cache_cutoff:
+                            cache_read += _num(usage.get("cacheRead"))
+                            prompt_tokens += sum(_num(usage.get(k)) for k in ("input", "cacheRead", "cacheWrite"))
+        except OSError:
+            continue
+    errors = [{"ts": t_iso, "model": mod, "errorMessage": emsg} for _, t_iso, mod, emsg in latest_err.values()]
+    return {"reqs": reqs, "spent": spent, "cacheRead": cache_read, "promptTokens": prompt_tokens, "latestOkByModel": latest_ok, "errors": errors}
+
+out = []
+inbox = []
+result = {"threads": out, "mirageInboxRaw": inbox}
 db = pathlib.Path(CFG["dbPath"]).expanduser() if CFG.get("dbPath") else (pathlib.Path.home() / ".t3/userdata/statev2.sqlite")
 if not db.exists():
-    print(json.dumps({"error": "statev2.sqlite not found", "threads": []}))
-    raise SystemExit(0)
-con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-con.row_factory = sqlite3.Row
-exclude_ids = set(CFG.get("excludeThreadIds") or [])
-rows = con.execute('''
-    WITH latest_runs AS (
-        SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.thread_id ORDER BY r.ordinal DESC) AS rn
-        FROM orchestration_v2_projection_runs r
-    )
-    SELECT t.thread_id, t.title, t.updated_at, r.run_id, r.ordinal, r.provider,
-           r.provider_instance_id, r.status AS run_status, r.completed_at, r.payload_json AS run_payload
-    FROM orchestration_v2_projection_threads t
-    JOIN latest_runs r ON r.thread_id = t.thread_id AND r.rn = 1
-    WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
-    ORDER BY t.updated_at DESC
-    LIMIT 60
-''').fetchall()
-out = []
-for row in rows:
-    if row["thread_id"] in exclude_ids:
-        continue
-    run_payload = {}
-    try:
-        run_payload = json.loads(row["run_payload"] or "{}")
-    except ValueError:
-        pass
-    model = run_payload.get("model") or run_payload.get("executedModel") or ""
-    items = con.execute('''
-        SELECT type, status, payload_json
-        FROM orchestration_v2_projection_turn_items
-        WHERE thread_id = ? AND run_id = ?
-        ORDER BY ordinal DESC
-        LIMIT 8
-    ''', (row["thread_id"], row["run_id"])).fetchall()
-    hits = []
-    for it in items:
-        if it["type"] == "error":
-            p = {}
-            try:
-                p = json.loads(it["payload_json"] or "{}")
-            except ValueError:
-                pass
-            txt = (p.get("text") or p.get("message") or p.get("title") or str(p))[:220]
-            hits.append(f"error:{txt}")
-            break
-        if it["type"] in ("assistant_message", "system_notice"):
-            p = {}
-            try:
-                p = json.loads(it["payload_json"] or "{}")
-            except ValueError:
-                pass
-            txt = str(p.get("text") or p.get("message") or "")
-            m = QUOTA_RE.search(txt)
-            if m and len(txt) < 400:
-                hits.append(f"quota_msg:{txt.strip()[:220]}")
-                break
-    status = row["run_status"]
-    if status in ("running", "starting", "preparing", "queued", "failed", "interrupted") or hits:
-        out.append({
-            "threadId": row["thread_id"],
-            "title": row["title"],
-            "provider": row["provider_instance_id"] or row["provider"],
-            "model": model,
-            "runOrdinal": row["ordinal"],
-            "status": status,
-            "updatedAt": row["updated_at"],
-            "alerts": hits,
-        })
-inbox = []
-providers = list(CFG.get("inboxProviders") or [])
-prefixes = list(CFG.get("inboxPrefixes") or [])
-if providers and prefixes:
-    p_marks = ",".join("?" for _ in providers)
-    prefix_cond = " OR ".join("t.title LIKE ?" for _ in prefixes)
-    sql = f'''
-        SELECT t.thread_id, t.title, t.created_at, t.updated_at,
-               (SELECT COUNT(*) FROM orchestration_v2_projection_turn_items i WHERE i.thread_id = t.thread_id) AS item_count,
-               (SELECT COALESCE(MAX(i.ordinal), -1) FROM orchestration_v2_projection_turn_items i WHERE i.thread_id = t.thread_id) AS max_ordinal,
-               (SELECT i.payload_json FROM orchestration_v2_projection_turn_items i WHERE i.thread_id = t.thread_id ORDER BY i.ordinal DESC LIMIT 1) AS last_payload
+    result["error"] = "statev2.sqlite not found"
+else:
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    exclude_ids = set(CFG.get("excludeThreadIds") or [])
+    rows = con.execute('''
+        WITH latest_runs AS (
+            SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.thread_id ORDER BY r.ordinal DESC) AS rn
+            FROM orchestration_v2_projection_runs r
+        )
+        SELECT t.thread_id, t.title, t.updated_at, r.run_id, r.ordinal, r.provider,
+               r.provider_instance_id, r.status AS run_status, r.completed_at, r.payload_json AS run_payload
         FROM orchestration_v2_projection_threads t
+        JOIN latest_runs r ON r.thread_id = t.thread_id AND r.rn = 1
         WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
-          AND (t.provider_instance_id IN ({p_marks}) OR t.default_provider IN ({p_marks}))
-          AND ({prefix_cond})
-    '''
-    params = providers + providers + [f"{pfx}%" for pfx in prefixes]
-    for mr in con.execute(sql, params).fetchall():
-        title = mr["title"] or ""
-        kind = "gchat" if title.startswith("💬") else ("consult" if "Consult" in title else "case")
-        p = {}
+        ORDER BY t.updated_at DESC
+        LIMIT 60
+    ''').fetchall()
+    for row in rows:
+        if row["thread_id"] in exclude_ids:
+            continue
+        run_payload = {}
         try:
-            p = json.loads(mr["last_payload"] or "{}")
+            run_payload = json.loads(row["run_payload"] or "{}")
         except ValueError:
             pass
-        preview = str(p.get("text") or p.get("message") or "").replace("\n", " ").strip()[:180]
-        inbox.append({
-            "threadId": mr["thread_id"],
-            "title": title,
-            "kind": kind,
-            "createdAt": mr["created_at"],
-            "updatedAt": mr["updated_at"],
-            "itemCount": mr["item_count"],
-            "maxOrdinal": mr["max_ordinal"],
-            "lastPreview": preview,
-        })
-print(json.dumps({"threads": out, "mirageInboxRaw": inbox}))
+        model_sel = run_payload.get("modelSelection")
+        model = (
+            (model_sel.get("model") if isinstance(model_sel, dict) else None)
+            or run_payload.get("model")
+            or run_payload.get("executedModel")
+            or ""
+        )
+        items = con.execute('''
+            SELECT type, status, payload_json
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ? AND run_id = ?
+            ORDER BY ordinal DESC
+            LIMIT 8
+        ''', (row["thread_id"], row["run_id"])).fetchall()
+        hits = []
+        for it in items:
+            if it["type"] == "error":
+                p = {}
+                try:
+                    p = json.loads(it["payload_json"] or "{}")
+                except ValueError:
+                    pass
+                txt = (p.get("text") or p.get("message") or p.get("title") or str(p))[:220]
+                hits.append(f"error:{txt}")
+                break
+            if it["type"] in ("assistant_message", "system_notice"):
+                p = {}
+                try:
+                    p = json.loads(it["payload_json"] or "{}")
+                except ValueError:
+                    pass
+                txt = str(p.get("text") or p.get("message") or "")
+                m = QUOTA_RE.search(txt)
+                if m and len(txt) < 400:
+                    hits.append(f"quota_msg:{txt.strip()[:220]}")
+                    break
+        status = row["run_status"]
+        if status in ("running", "starting", "preparing", "queued", "failed", "interrupted") or hits:
+            out.append({
+                "threadId": row["thread_id"],
+                "title": row["title"],
+                "provider": row["provider_instance_id"] or row["provider"],
+                "model": model,
+                "runOrdinal": row["ordinal"],
+                "status": status,
+                "updatedAt": row["updated_at"],
+                "alerts": hits,
+            })
+    providers = list(CFG.get("inboxProviders") or [])
+    prefixes = list(CFG.get("inboxPrefixes") or [])
+    if providers and prefixes:
+        p_marks = ",".join("?" for _ in providers)
+        prefix_cond = " OR ".join("t.title LIKE ?" for _ in prefixes)
+        sql = f'''
+            SELECT t.thread_id, t.title, t.created_at, t.updated_at,
+                   (SELECT COUNT(*) FROM orchestration_v2_projection_turn_items i WHERE i.thread_id = t.thread_id) AS item_count,
+                   (SELECT COALESCE(MAX(i.ordinal), -1) FROM orchestration_v2_projection_turn_items i WHERE i.thread_id = t.thread_id) AS max_ordinal,
+                   (SELECT i.payload_json FROM orchestration_v2_projection_turn_items i WHERE i.thread_id = t.thread_id ORDER BY i.ordinal DESC LIMIT 1) AS last_payload
+            FROM orchestration_v2_projection_threads t
+            WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
+              AND (t.provider_instance_id IN ({p_marks}) OR t.default_provider IN ({p_marks}))
+              AND ({prefix_cond})
+        '''
+        params = providers + providers + [f"{pfx}%" for pfx in prefixes]
+        for mr in con.execute(sql, params).fetchall():
+            title = mr["title"] or ""
+            kind = "gchat" if title.startswith("💬") else ("consult" if "Consult" in title else "case")
+            p = {}
+            try:
+                p = json.loads(mr["last_payload"] or "{}")
+            except ValueError:
+                pass
+            preview = str(p.get("text") or p.get("message") or "").replace("\n", " ").strip()[:180]
+            inbox.append({
+                "threadId": mr["thread_id"],
+                "title": title,
+                "kind": kind,
+                "createdAt": mr["created_at"],
+                "updatedAt": mr["updated_at"],
+                "itemCount": mr["item_count"],
+                "maxOrdinal": mr["max_ordinal"],
+                "lastPreview": preview,
+            })
+if CFG.get("scanGoogle"):
+    result["googleSummary"] = _scan_google(
+        CFG.get("googleSessionsDir"),
+        CFG["dayStartIso"],
+        CFG["cacheCutoffIso"],
+        CFG["cooldownCutoffIso"],
+    )
+print(json.dumps(result))
 """
 
 
-def _xdg_path(env_var: str, fallback_rel: str, suffix: str) -> pathlib.Path:
-    base = os.environ.get(env_var)
-    root = pathlib.Path(base) if base else pathlib.Path.home() / fallback_rel
-    return root / "cptn-fleet" / suffix
+def _atomic_write_text(path: pathlib.Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def default_config_path() -> pathlib.Path:
     env_cfg = os.environ.get("CPTN_FLEET_CONFIG")
     if env_cfg:
         return pathlib.Path(env_cfg).expanduser()
-    return _xdg_path("XDG_CONFIG_HOME", ".config", "config.json")
+    base = os.environ.get("XDG_CONFIG_HOME")
+    root = pathlib.Path(base) if base else pathlib.Path.home() / ".config"
+    return root / "cptn-fleet" / "config.json"
 
 
 def default_state_dir() -> pathlib.Path:
@@ -223,7 +324,6 @@ def load_config(config_path: str | pathlib.Path | None = None) -> dict:
         exclude_ids.extend(part.strip() for part in exclude_env.split(",") if part.strip())
 
     return {
-        "configPath": str(path) if path.is_file() else None,
         "hosts": hosts,
         "inboxHost": data.get("inboxHost") or "",
         "inboxEnvId": os.environ.get("CPTN_FLEET_INBOX_ENV_ID") or data.get("inboxEnvId") or "",
@@ -268,8 +368,8 @@ def parse_host_spec(spec: str) -> dict:
         return {"name": name, "type": "local"}
     if rhs.startswith("ssh://"):
         target = rhs[len("ssh://") :].strip()
-        if not target:
-            raise ValueError(f"missing SSH target in --host spec: {spec}")
+        if not target or target.startswith("-"):
+            raise ValueError(f"invalid SSH target in --host spec: {spec}")
         return {"name": name, "type": "ssh", "target": target}
     raise ValueError(f"unsupported --host spec (expected local or ssh://target): {spec}")
 
@@ -279,49 +379,88 @@ def build_remote_script(
     inbox_providers: list[str] | None = None,
     inbox_prefixes: list[str] | None = None,
     db_path: str | None = None,
+    *,
+    scan_google: bool = False,
+    google_sessions_dir: str | None = None,
+    now: datetime | None = None,
 ) -> str:
+    now_dt = now or datetime.now(timezone.utc)
     cfg = {
         "dbPath": db_path,
         "excludeThreadIds": list(exclude_thread_ids or []),
         "inboxProviders": list(inbox_providers or []),
         "inboxPrefixes": list(inbox_prefixes or []),
+        "scanGoogle": scan_google,
+        "googleSessionsDir": google_sessions_dir,
+        "dayStartIso": now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
+        "cacheCutoffIso": (now_dt - timedelta(hours=24)).isoformat().replace("+00:00", "Z"),
+        "cooldownCutoffIso": (now_dt - timedelta(hours=COOLDOWN_LOOKBACK_HOURS))
+        .isoformat()
+        .replace("+00:00", "Z"),
     }
     return REMOTE_SCRIPT_TEMPLATE.replace("__CFG_JSON__", repr(cfg))
 
 
-def scan_host(host: dict, cfg: dict) -> dict:
+def scan_host(
+    host: dict,
+    cfg: dict,
+    *,
+    scan_google: bool = False,
+    now: datetime | None = None,
+) -> dict:
+    htype = host.get("type", "local")
+    host_sessions = host.get("googleSessionsDir")
+    if not host_sessions and htype == "local":
+        host_sessions = str(cfg.get("googleSessionsDir") or "~/.pi/agent/sessions")
     script = build_remote_script(
         exclude_thread_ids=cfg["excludeThreadIds"],
         inbox_providers=cfg["inboxProviders"],
         inbox_prefixes=cfg["inboxPrefixes"],
         db_path=host.get("dbPath"),
+        scan_google=scan_google,
+        google_sessions_dir=host_sessions,
+        now=now,
     )
-    htype = host.get("type", "local")
-    if htype == "local":
-        proc = subprocess.run(
-            [sys.executable, "-c", script],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
-        )
-    elif htype == "ssh":
-        target = host.get("target")
-        if not target:
-            return {"error": f"host {host.get('name')} missing ssh target", "threads": []}
-        proc = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", target, "python3", "-"],
-            input=script,
-            capture_output=True,
-            text=True,
-            timeout=25,
-            check=False,
-        )
-    else:
-        return {"error": f"unsupported host type: {htype}", "threads": []}
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return {"error": proc.stderr.strip() or f"exit {proc.returncode}", "threads": []}
-    return json.loads(proc.stdout)
+    try:
+        if htype == "local":
+            proc = subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+        elif htype == "ssh":
+            target = str(host.get("target") or "").strip()
+            if not target or target.startswith("-"):
+                return {"error": f"host {host.get('name')} invalid ssh target", "threads": []}
+            proc = subprocess.run(
+                [
+                    "ssh",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=5",
+                    "--",
+                    target,
+                    "python3",
+                    "-",
+                ],
+                input=script,
+                capture_output=True,
+                text=True,
+                timeout=25,
+                check=False,
+            )
+        else:
+            return {"error": f"unsupported host type: {htype}", "threads": []}
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return {"error": proc.stderr.strip() or f"exit {proc.returncode}", "threads": []}
+        return json.loads(proc.stdout)
+    except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        return {"error": str(exc), "threads": []}
 
 
 def _minutes_until(iso_ts: str | None, now: datetime) -> int | None:
@@ -363,13 +502,15 @@ def _parse_duration_secs(text: str | None) -> float | None:
     for amount, unit in parts:
         val = float(amount)
         u = unit.lower()
-        if u == "h":
+        if u == "ms":
+            total += val / 1000.0
+        elif u == "h":
             total += val * 3600.0
         elif u == "m":
             total += val * 60.0
         else:
             total += val
-    return total if total > 0 else None
+    return max(1.0, total) if total > 0 else None
 
 
 def _extract_error_obj(raw: str) -> dict | None:
@@ -509,19 +650,22 @@ def has_google_key(auth_path: pathlib.Path | None = None, env: dict | None = Non
     return False
 
 
-def scan_google_quota(
+def _is_completed_ok(msg: dict) -> bool:
+    reason = str(msg.get("stopReason") or "")
+    if reason in ("error", "aborted"):
+        return False
+    if reason in ("stop", "toolUse", "length"):
+        return True
+    usage = msg.get("usage") or {}
+    return any(_number(usage.get(k)) > 0 for k in ("input", "output", "cacheRead", "cacheWrite"))
+
+
+def _scan_google_summary(
     sessions_dir: pathlib.Path | None = None,
-    auth_path: pathlib.Path | None = None,
     *,
-    daily_usd: float = DEFAULT_GOOGLE_DAILY_USD,
-    rpd: int = DEFAULT_GOOGLE_RPD,
-    known_models: tuple[str, ...] = DEFAULT_GOOGLE_MODELS,
-    env: dict | None = None,
     now: datetime | None = None,
 ) -> dict:
-    """Scan Pi Google session logs for budget spend, cache hit rate, and per-model 429s."""
     now_dt = now or datetime.now(timezone.utc)
-    now_ts = now_dt.timestamp()
     day_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
     cache_cutoff = now_dt - timedelta(hours=24)
     cooldown_cutoff = now_dt - timedelta(hours=COOLDOWN_LOOKBACK_HOURS)
@@ -530,14 +674,12 @@ def scan_google_quota(
     )
     root = sessions_dir if sessions_dir else pathlib.Path.home() / ".pi/agent/sessions"
 
-    key_ok = has_google_key(auth_path=auth_path, env=env)
     reqs = 0
     spent = 0.0
     cache_read = 0.0
     prompt_tokens = 0.0
-    latest_429_by_model: dict[str, dict] = {}
     latest_ok_by_model: dict[str, float] = {}
-    unscoped_429: dict | None = None
+    latest_err_by_model: dict[str, tuple[float, str, str, str]] = {}
 
     if root.is_dir():
         for path in root.rglob("*.jsonl"):
@@ -574,8 +716,31 @@ def scan_google_quota(
                             cost = (usage.get("cost") or {}).get("total")
                             if isinstance(cost, (int, float)) and not isinstance(cost, bool):
                                 spent += float(cost)
-                        if msg.get("stopReason") != "error":
-                            if msg_model and ts_sec > latest_ok_by_model.get(msg_model, 0.0):
+                        reason = str(msg.get("stopReason") or "")
+                        if reason == "error":
+                            if ts >= cooldown_cutoff:
+                                err = str(msg.get("errorMessage") or "")
+                                upper = err.upper()
+                                if (
+                                    "429" in err
+                                    or "RESOURCE_EXHAUSTED" in upper
+                                    or "RATE LIMIT" in upper
+                                    or "QUOTA EXCEEDED" in upper
+                                ):
+                                    prev = latest_err_by_model.get(msg_model)
+                                    if prev is None or ts_sec >= prev[0]:
+                                        latest_err_by_model[msg_model] = (
+                                            ts_sec,
+                                            ts.isoformat().replace("+00:00", "Z"),
+                                            msg_model,
+                                            err[:2500],
+                                        )
+                        elif reason != "aborted":
+                            if (
+                                _is_completed_ok(msg)
+                                and msg_model
+                                and ts_sec > latest_ok_by_model.get(msg_model, 0.0)
+                            ):
                                 latest_ok_by_model[msg_model] = ts_sec
                             if ts >= cache_cutoff:
                                 cache_read += _number(usage.get("cacheRead"))
@@ -583,27 +748,90 @@ def scan_google_quota(
                                     _number(usage.get(k))
                                     for k in ("input", "cacheRead", "cacheWrite")
                                 )
-                        elif ts >= cooldown_cutoff:
-                            cd = parse_google_429(
-                                str(msg.get("errorMessage") or ""), msg_model, ts
-                            )
-                            if cd is not None:
-                                cmodel = cd["model"]
-                                if cmodel:
-                                    prev = latest_429_by_model.get(cmodel)
-                                    if prev is None or cd["ts"] >= prev["ts"]:
-                                        latest_429_by_model[cmodel] = cd
-                                elif unscoped_429 is None or cd["ts"] >= unscoped_429["ts"]:
-                                    unscoped_429 = cd
             except OSError:
                 continue
+
+    return {
+        "reqs": reqs,
+        "spent": spent,
+        "cacheRead": cache_read,
+        "promptTokens": prompt_tokens,
+        "latestOkByModel": latest_ok_by_model,
+        "errors": [
+            {"ts": t_iso, "model": mod, "errorMessage": emsg}
+            for _, t_iso, mod, emsg in latest_err_by_model.values()
+        ],
+    }
+
+
+def aggregate_google_quota(
+    summaries: list[dict],
+    auth_path: pathlib.Path | None = None,
+    *,
+    daily_usd: float = DEFAULT_GOOGLE_DAILY_USD,
+    rpd: int = DEFAULT_GOOGLE_RPD,
+    known_models: tuple[str, ...] = DEFAULT_GOOGLE_MODELS,
+    env: dict | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """Merge per-host Google session summaries into budget, cache hit, and per-model 429s."""
+    now_dt = now or datetime.now(timezone.utc)
+    now_ts = now_dt.timestamp()
+    key_ok = has_google_key(auth_path=auth_path, env=env)
+
+    reqs = 0
+    spent = 0.0
+    cache_read = 0.0
+    prompt_tokens = 0.0
+    latest_429_by_model: dict[str, dict] = {}
+    latest_ok_by_model: dict[str, float] = {}
+    unscoped_429: dict | None = None
+
+    for summary in summaries:
+        if not isinstance(summary, dict):
+            continue
+        reqs += int(summary.get("reqs") or 0)
+        spent += _number(summary.get("spent"))
+        cache_read += _number(summary.get("cacheRead"))
+        prompt_tokens += _number(summary.get("promptTokens"))
+        for model, ts_val in (summary.get("latestOkByModel") or {}).items():
+            m = _bare_model(str(model))
+            t = _number(ts_val)
+            if m and t > latest_ok_by_model.get(m, 0.0):
+                latest_ok_by_model[m] = t
+        for err_rec in summary.get("errors") or []:
+            if not isinstance(err_rec, dict):
+                continue
+            ts_raw = err_rec.get("ts")
+            if not isinstance(ts_raw, str) or not ts_raw:
+                continue
+            try:
+                ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            cd = parse_google_429(
+                str(err_rec.get("errorMessage") or ""),
+                _bare_model(err_rec.get("model")),
+                ts,
+            )
+            if cd is None:
+                continue
+            cmodel = cd["model"]
+            if cmodel:
+                prev = latest_429_by_model.get(cmodel)
+                if prev is None or cd["ts"] >= prev["ts"]:
+                    latest_429_by_model[cmodel] = cd
+            elif unscoped_429 is None or cd["ts"] >= unscoped_429["ts"]:
+                unscoped_429 = cd
 
     active_unscoped = (
         unscoped_429 if unscoped_429 and unscoped_429["cooldown_until_ts"] > now_ts else None
     )
     model_cooldowns: dict[str, dict] = {}
     for model, cd in sorted(latest_429_by_model.items()):
-        # Clear a model's cooldown if a newer successful call succeeded or it expired.
+        # Clear a model's cooldown if it expired or a newer completed call succeeded.
         if cd["cooldown_until_ts"] <= now_ts:
             continue
         if latest_ok_by_model.get(model, 0.0) > cd["ts"]:
@@ -673,30 +901,74 @@ def scan_google_quota(
     }
 
 
-def read_quota(cfg: dict) -> dict:
-    now = datetime.now(timezone.utc)
-    qa = shutil.which("quota-axi")
-    cmd = [qa, "--json"] if qa else ["npx", "-y", "quota-axi", "--json"]
-    proc = subprocess.run(
-        cmd,
-        cwd=tempfile.gettempdir(),
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    google = scan_google_quota(
-        sessions_dir=cfg["googleSessionsDir"],
-        auth_path=cfg["googleAuthPath"],
-        daily_usd=cfg["googleDailyUsd"],
-        rpd=cfg["googleRpd"],
-        known_models=cfg["googleModels"],
+def scan_google_quota(
+    sessions_dir: pathlib.Path | None = None,
+    auth_path: pathlib.Path | None = None,
+    *,
+    daily_usd: float = DEFAULT_GOOGLE_DAILY_USD,
+    rpd: int = DEFAULT_GOOGLE_RPD,
+    known_models: tuple[str, ...] = DEFAULT_GOOGLE_MODELS,
+    env: dict | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """Scan local Pi Google session logs for budget spend, cache hit rate, and 429s."""
+    summary = _scan_google_summary(sessions_dir=sessions_dir, now=now)
+    return aggregate_google_quota(
+        [summary],
+        auth_path=auth_path,
+        daily_usd=daily_usd,
+        rpd=rpd,
+        known_models=known_models,
+        env=env,
         now=now,
     )
+
+
+def read_quota(
+    cfg: dict,
+    *,
+    google_summaries: list[dict] | None = None,
+    now: datetime | None = None,
+) -> dict:
+    now_dt = now or datetime.now(timezone.utc)
+    if google_summaries is not None:
+        google = aggregate_google_quota(
+            google_summaries,
+            auth_path=cfg["googleAuthPath"],
+            daily_usd=cfg["googleDailyUsd"],
+            rpd=cfg["googleRpd"],
+            known_models=cfg["googleModels"],
+            now=now_dt,
+        )
+    else:
+        google = scan_google_quota(
+            sessions_dir=cfg["googleSessionsDir"],
+            auth_path=cfg["googleAuthPath"],
+            daily_usd=cfg["googleDailyUsd"],
+            rpd=cfg["googleRpd"],
+            known_models=cfg["googleModels"],
+            now=now_dt,
+        )
+    qa = shutil.which("quota-axi")
+    cmd = [qa, "--json"] if qa else ["npx", "-y", "quota-axi", "--json"]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=tempfile.gettempdir(),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {"error": str(exc), "google": google}
     idx = proc.stdout.find("{")
     if idx < 0:
         return {"error": proc.stderr.strip() or "no json", "google": google}
-    data = json.loads(proc.stdout[idx:])
+    try:
+        data = json.loads(proc.stdout[idx:])
+    except ValueError as exc:
+        return {"error": f"invalid quota-axi json: {exc}", "google": google}
     out: dict = {}
     for p in data.get("providers", []):
         name = p.get("provider")
@@ -711,7 +983,7 @@ def read_quota(cfg: dict) -> dict:
                 windows[wid] = w.get("percentRemaining")
                 if w.get("resetsAt"):
                     resets[wid] = w["resetsAt"]
-                    minutes[wid] = _minutes_until(w["resetsAt"], now)
+                    minutes[wid] = _minutes_until(w["resetsAt"], now_dt)
             out[name] = {
                 "stale": bool((p.get("state") or {}).get("stale")),
                 "windows": windows,
@@ -1193,18 +1465,21 @@ def diff_mirage_inbox(
             "newGchatMessages": [],
             "newConsults": [],
             "consultUpdates": [],
+            "newCases": [],
+            "caseUpdates": [],
         }
     current = {item["threadId"]: item for item in raw}
     if not state_path.is_file():
         if not peek:
-            state_path.parent.mkdir(parents=True, exist_ok=True)
-            state_path.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
+            _atomic_write_text(state_path, json.dumps(current, indent=2) + "\n")
         return {
             "baselineInitialized": True,
             "trackedCount": len(current),
             "newGchatMessages": [],
             "newConsults": [],
             "consultUpdates": [],
+            "newCases": [],
+            "caseUpdates": [],
         }
     try:
         prev = json.loads(state_path.read_text(encoding="utf-8"))
@@ -1213,6 +1488,8 @@ def diff_mirage_inbox(
     new_gchat = []
     new_consults = []
     consult_updates = []
+    new_cases = []
+    case_updates = []
     for tid, cur in current.items():
         old = prev.get(tid)
         link = f"[{cur['title']}](t3-thread://v2/{env_id}/{tid})" if env_id else cur["title"]
@@ -1228,6 +1505,8 @@ def diff_mirage_inbox(
                 new_consults.append(entry)
             elif cur["kind"] == "gchat":
                 new_gchat.append({**entry, "newThread": True})
+            else:
+                new_cases.append(entry)
         else:
             delta = cur["itemCount"] - int(old.get("itemCount", 0))
             if delta > 0 or cur["maxOrdinal"] > int(old.get("maxOrdinal", -1)):
@@ -1242,14 +1521,17 @@ def diff_mirage_inbox(
                     new_gchat.append(entry)
                 elif cur["kind"] == "consult":
                     consult_updates.append(entry)
+                else:
+                    case_updates.append(entry)
     if not peek:
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(state_path, json.dumps(current, indent=2) + "\n")
     return {
         "trackedCount": len(current),
         "newGchatMessages": new_gchat,
         "newConsults": new_consults,
         "consultUpdates": consult_updates,
+        "newCases": new_cases,
+        "caseUpdates": case_updates,
     }
 
 
@@ -1298,9 +1580,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.auth_path:
         cfg["googleAuthPath"] = pathlib.Path(args.auth_path).expanduser()
 
+    now_dt = datetime.now(timezone.utc)
     hosts_data: dict[str, dict] = {}
+    google_summaries: list[dict] = []
     for host in cfg["hosts"]:
-        hosts_data[host["name"]] = scan_host(host, cfg)
+        hdata = scan_host(host, cfg, scan_google=not args.no_quota, now=now_dt)
+        gsummary = hdata.pop("googleSummary", None)
+        if isinstance(gsummary, dict):
+            google_summaries.append(gsummary)
+        hosts_data[host["name"]] = hdata
 
     inbox_host_name = cfg["inboxHost"]
     if not inbox_host_name and cfg["hosts"]:
@@ -1327,11 +1615,17 @@ def main(argv: list[str] | None = None) -> int:
             "newGchatMessages": [],
             "newConsults": [],
             "consultUpdates": [],
+            "newCases": [],
+            "caseUpdates": [],
         }
     for data in hosts_data.values():
         data.pop("mirageInboxRaw", None)
 
-    quota = {} if args.no_quota else read_quota(cfg)
+    quota = (
+        {}
+        if args.no_quota
+        else read_quota(cfg, google_summaries=google_summaries or None, now=now_dt)
+    )
     pools = {} if args.no_quota else evaluate_pools(quota)
     routing = {} if args.no_quota else build_routing(pools, hosts=cfg["hosts"])
     breaches = [] if args.no_quota else find_stop_limit_breaches(hosts_data, pools)
@@ -1352,14 +1646,17 @@ def main(argv: list[str] | None = None) -> int:
             cmd = [sys.executable, str(render_script), "--monitor-json", "-"]
             if args.config:
                 cmd.extend(["--config", args.config])
-            subprocess.run(
-                cmd,
-                input=raw_json,
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
+            try:
+                subprocess.run(
+                    cmd,
+                    input=raw_json,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                print(f"warning: render failed: {exc}", file=sys.stderr)
 
     print(raw_json)
     return 0

@@ -7,6 +7,7 @@ import importlib.util
 import json
 import pathlib
 import sqlite3
+import subprocess
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -127,6 +128,7 @@ def test_parse_host_spec_and_config_defaults(tmp_path: pathlib.Path, monkeypatch
     assert cfg["hosts"] == [{"name": "local", "type": "local"}]
     assert cfg["excludeThreadIds"] == []
     assert cfg["inboxEnvId"] == ""
+    assert "configPath" not in cfg
 
     with pytest.raises(FileNotFoundError):
         FM.load_config(tmp_path / "explicit-missing.json")
@@ -141,6 +143,8 @@ def test_parse_host_spec_and_config_defaults(tmp_path: pathlib.Path, monkeypatch
         FM.parse_host_spec("bad-spec")
     with pytest.raises(ValueError):
         FM.parse_host_spec("bad=http://nope")
+    with pytest.raises(ValueError):
+        FM.parse_host_spec("bad=ssh://-oProxyCommand=id")
 
 
 def test_five_pool_routing_and_expiring_5h_priority():
@@ -232,6 +236,13 @@ def test_parse_google_429_nested_and_fallbacks():
     assert plain["model"] == "gemini-helium"
     assert plain["retry_after_secs"] == 5400.0
     assert plain["is_daily"] is True
+
+    sub_sec = FM.parse_google_429(
+        "HTTP 429 rate limit exceeded. Please retry in 500ms.", "gemini-helium", ts
+    )
+    assert sub_sec is not None
+    assert sub_sec["retry_after_secs"] == 1.0
+    assert sub_sec["is_daily"] is False
 
     generic = FM.parse_google_429("RESOURCE_EXHAUSTED: try again later", "", ts)
     assert generic is not None
@@ -448,6 +459,149 @@ def test_google_unscoped_429_and_both_models_blocked():
     assert pools_both["google"]["healthy"] is False
 
 
+def test_google_aborted_does_not_clear_cooldown(tmp_path: pathlib.Path):
+    now = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
+    auth = tmp_path / "auth.json"
+    auth.write_text(json.dumps({"google": "fake-key"}), encoding="utf-8")
+    sessions = tmp_path / "sessions"
+    _write_pi_session(
+        sessions / "s1.jsonl",
+        [
+            {
+                "type": "message",
+                "timestamp": "2026-12-26T10:00:00Z",
+                "message": {
+                    "role": "assistant",
+                    "provider": "google",
+                    "model": "gemini-4-neon",
+                    "stopReason": "error",
+                    "errorMessage": _nested_429_error(
+                        model="gemini-4-neon", retry_delay="72000s"
+                    ),
+                },
+            },
+            {
+                "type": "message",
+                "timestamp": "2026-12-26T11:30:00Z",
+                "message": {
+                    "role": "assistant",
+                    "provider": "google",
+                    "model": "gemini-4-neon",
+                    "stopReason": "aborted",
+                    "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                },
+            },
+        ],
+    )
+    g = FM.scan_google_quota(sessions_dir=sessions, auth_path=auth, now=now)
+    assert "gemini-4-neon" in g["model_cooldowns"]
+    assert g["models"]["gemini-4-neon"]["healthy"] is False
+    assert g["models"]["gemini-helium"]["healthy"] is True
+
+
+def test_aggregate_google_quota_across_hosts(tmp_path: pathlib.Path):
+    now = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
+    auth = tmp_path / "auth.json"
+    auth.write_text(json.dumps({"google": "fake-key"}), encoding="utf-8")
+    local_summary = {
+        "reqs": 100,
+        "spent": 10.0,
+        "cacheRead": 800,
+        "promptTokens": 1000,
+        "latestOkByModel": {},
+        "errors": [],
+    }
+    remote_summary = {
+        "reqs": 50,
+        "spent": 5.0,
+        "cacheRead": 1000,
+        "promptTokens": 1000,
+        "latestOkByModel": {"gemini-helium": now.timestamp()},
+        "errors": [
+            {
+                "ts": "2026-12-26T09:37:31Z",
+                "model": "gemini-4-neon",
+                "errorMessage": _nested_429_error(model="gemini-4-neon", retry_delay="80548s"),
+            }
+        ],
+    }
+    g = FM.aggregate_google_quota(
+        [local_summary, remote_summary], auth_path=auth, daily_usd=50.0, now=now
+    )
+    assert g["reqs"] == 150
+    assert g["spent_usd"] == 15.0
+    assert g["budget_pct"] == 70
+    assert g["cache_pct"] == 90.0
+    assert "gemini-4-neon" in g["model_cooldowns"]
+    assert g["models"]["gemini-4-neon"]["healthy"] is False
+    assert g["models"]["gemini-helium"]["healthy"] is True
+
+
+def test_atomic_writes_ssh_separator_and_resilient_errors(tmp_path: pathlib.Path):
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(list(cmd))
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=5)
+
+    cfg = {
+        "excludeThreadIds": [],
+        "inboxProviders": ["mirage"],
+        "inboxPrefixes": ["💬"],
+        "googleSessionsDir": tmp_path / "sessions",
+        "googleAuthPath": tmp_path / "auth.json",
+        "googleDailyUsd": 50.0,
+        "googleRpd": 10000,
+        "googleModels": ("gemini-4-neon", "gemini-helium"),
+    }
+    with patch.object(FM.subprocess, "run", side_effect=fake_run):
+        res = FM.scan_host({"name": "vps", "type": "ssh", "target": "ops@host.example"}, cfg)
+    assert "error" in res
+    assert res["threads"] == []
+    assert "--" in seen_cmds[0]
+    assert seen_cmds[0][seen_cmds[0].index("--") + 1] == "ops@host.example"
+    # Ensure local sessions path is not sent to remote SSH host.
+    assert str(tmp_path / "sessions") not in FM.build_remote_script(
+        scan_google=True, google_sessions_dir=None
+    )
+
+    with patch.object(FM.subprocess, "run", side_effect=OSError("boom")):
+        q = FM.read_quota(cfg, google_summaries=[])
+    assert "error" in q
+    assert "google" in q
+
+    # Corrupt cache file warns instead of crashing render-status-html.
+    cache_path = tmp_path / "cache.json"
+    out_path = tmp_path / "out.html"
+    cache_path.write_text("{not-json", encoding="utf-8")
+    rc = RH.main(["--cache", str(cache_path), "--output", str(out_path)])
+    assert rc == 0
+    assert out_path.is_file()
+    assert not list(tmp_path.glob(".*.tmp"))
+
+    # Invalid explicit --monitor-json exits 1 without traceback.
+    bad_mon = tmp_path / "bad.json"
+    bad_mon.write_text("{bad", encoding="utf-8")
+    assert RH.main(["--monitor-json", str(bad_mon), "--output", str(out_path)]) == 1
+
+    # thread-usage rejects flag-like SSH targets and uses '--'.
+    with pytest.raises(RuntimeError):
+        TU.scan_remote_sessions("-oProxyCommand=id")
+    tu_cmds: list[list[str]] = []
+
+    def fake_tu_run(cmd, **kwargs):
+        tu_cmds.append(list(cmd))
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=5)
+
+    with (
+        patch.object(TU.subprocess, "run", side_effect=fake_tu_run),
+        pytest.raises(RuntimeError),
+    ):
+        TU.scan_remote_sessions("ops@host.example")
+    assert "--" in tu_cmds[0]
+    assert tu_cmds[0][tu_cmds[0].index("--") + 1] == "ops@host.example"
+
+
 # --- fleet-monitor: Mirage inbox diffing & read-only sqlite scan ---
 
 
@@ -476,7 +630,7 @@ def test_mirage_inbox_diff_peek_and_updates(tmp_path: pathlib.Path):
     )
     assert state.is_file()
 
-    # Subsequent poll with updated gchat + new consult.
+    # Subsequent poll with updated gchat + new consult + new case.
     raw2 = [
         {
             "threadId": "g1",
@@ -494,20 +648,43 @@ def test_mirage_inbox_diff_peek_and_updates(tmp_path: pathlib.Path):
             "maxOrdinal": 0,
             "lastPreview": "please review",
         },
+        {
+            "threadId": "k1",
+            "title": "🩺 Case 101",
+            "kind": "case",
+            "itemCount": 2,
+            "maxOrdinal": 1,
+            "lastPreview": "new case opened",
+        },
     ]
     d2 = FM.diff_mirage_inbox(
-        {"mirageInboxRaw": raw2}, state_path=state, env_id="env-1", peek=True
+        {"mirageInboxRaw": raw2}, state_path=state, env_id="env-1", peek=False
     )
     assert len(d2["newGchatMessages"]) == 1
     assert d2["newGchatMessages"][0]["newItems"] == 2
     assert "t3-thread://v2/env-1/g1" in d2["newGchatMessages"][0]["link"]
     assert len(d2["newConsults"]) == 1
     assert d2["newConsults"][0]["threadId"] == "c1"
+    assert len(d2["newCases"]) == 1
+    assert d2["newCases"][0]["threadId"] == "k1"
+
+    # Case update is emitted rather than silently dropped.
+    raw3 = list(raw2[:2]) + [{**raw2[2], "itemCount": 3, "maxOrdinal": 2, "lastPreview": "upd"}]
+    d3 = FM.diff_mirage_inbox(
+        {"mirageInboxRaw": raw3}, state_path=state, env_id="env-1", peek=True
+    )
+    assert len(d3["caseUpdates"]) == 1
+    assert d3["caseUpdates"][0]["newItems"] == 1
+    rendered_case = RH.render_html({"mirageInbox": d3})
+    assert "CASE:" in rendered_case
+    assert "Case 101" in rendered_case
 
     # Missing inbox data reports error cleanly.
     err = FM.diff_mirage_inbox({"error": "ssh failed"}, state_path=state)
     assert err["error"] == "ssh failed"
     assert err["newGchatMessages"] == []
+    assert err["newCases"] == []
+    assert err["caseUpdates"] == []
 
 
 def test_scan_local_sqlite_read_only(tmp_path: pathlib.Path):
@@ -529,10 +706,12 @@ def test_scan_local_sqlite_read_only(tmp_path: pathlib.Path):
         INSERT INTO orchestration_v2_projection_threads VALUES
             ('excl', 'Captain', '2026-12-26T00:00:00Z', '2026-12-26T02:00:00Z', NULL, NULL, 'pi', 'pi'),
             ('t-ok', 'Worker', '2026-12-26T00:00:00Z', '2026-12-26T01:00:00Z', NULL, NULL, 'pi', 'pi'),
+            ('t-agy', 'AgyClaude', '2026-12-26T00:00:00Z', '2026-12-26T01:30:00Z', NULL, NULL, 'antigravity', 'antigravity'),
             ('m-1', '💬 Inbox', '2026-12-26T00:00:00Z', '2026-12-26T01:00:00Z', NULL, NULL, 'mirage', 'mirage');
         INSERT INTO orchestration_v2_projection_runs VALUES
-            ('excl', 'r0', 1, 'pi', 'pi', 'running', NULL, '{"model":"google/gemini-helium"}'),
-            ('t-ok', 'r1', 1, 'pi', 'pi', 'completed', '2026-12-26T01:00:00Z', '{"model":"google/gemini-4-neon"}');
+            ('excl', 'r0', 1, 'pi', 'pi', 'running', NULL, '{"modelSelection":{"model":"google/gemini-helium"}}'),
+            ('t-ok', 'r1', 1, 'pi', 'pi', 'completed', '2026-12-26T01:00:00Z', '{"modelSelection":{"model":"google/gemini-4-neon"}}'),
+            ('t-agy', 'r3', 1, 'antigravity', 'antigravity', 'running', NULL, '{"modelSelection":{"model":"claude-opus-5-5"}}');
         INSERT INTO orchestration_v2_projection_turn_items VALUES
             ('t-ok', 'r1', 1, 'system_notice', 'done', '{"text":"429 quota exceeded"}'),
             ('m-1', 'r2', 0, 'user_message', 'done', '{"text":"hi there"}');
@@ -546,10 +725,24 @@ def test_scan_local_sqlite_read_only(tmp_path: pathlib.Path):
         "inboxProviders": ["mirage"],
         "inboxPrefixes": ["💬", "🩺"],
     }
-    res = FM.scan_host({"name": "local", "type": "local", "dbPath": str(db)}, cfg)
-    assert [t["threadId"] for t in res["threads"]] == ["t-ok"]
-    assert res["threads"][0]["alerts"][0].startswith("quota_msg:")
+    res = FM.scan_host(
+        {
+            "name": "local",
+            "type": "local",
+            "dbPath": str(db),
+            "googleSessionsDir": str(tmp_path / "no-sessions"),
+        },
+        cfg,
+        scan_google=True,
+    )
+    by_id = {t["threadId"]: t for t in res["threads"]}
+    assert set(by_id.keys()) == {"t-ok", "t-agy"}
+    assert by_id["t-ok"]["model"] == "google/gemini-4-neon"
+    assert by_id["t-ok"]["alerts"][0].startswith("quota_msg:")
+    assert by_id["t-agy"]["model"] == "claude-opus-5-5"
+    assert FM._thread_pool(by_id["t-agy"]["provider"], by_id["t-agy"]["model"]) == "agy_claude"
     assert [m["threadId"] for m in res["mirageInboxRaw"]] == ["m-1"]
+    assert res["googleSummary"]["reqs"] == 0
 
 
 # --- render-status-html ---
@@ -754,25 +947,66 @@ def test_thread_usage_parsing_dedupe_and_merge(tmp_path: pathlib.Path):
                 },
             }
         ),
+        # Offset timestamp 01:30+02:00 == 23:30Z (before since 00:00Z).
+        json.dumps(
+            {
+                "timestamp": "2026-12-26T01:30:00+02:00",
+                "cwd": "/x/worktrees/tz-old",
+                "message": {
+                    "id": "m-tz",
+                    "model": "claude-opus-5-6",
+                    "usage": {"input_tokens": 500000},
+                },
+            }
+        ),
+        # Mixed Haiku + Opus in the same folder should be priced per model.
+        json.dumps(
+            {
+                "timestamp": "2026-12-26T03:00:00Z",
+                "cwd": "/x/worktrees/feat-b",
+                "message": {
+                    "id": "m-opus",
+                    "model": "claude-opus-5-6",
+                    "usage": {"output_tokens": 100000},
+                },
+            }
+        ),
     ]
     log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    rows = TU.scan_local_sessions(tmp_path / "projects", since="2026-12-26T00:00")
-    assert set(rows.keys()) == {"feat-a", "feat-b"}
-    assert rows["feat-a"][0] == 1
-    assert rows["feat-a"][1] == 1000
-    assert rows["feat-b"][0] == 2
-    assert rows["feat-b"][1] == 1000
+    # scan_local_sessions runs in-process (no subprocess spawn).
+    with patch.object(TU.subprocess, "run", side_effect=AssertionError("must not spawn")):
+        rows = TU.scan_local_sessions(tmp_path / "projects", since="2026-12-26T00:00Z")
 
-    TU.merge_rows(rows, {"feat-c": [3, 100, 0, 0, 100, "claude-sonnet-5-6"]}, prefix="remote")
+    assert set(rows.keys()) == {
+        "feat-a\x00claude-opus-5-6",
+        "feat-b\x00claude-haiku-5-5",
+        "feat-b\x00claude-opus-5-6",
+    }
+    assert rows["feat-a\x00claude-opus-5-6"][0] == 1
+    assert rows["feat-a\x00claude-opus-5-6"][1] == 1000
+    assert rows["feat-b\x00claude-haiku-5-5"][0] == 2
+    assert rows["feat-b\x00claude-haiku-5-5"][1] == 1000
+    assert rows["feat-b\x00claude-opus-5-6"][4] == 100000
+
+    TU.merge_rows(
+        rows,
+        {"feat-c\x00claude-sonnet-5-6": [3, 100, 0, 0, 100, "feat-c", "claude-sonnet-5-6"]},
+        prefix="remote",
+    )
     summary = TU.summarize_rows(rows)
-    assert summary[0]["folder"] == "feat-a"
+    assert summary[0]["folder"] == "feat-b"
+    assert summary[0]["model"] == "claude-opus-5-6"
+    assert summary[0]["est_usd"] == 2.5
     assert any(item["folder"] == "remote:feat-c" for item in summary)
 
     table = TU.format_table(summary)
     assert "est$" in table
     assert "feat-a" in table
     assert "remote:feat-c" in table
+
+    with pytest.raises(ValueError):
+        TU.scan_local_sessions(tmp_path / "projects", since="not-a-timestamp")
 
     with patch.object(TU, "scan_remote_sessions", return_value={}):
         assert (

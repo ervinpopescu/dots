@@ -14,6 +14,7 @@ import os
 import pathlib
 import re
 import sys
+import tempfile
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -24,17 +25,28 @@ SAFE_OWNER_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 SAFE_URL_RE = re.compile(r"^(?:https?|file)://")
 
 
-def _xdg_path(env_var: str, fallback_rel: str, suffix: str) -> pathlib.Path:
-    base = os.environ.get(env_var)
-    root = pathlib.Path(base) if base else pathlib.Path.home() / fallback_rel
-    return root / "cptn-fleet" / suffix
+def _atomic_write_text(path: pathlib.Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def default_config_path() -> pathlib.Path:
     env_cfg = os.environ.get("CPTN_FLEET_CONFIG")
     if env_cfg:
         return pathlib.Path(env_cfg).expanduser()
-    return _xdg_path("XDG_CONFIG_HOME", ".config", "config.json")
+    base = os.environ.get("XDG_CONFIG_HOME")
+    root = pathlib.Path(base) if base else pathlib.Path.home() / ".config"
+    return root / "cptn-fleet" / "config.json"
 
 
 def default_state_dir() -> pathlib.Path:
@@ -362,6 +374,8 @@ def render_html(
     new_consults = inbox.get("newConsults") or []
     new_gchat = inbox.get("newGchatMessages") or []
     consult_upd = inbox.get("consultUpdates") or []
+    new_cases = inbox.get("newCases") or []
+    case_upd = inbox.get("caseUpdates") or []
     inbox_alerts = []
     for item in new_consults:
         inbox_alerts.append(
@@ -371,6 +385,16 @@ def render_html(
     for item in consult_upd:
         inbox_alerts.append(
             f"<li><strong>CONSULT:</strong> {html.escape(str(item.get('title', '')))}"
+            f" (+{int(item.get('newItems', 1))}) - {html.escape(str(item.get('preview', '')))}</li>"
+        )
+    for item in new_cases:
+        inbox_alerts.append(
+            f"<li><strong>NEW CASE:</strong> {html.escape(str(item.get('title', '')))}"
+            f" - {html.escape(str(item.get('preview', '')))}</li>"
+        )
+    for item in case_upd:
+        inbox_alerts.append(
+            f"<li><strong>CASE:</strong> {html.escape(str(item.get('title', '')))}"
             f" (+{int(item.get('newItems', 1))}) - {html.escape(str(item.get('preview', '')))}</li>"
         )
     for item in new_gchat:
@@ -655,21 +679,33 @@ def main(argv: list[str] | None = None) -> int:
     if args.monitor_json == "-":
         raw = sys.stdin.read()
         if raw.strip():
-            monitor = json.loads(raw)
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps(monitor, indent=2) + "\n", encoding="utf-8")
+            try:
+                monitor = json.loads(raw)
+            except ValueError as exc:
+                print(f"error: invalid monitor JSON on stdin: {exc}", file=sys.stderr)
+                return 1
+            _atomic_write_text(cache_path, json.dumps(monitor, indent=2) + "\n")
     elif args.monitor_json:
-        monitor = json.loads(pathlib.Path(args.monitor_json).read_text(encoding="utf-8"))
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(monitor, indent=2) + "\n", encoding="utf-8")
+        try:
+            monitor = json.loads(pathlib.Path(args.monitor_json).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"error: failed to read monitor JSON: {exc}", file=sys.stderr)
+            return 1
+        _atomic_write_text(cache_path, json.dumps(monitor, indent=2) + "\n")
     elif cache_path.is_file():
-        monitor = json.loads(cache_path.read_text(encoding="utf-8"))
+        try:
+            monitor = json.loads(cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"warning: ignoring unreadable cache {cache_path}: {exc}", file=sys.stderr)
 
-    queue_md = (
-        queue_path.read_text(encoding="utf-8") if queue_path and queue_path.is_file() else ""
-    )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(
+    queue_md = ""
+    if queue_path and queue_path.is_file():
+        try:
+            queue_md = queue_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"warning: ignoring unreadable queue {queue_path}: {exc}", file=sys.stderr)
+    _atomic_write_text(
+        out_path,
         render_html(
             monitor,
             note=args.note,
@@ -679,7 +715,6 @@ def main(argv: list[str] | None = None) -> int:
             tracked_items=cfg["trackedItems"],
             extra_links=cfg["extraLinks"],
         ),
-        encoding="utf-8",
     )
     print(str(out_path))
     return 0

@@ -13,6 +13,7 @@ import os
 import pathlib
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 # Approximate USD per 1M tokens: (input, cache_write, cache_read, output).
 MODEL_RATES: dict[str, tuple[float, float, float, float]] = {
@@ -21,12 +22,27 @@ MODEL_RATES: dict[str, tuple[float, float, float, float]] = {
     "claude-haiku": (0.8, 1.0, 0.08, 4.0),
 }
 DEFAULT_RATE: tuple[float, float, float, float] = (3.0, 3.75, 0.3, 15.0)
+USAGE_FIELDS = (
+    "input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "output_tokens",
+)
 
 SCAN_SCRIPT_TEMPLATE = r"""
-import json, pathlib
+import datetime, json, pathlib
 CFG = __CFG_JSON__
+USAGE_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+def _parse_ts(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=datetime.timezone.utc) if dt.tzinfo is None else dt
 root = pathlib.Path(CFG["sessionsDir"]).expanduser()
-since = CFG["since"]
+since_dt = _parse_ts(CFG["since"]) if CFG["since"] else None
 rows = {}
 if root.is_dir():
     for path in root.rglob("*.jsonl"):
@@ -43,29 +59,38 @@ if root.is_dir():
                     msg = obj.get("message")
                     if not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
                         continue
-                    ts = str(obj.get("timestamp") or "")
-                    if since and ts < since:
-                        continue
+                    ts_raw = str(obj.get("timestamp") or "")
+                    if since_dt is not None:
+                        ts_dt = _parse_ts(ts_raw)
+                        if ts_dt is None or ts_dt < since_dt:
+                            continue
                     mid = msg.get("id")
-                    key = str(mid) if mid else f"{path.name}:{ts}:{idx}"
+                    key = str(mid) if mid else f"{path.name}:{ts_raw}:{idx}"
                     seen[key] = (msg["usage"], str(obj.get("cwd") or ""), str(msg.get("model") or ""))
         except OSError:
             continue
         for usage, cwd, model in seen.values():
             folder = cwd.split("/worktrees/")[-1][-60:] if cwd else path.parent.name[-60:]
-            rec = rows.setdefault(folder, [0, 0, 0, 0, 0, model])
+            row_key = f"{folder}\x00{model}"
+            rec = rows.setdefault(row_key, [0, 0, 0, 0, 0, folder, model])
             rec[0] += 1
-            for i, k in enumerate(
-                ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"),
-                1,
-            ):
+            for i, k in enumerate(USAGE_FIELDS, 1):
                 val = usage.get(k)
                 if isinstance(val, (int, float)) and not isinstance(val, bool):
                     rec[i] += int(val)
-            if not rec[5] and model:
-                rec[5] = model
 print(json.dumps(rows))
 """
+
+
+def _parse_ts(raw: str) -> datetime | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
 def _rate_for_model(model: str) -> tuple[float, float, float, float]:
@@ -90,20 +115,52 @@ def estimate_cost(
 
 
 def scan_local_sessions(sessions_dir: pathlib.Path, since: str = "") -> dict[str, list]:
-    script = SCAN_SCRIPT_TEMPLATE.replace(
-        "__CFG_JSON__",
-        repr({"sessionsDir": str(sessions_dir), "since": since}),
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    if proc.returncode != 0 or not proc.stdout.strip():
-        raise RuntimeError(proc.stderr.strip() or f"scan failed with exit {proc.returncode}")
-    return json.loads(proc.stdout)
+    """Scan local JSONL session logs in-process, grouped by (folder, model)."""
+    root = sessions_dir.expanduser()
+    since_dt = _parse_ts(since) if since else None
+    if since and since_dt is None:
+        raise ValueError(f"invalid ISO timestamp for since: {since}")
+    rows: dict[str, list] = {}
+    if not root.is_dir():
+        return rows
+    for path in root.rglob("*.jsonl"):
+        seen: dict[str, tuple[dict, str, str]] = {}
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                for idx, line in enumerate(handle):
+                    if '"usage"' not in line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    msg = obj.get("message")
+                    if not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
+                        continue
+                    ts_raw = str(obj.get("timestamp") or "")
+                    if since_dt is not None:
+                        ts_dt = _parse_ts(ts_raw)
+                        if ts_dt is None or ts_dt < since_dt:
+                            continue
+                    mid = msg.get("id")
+                    key = str(mid) if mid else f"{path.name}:{ts_raw}:{idx}"
+                    seen[key] = (
+                        msg["usage"],
+                        str(obj.get("cwd") or ""),
+                        str(msg.get("model") or ""),
+                    )
+        except OSError:
+            continue
+        for usage, cwd, model in seen.values():
+            folder = cwd.split("/worktrees/")[-1][-60:] if cwd else path.parent.name[-60:]
+            row_key = f"{folder}\x00{model}"
+            rec = rows.setdefault(row_key, [0, 0, 0, 0, 0, folder, model])
+            rec[0] += 1
+            for i, k in enumerate(USAGE_FIELDS, 1):
+                val = usage.get(k)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    rec[i] += int(val)
+    return rows
 
 
 def scan_remote_sessions(
@@ -111,38 +168,59 @@ def scan_remote_sessions(
     sessions_dir: str = "~/.claude/projects",
     since: str = "",
 ) -> dict[str, list]:
+    tgt = target.strip()
+    if not tgt or tgt.startswith("-"):
+        raise RuntimeError(f"invalid SSH target: {target!r}")
+    if since and _parse_ts(since) is None:
+        raise RuntimeError(f"invalid ISO timestamp for since: {since}")
     script = SCAN_SCRIPT_TEMPLATE.replace(
         "__CFG_JSON__",
         repr({"sessionsDir": sessions_dir, "since": since}),
     )
-    proc = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", target, "python3", "-"],
-        input=script,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", tgt, "python3", "-"],
+            input=script,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise RuntimeError(f"ssh scan failed for {tgt}: {exc}") from exc
     if proc.returncode != 0 or not proc.stdout.strip():
-        raise RuntimeError(proc.stderr.strip() or f"ssh scan failed for {target}")
-    return json.loads(proc.stdout)
+        raise RuntimeError(proc.stderr.strip() or f"ssh scan failed for {tgt}")
+    try:
+        return json.loads(proc.stdout)
+    except ValueError as exc:
+        raise RuntimeError(f"invalid JSON from {tgt}: {exc}") from exc
 
 
 def merge_rows(target: dict[str, list], incoming: dict[str, list], prefix: str = "") -> None:
-    for folder, vals in incoming.items():
-        key = f"{prefix}:{folder}" if prefix else folder
-        rec = target.setdefault(key, [0, 0, 0, 0, 0, vals[5] if len(vals) > 5 else ""])
+    for row_key, vals in incoming.items():
+        if len(vals) >= 7:
+            folder = str(vals[5])
+            model = str(vals[6])
+        else:
+            folder = str(row_key)
+            model = str(vals[5]) if len(vals) > 5 else ""
+        prefixed_folder = f"{prefix}:{folder}" if prefix else folder
+        out_key = f"{prefixed_folder}\x00{model}"
+        rec = target.setdefault(out_key, [0, 0, 0, 0, 0, prefixed_folder, model])
         for i in range(5):
             rec[i] += int(vals[i])
-        if not rec[5] and len(vals) > 5 and vals[5]:
-            rec[5] = vals[5]
 
 
 def summarize_rows(rows: dict[str, list]) -> list[dict]:
     items = []
-    for folder, rec in rows.items():
+    for row_key, rec in rows.items():
         calls, inp, cw, cr, out = (int(rec[i]) for i in range(5))
-        model = str(rec[5]) if len(rec) > 5 else ""
+        if len(rec) >= 7:
+            folder = str(rec[5])
+            model = str(rec[6])
+        else:
+            folder = str(row_key)
+            model = str(rec[5]) if len(rec) > 5 else ""
         est = estimate_cost(inp, cw, cr, out, model)
         items.append(
             {
@@ -156,7 +234,7 @@ def summarize_rows(rows: dict[str, list]) -> list[dict]:
                 "est_usd": round(est, 4),
             }
         )
-    items.sort(key=lambda r: (-r["est_usd"], -r["calls"], r["folder"]))
+    items.sort(key=lambda r: (-r["est_usd"], -r["calls"], r["folder"], r["model"]))
     return items
 
 
@@ -179,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
         "since",
         nargs="?",
         default="",
-        help="UTC ISO timestamp prefix lower bound (e.g. 2026-12-25T20:40)",
+        help="UTC ISO timestamp lower bound (e.g. 2026-12-25T20:40)",
     )
     ap.add_argument(
         "--sessions-dir",
@@ -202,7 +280,11 @@ def main(argv: list[str] | None = None) -> int:
 
     merged: dict[str, list] = {}
     local_dir = pathlib.Path(args.sessions_dir).expanduser()
-    merge_rows(merged, scan_local_sessions(local_dir, since=args.since))
+    try:
+        merge_rows(merged, scan_local_sessions(local_dir, since=args.since))
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     for target in args.ssh:
         try:
             remote = scan_remote_sessions(target, args.remote_sessions_dir, since=args.since)
