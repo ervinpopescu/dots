@@ -25,7 +25,6 @@ class EntryWindow(Gtk.Window):
             "<big>Please enter your password for the system performance mode applet</big>"
         )
         self.title.set_line_wrap(True)
-        # self.title.set_max_width_chars(90)
         vbox.pack_start(self.title, True, True, 0)
 
         self.entry = Gtk.Entry()
