@@ -198,6 +198,7 @@
             ./nix/home/profiles/zsh.nix
             ./nix/home/profiles/legacy-static.nix
             ./nix/home/profiles/agents.nix
+            ./nix/home/profiles/t3.nix
             ./nix/home/profiles/completions.nix
             ./nix/home/profiles/${profile}.nix
             {
@@ -273,6 +274,7 @@
                       ./nix/home/profiles/zsh.nix
                       ./nix/home/profiles/legacy-static.nix
                       ./nix/home/profiles/agents.nix
+                      ./nix/home/profiles/t3.nix
                       ./nix/home/profiles/completions.nix
                       ./nix/home/profiles/macbook.nix
                     ];
@@ -367,6 +369,32 @@
           home-cloudtop = self.homeConfigurations."ervinadrian@cloudtop".activationPackage;
           home-hp = self.homeConfigurations."ervin@hp".activationPackage;
           home-lenovo = self.homeConfigurations."ervin@lenovo".activationPackage;
+          t3-settings =
+            let
+              cloudtop = self.homeConfigurations."ervinadrian@cloudtop".config.home.activation;
+              aslan = self.homeConfigurations."ervin@aslan".config.home.activation;
+              hp = self.homeConfigurations."ervin@hp".config.home.activation;
+              lenovo = self.homeConfigurations."ervin@lenovo".config.home.activation;
+              assertT3 =
+                lib.assertMsg (
+                  !(builtins.hasAttr "syncT3Settings" cloudtop)
+                ) "cloudtop must not have syncT3Settings"
+                && lib.assertMsg (builtins.hasAttr "syncT3Settings" aslan) "aslan must have syncT3Settings"
+                && lib.assertMsg (lib.hasInfix "/home/ervin/.t3/userdata/settings.json" aslan.syncT3Settings.data) "aslan must fill settings.json"
+                && lib.assertMsg (
+                  !(lib.hasInfix "client-settings.json" aslan.syncT3Settings.data)
+                ) "aslan must not fill client-settings.json"
+                && lib.assertMsg (
+                  builtins.hasAttr "syncT3Settings" hp
+                  && !(lib.hasInfix "client-settings.json" hp.syncT3Settings.data)
+                ) "hp must fill server settings only"
+                && lib.assertMsg (
+                  builtins.hasAttr "syncT3Settings" lenovo
+                  && !(lib.hasInfix "client-settings.json" lenovo.syncT3Settings.data)
+                ) "lenovo must fill server settings only";
+            in
+            assert assertT3;
+            (pkgsFor system).runCommand "t3-settings-check" { } "touch $out";
         }
         // lib.optionalAttrs (system == "aarch64-darwin") {
           chezmoi-parity = chezmoiParityCheckFor system [
@@ -377,6 +405,19 @@
           ];
           darwin-macbook = self.darwinConfigurations."macbook-apple-silicon".system;
           home-macbook = self.homeConfigurations."ervin@macbook-apple-silicon".activationPackage;
+          t3-settings =
+            let
+              darwinMac =
+                self.darwinConfigurations."macbook-apple-silicon".config.home-manager.users.ervin.home.activation;
+              homeMac = self.homeConfigurations."ervin@macbook-apple-silicon".config.home.activation;
+              assertMac =
+                name: act:
+                lib.assertMsg (builtins.hasAttr "syncT3Settings" act) "${name} must have syncT3Settings"
+                && lib.assertMsg (lib.hasInfix "/Users/ervin/.t3/userdata/settings.json" act.syncT3Settings.data) "${name} must fill settings.json"
+                && lib.assertMsg (lib.hasInfix "/Users/ervin/.t3/userdata/client-settings.json" act.syncT3Settings.data) "${name} must fill client-settings.json";
+            in
+            assert assertMac "darwin-macbook" darwinMac && assertMac "home-macbook" homeMac;
+            (pkgsFor system).runCommand "t3-settings-check" { } "touch $out";
         }
       );
 
