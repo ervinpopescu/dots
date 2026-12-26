@@ -1,8 +1,9 @@
 return {
   {
     "okuuva/auto-save.nvim",
+    event = { "InsertLeave", "TextChanged" },
+    cmd = "ASToggle",
     opts = { debounce_delay = 1000 },
-    lazy = false,
   },
   {
     "ethanholz/nvim-lastplace",
@@ -17,7 +18,7 @@ return {
   },
   {
     "cappyzawa/trim.nvim",
-    lazy = false,
+    event = "BufWritePre",
     config = function()
       require("trim").setup({
         ft_blocklist = { "markdown" },
@@ -30,10 +31,11 @@ return {
     end,
   },
   { "kylechui/nvim-surround", event = "VeryLazy", opts = {} },
-  { "wsdjeg/vim-fetch" },
+  { "wsdjeg/vim-fetch", lazy = false },
   {
     "jake-stewart/multicursor.nvim",
     branch = "1.0",
+    event = "VeryLazy",
     config = function()
       local mc = require("multicursor-nvim")
       mc.setup()
@@ -97,6 +99,8 @@ return {
   },
   {
     "stevearc/oil.nvim",
+    -- Eager so it replaces netrw for directory arguments and :edit <dir>.
+    lazy = false,
     opts = {
       columns = { "icon", "permissions", "size", "mtime" },
       view_options = { show_hidden = true },

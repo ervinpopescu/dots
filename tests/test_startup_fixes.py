@@ -354,3 +354,12 @@ def test_zprofile_exports_the_homebrew_completion_folder(tmp_path):
 def test_git_plugin_takes_the_version_of_the_selected_git():
     assert "pkgs.git.version" not in ZSH_NIX
     assert "ZSH_CACHE_DIR=" in ZSH_NIX
+
+
+@pytest.mark.parametrize(
+    "spec_file,command",
+    [("lang.lua.tmpl", "VimtexInverseSearch"), ("editing.lua", "ASToggle")],
+)
+def test_lazy_plugin_command_is_a_trigger(spec_file, command):
+    text = (REPO_ROOT / "dot_config/nvim/lua/plugins" / spec_file).read_text()
+    assert f'cmd = "{command}",' in text
