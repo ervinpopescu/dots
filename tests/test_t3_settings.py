@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -670,8 +671,11 @@ def test_activation_continues_when_userdata_is_a_regular_file_with_nix(tmp_path)
     # Never run the script against the real userdata directory.
     assert str(fake_userdata) in patched
     assert userdata not in patched
+    # Activation runs under Nix bash; macOS /bin/bash 3.2 lacks `[[ -v`.
+    wrapper = re.search(r"/nix/store/\S+/bin/sync-writable-json", patched).group()
+    nix_bash = Path(wrapper).read_text().splitlines()[0].removeprefix("#!")
     res = subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", patched],
+        [nix_bash, "-euo", "pipefail", "-c", patched],
         capture_output=True,
         text=True,
         env=os.environ | {"HOME": str(tmp_path)},
