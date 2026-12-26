@@ -85,6 +85,109 @@ let
       fi
     '';
 
+  zshPluginGitPrompt = pkgs.fetchFromGitHub {
+    owner = "woefe";
+    repo = "git-prompt.zsh";
+    rev = "c7f1d4dee4920cca4559c416a2b4c8a064dc9f45";
+    hash = "sha256-dSy7uDOKPfDWi6RyQqWjjWUMjY/6OqF4usEm+ipGS6o=";
+  };
+
+  zshPluginTerraform = pkgs.fetchFromGitHub {
+    owner = "macunha1";
+    repo = "zsh-terraform";
+    rev = "765393233a42ea4d854059a40b6ef6961132fd78";
+    hash = "sha256-00fLxHX0WadJ1RXBfp8CVc377kxFmB2bZZjmRHuOZLQ=";
+  };
+
+  # Pinned plugin bundle built at Nix evaluation time to avoid zplug's
+  # per-launch install/cache checks (python + cat subprocesses).
+  zshPluginBundle = pkgs.runCommand "zsh-plugin-bundle" { } ''
+    # compaudit rejects a completion folder whose parent others can write to,
+    # as /nix/store is. So completions go one level down.
+    mkdir -p "$out/completions"
+
+    # Strip terraform.zsh's fallback compinit: rc/completions.zsh runs compinit
+    # with our XDG dump path right after plugins load, so running it here caused
+    # a duplicate compinit and polluted ~/.zcompdump.
+    # Also strip its fpath line: it would add the bundle root again.
+    sed -e '/^(( \$+functions\[compdef\] )) || {/,/^}/d' -e '/^fpath=/d' \
+      "${zshPluginTerraform}/terraform.zsh" > "$out/terraform.zsh"
+    ln -s "${zshPluginTerraform}/_terraform" "$out/completions/_terraform"
+
+    cat > "$out/plugins.zsh" <<'EOF'
+    zstyle ":omz:alpha:lib:git" async-prompt no
+
+    # zsh-abbr configuration must be set before sourcing the plugin.
+    export ABBR_TMPDIR="''${TMPDIR:-/tmp}/zsh-abbr-''${UID}/"
+    export ABBR_USER_ABBREVIATIONS_FILE="$ZDOTDIR"/files/abbreviations
+
+    fpath=(
+      "${pkgs.zsh-completions}/share/zsh/site-functions"
+      "${pkgs.zsh-abbr}/share/zsh/zsh-abbr/completions"
+      "''${0:A:h}/completions"
+      $fpath
+    )
+
+    # Queue compdef calls from plugins until rc/completions.zsh runs compinit,
+    # also when a system compinit already ran: the next compinit drops its entries.
+    typeset -ga _nix_deferred_compdefs
+    compdef() { _nix_deferred_compdefs+=("''${(j: :)''${(q)@}}"); }
+
+    source "${pkgs.zsh-history-substring-search}/share/zsh/plugins/zsh-history-substring-search/zsh-history-substring-search.plugin.zsh"
+    source "${zshPluginGitPrompt}/git-prompt.zsh"
+    source "${zshPluginGitPrompt}/examples/multiline.zsh"
+    source "${pkgs.zsh-autosuggestions}/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.plugin.zsh"
+    source "${pkgs.zsh-z}/share/zsh-z/zsh-z.plugin.zsh"
+    source "''${0:A:h}/terraform.zsh"
+    source "${pkgs.oh-my-zsh}/share/oh-my-zsh/lib/git.zsh"
+    # The git plugin caches `git version` here, keyed on the selected Git.
+    ZSH_CACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/oh-my-zsh"
+    [[ -d "$ZSH_CACHE_DIR" ]] || mkdir -p "$ZSH_CACHE_DIR"
+    source "${pkgs.oh-my-zsh}/share/oh-my-zsh/plugins/git/git.plugin.zsh"
+    source "${pkgs.zsh-fast-syntax-highlighting}/share/zsh/plugins/fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh"
+
+    # Load zsh-abbr on the first Space or Enter so startup stays fast. ZLE
+    # buffers typed input. .zshrc binds these wrappers after all key setup.
+    _zsh_abbr_loaded=0
+    _load_zsh_abbr() {
+      (( _zsh_abbr_loaded )) && return 0
+      _zsh_abbr_loaded=1
+      # zsh-abbr chains to a user accept-line, which would recurse into the
+      # lazy Enter wrapper.
+      zle -A .accept-line accept-line
+      source "${pkgs.zsh-abbr}/share/zsh/zsh-abbr/zsh-abbr.plugin.zsh"
+      if (( $+widgets[abbr-expand-and-insert] )); then
+        bindkey ' ' abbr-expand-and-insert
+        bindkey '^ ' magic-space
+      fi
+    }
+    _abbr_lazy_space() {
+      _load_zsh_abbr
+      if (( $+widgets[abbr-expand-and-insert] )); then
+        zle abbr-expand-and-insert
+      else
+        zle self-insert
+      fi
+    }
+    zle -N _abbr_lazy_space
+    _abbr_lazy_accept() {
+      _load_zsh_abbr
+      if (( $+widgets[abbr-expand-and-accept] )); then
+        zle abbr-expand-and-accept
+      else
+        zle .accept-line
+      fi
+    }
+    zle -N _abbr_lazy_accept
+    EOF
+
+    {
+      echo '# Pre-generated shell hooks (rebuilt when direnv or zoxide updates).'
+      "${pkgs.direnv}/bin/direnv" hook zsh
+      "${pkgs.zoxide}/bin/zoxide" init zsh
+    } > "$out/hooks-init.zsh"
+  '';
+
   zshSopsLoader = lib.concatStringsSep "\n" (
     [
       (mkSecretExport "OPENSUBTITLES_USERNAME" "zsh/opensubtitles-username")
@@ -158,6 +261,8 @@ in
     "zsh/rc/misc.zsh".text = renderZshFile ../../../dot_config/zsh/rc/misc.zsh.tmpl;
     "zsh/rc/opts.zsh".text = renderZshFile ../../../dot_config/zsh/rc/opts.zsh.tmpl;
     "zsh/rc/prompt.zsh".text = renderZshFile ../../../dot_config/zsh/rc/prompt.zsh.tmpl;
+    "zsh/nix/plugins.zsh".source = "${zshPluginBundle}/plugins.zsh";
+    "zsh/nix/hooks-init.zsh".source = "${zshPluginBundle}/hooks-init.zsh";
   }
   // lib.optionalAttrs capabilities.isArch {
     "zsh/rc/command_not_found_handler.zsh".text =

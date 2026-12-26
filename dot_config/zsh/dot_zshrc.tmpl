@@ -1,47 +1,53 @@
 # plugins
-export ZPLUG_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/zplug"
-export ZPLUG_BIN="$ZPLUG_HOME/bin"
-export ZPLUG_CACHE_DIR="$ZPLUG_HOME/cache"
-export ZPLUG_ERROR_LOG="$ZPLUG_HOME/.error_log"
-export ZPLUG_LOADFILE="$ZPLUG_HOME/packages.zsh"
-export ZPLUG_REPOS="$ZPLUG_HOME/repos"
-for _zplug_init in \
-    "/etc/profiles/per-user/${USER}/share/zplug/init.zsh" \
-    "$HOME/.nix-profile/share/zplug/init.zsh" \
-    "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profile/share/zplug/init.zsh" \
-    "/opt/homebrew/opt/zplug/init.zsh" \
-    "/usr/share/zsh/scripts/zplug/init.zsh" \
-    "$ZPLUG_HOME/init.zsh"; do
-    if [[ -r "$_zplug_init" ]]; then
-        source "$_zplug_init"
-        break
+# Prefer the Nix-built pinned bundle (no zplug runtime checks).
+# Legacy chezmoi hosts without the bundle fall back to zplug.
+if [[ -r "$ZDOTDIR/nix/plugins.zsh" ]]; then
+    source "$ZDOTDIR/nix/plugins.zsh"
+else
+    export ZPLUG_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/zplug"
+    export ZPLUG_BIN="$ZPLUG_HOME/bin"
+    export ZPLUG_CACHE_DIR="$ZPLUG_HOME/cache"
+    export ZPLUG_ERROR_LOG="$ZPLUG_HOME/.error_log"
+    export ZPLUG_LOADFILE="$ZPLUG_HOME/packages.zsh"
+    export ZPLUG_REPOS="$ZPLUG_HOME/repos"
+    for _zplug_init in \
+        "/etc/profiles/per-user/${USER}/share/zplug/init.zsh" \
+        "$HOME/.nix-profile/share/zplug/init.zsh" \
+        "${XDG_STATE_HOME:-$HOME/.local/state}/nix/profile/share/zplug/init.zsh" \
+        "/opt/homebrew/opt/zplug/init.zsh" \
+        "/usr/share/zsh/scripts/zplug/init.zsh" \
+        "$ZPLUG_HOME/init.zsh"; do
+        if [[ -r "$_zplug_init" ]]; then
+            source "$_zplug_init"
+            break
+        fi
+    done
+    unset _zplug_init
+
+    zstyle ":omz:alpha:lib:git" async-prompt no
+
+    zplug "zsh-users/zsh-history-substring-search"
+    zplug "woefe/git-prompt.zsh", use:"{git-prompt.zsh,examples/multiline.zsh}"
+    zplug "zdharma-continuum/fast-syntax-highlighting"
+    zplug "zsh-users/zsh-autosuggestions"
+    zplug "agkozak/zsh-z"
+    zplug "macunha1/zsh-terraform"
+    zplug "plugins/git", from:oh-my-zsh
+    zplug "zsh-users/zsh-completions"
+    zplug "olets/zsh-abbr", at:main, defer:2
+
+    # zsh-abbr is loaded by zplug after compinit, rather than sourced last.
+    ABBR_TMPDIR="${TMPDIR:-/tmp}/zsh-abbr-${UID}/"
+    ABBR_USER_ABBREVIATIONS_FILE="$ZDOTDIR"/files/abbreviations
+
+    if ! zplug check; then
+        printf "Install? [y/N]: "
+        if read -q; then
+            echo; zplug install
+        fi
     fi
-done
-unset _zplug_init
-
-zstyle ":omz:alpha:lib:git" async-prompt no
-
-zplug "zsh-users/zsh-history-substring-search"
-zplug "woefe/git-prompt.zsh", use:"{git-prompt.zsh,examples/multiline.zsh}"
-zplug "zdharma-continuum/fast-syntax-highlighting"
-zplug "zsh-users/zsh-autosuggestions"
-zplug "agkozak/zsh-z"
-zplug "macunha1/zsh-terraform"
-zplug "plugins/git", from:oh-my-zsh
-zplug "zsh-users/zsh-completions"
-zplug "olets/zsh-abbr", at:main, defer:2
-
-# zsh-abbr is loaded by zplug after compinit, rather than sourced last.
-ABBR_TMPDIR="${TMPDIR:-/tmp}/zsh-abbr-${UID}/"
-ABBR_USER_ABBREVIATIONS_FILE="$ZDOTDIR"/files/abbreviations
-
-if ! zplug check; then
-    printf "Install? [y/N]: "
-    if read -q; then
-        echo; zplug install
-    fi
+    zplug load
 fi
-zplug load
 
 {{ if .is_cloudtop -}}
 export NVM_DIR="$HOME/.local/share/nvm"
@@ -84,4 +90,8 @@ source "$ZDOTDIR/rc/hooks.zsh"
 if (( $+widgets[abbr-expand-and-insert] )); then
     bindkey ' ' abbr-expand-and-insert
     bindkey '^ ' magic-space
+elif (( $+widgets[_abbr_lazy_space] )); then
+    bindkey ' ' _abbr_lazy_space
+    bindkey '^ ' magic-space
+    zle -N accept-line _abbr_lazy_accept
 fi

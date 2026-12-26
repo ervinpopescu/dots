@@ -10,5 +10,9 @@ chpwd_list() {
 }
 add-zsh-hook chpwd chpwd_list
 
-command -v direnv >/dev/null && eval "$(direnv hook zsh)"
-command -v zoxide >/dev/null && eval "$(zoxide init zsh)"
+if [[ -r "${ZDOTDIR:-$XDG_CONFIG_HOME/zsh}/nix/hooks-init.zsh" ]]; then
+  source "${ZDOTDIR:-$XDG_CONFIG_HOME/zsh}/nix/hooks-init.zsh"
+else
+  command -v direnv >/dev/null && eval "$(direnv hook zsh)"
+  command -v zoxide >/dev/null && eval "$(zoxide init zsh)"
+fi

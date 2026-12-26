@@ -607,7 +607,11 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
         return True
     if rel == ".config/qtile/github_token":
         return True
-    if rel == ".config/zsh/env/secrets.zsh":
+    if rel in {
+        ".config/zsh/env/secrets.zsh",
+        ".config/zsh/nix/plugins.zsh",
+        ".config/zsh/nix/hooks-init.zsh",
+    }:
         return True
     if profile == "macbook" and rel in {
         "Library/LaunchAgents/local.splash.qwen4.plist",
