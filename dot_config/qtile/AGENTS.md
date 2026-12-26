@@ -17,6 +17,9 @@ and Wayland. The entry point is `config.py`, which detects the active backend
 ~/.config/qtile/.venv/bin/qtile check -c ~/.config/qtile/config.py
 ```
 
+On `lenovo`, `qtile-vnc` runs this configuration in a headless Wayland session
+(`QTILE_HEADLESS=1`, no idle timers) for live tests. See the `qtile-vnc` skill.
+
 ## Code Style
 
 Enforced via `pyproject.toml`:

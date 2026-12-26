@@ -35,6 +35,7 @@ ALLOWED_PUBLIC_SKILLS = frozenset(
         "local-image-gen",
         "nm-apply-amend",
         "parallel-review-fix-swarm",
+        "qtile-vnc",
         "selective-amend",
         "session-audit",
         "ship-swarm",

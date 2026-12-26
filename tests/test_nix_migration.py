@@ -2165,7 +2165,7 @@ def test_ghostty_and_config_backed_packages_declared() -> None:
         "wezterm",
         "dunst",
         "picom",
-        "python3Packages.qtile",
+        "packages/qtile.nix",
         "rofi",
         "spicetify-cli",
         "vscodium",

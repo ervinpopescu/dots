@@ -387,6 +387,7 @@ def test_qalttab_fixes():
         backend_win.Window = object
         ipc_mod = types.ModuleType("libqtile.ipc")
         ipc_mod.Client = MagicMock()
+        ipc_mod.IPCError = type("IPCError", (Exception,), {})
         log_mod = types.ModuleType("libqtile.log_utils")
         log_mod.logger = types.SimpleNamespace(debug=lambda *_a: None, error=lambda *_a: None)
         utils_mod = types.ModuleType("libqtile.utils")
@@ -778,6 +779,8 @@ def test_settings_theme_sync_screens_widgets_and_templates():
     libqtile = types.ModuleType("libqtile")
     libqtile.bar = bar_mod
     libqtile.confreader = confreader_mod
+    libqtile.hook = MagicMock()
+    libqtile.qtile = MagicMock()
     settings_stub = types.ModuleType("modules.settings")
     settings_stub.IS_WAYLAND = False
     settings_stub.bar_bg = "00000000"
@@ -826,6 +829,8 @@ def test_config_reload_handles_symlinked_nix_store_submodules():
     )
     libqtile = types.ModuleType("libqtile")
     libqtile.confreader = confreader_mod
+    libqtile.hook = MagicMock()
+    libqtile.qtile = MagicMock()
     modules_pkg = types.ModuleType("modules")
     for attr in (
         "apps_hooks",
@@ -907,6 +912,7 @@ def test_qalttab_missing_history_does_not_mark_reloaded_or_warn():
     win_mod.Window = object
     ipc_mod = types.ModuleType("libqtile.ipc")
     ipc_mod.Client = MagicMock()
+    ipc_mod.IPCError = type("IPCError", (Exception,), {})
     warnings: list[object] = []
     log_mod = types.ModuleType("libqtile.log_utils")
     log_mod.logger = types.SimpleNamespace(
