@@ -45,10 +45,6 @@ def small_spacer(**config):
     return widget.Spacer(**config)
 
 
-def stretch_spacer(**config):
-    return widget.Spacer(**config)
-
-
 def pipe(**config):
     return widget.Sep(padding=10, linewidth=5, size_percent=100, **config)
 
