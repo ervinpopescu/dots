@@ -17,9 +17,13 @@ return {
     event = "VeryLazy",
     opts = {},
   },
-  { "folke/twilight.nvim" },
+  {
+    "folke/twilight.nvim",
+    cmd = { "Twilight", "TwilightEnable", "TwilightDisable" },
+  },
   {
     "folke/todo-comments.nvim",
+    event = "VeryLazy",
     dependencies = { "nvim-lua/plenary.nvim" },
     config = function()
       require("todo-comments").setup({})
@@ -32,7 +36,7 @@ return {
   },
   {
     "folke/zen-mode.nvim",
-    lazy = false,
+    cmd = "ZenMode",
     config = function()
       require("zen-mode").setup({
         window = {
