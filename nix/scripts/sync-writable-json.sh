@@ -2,13 +2,17 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: sync-writable-json [--dry-run] [--seed-only] [--merge] [--preserve KEY]... TARGET_FILE DEFAULTS_JSON_FILE" >&2
+  echo "usage: sync-writable-json [--dry-run] [--seed-only] [--merge] [--fill] [--preserve KEY]... TARGET_FILE DEFAULTS_JSON_FILE" >&2
   exit 2
 }
 
 dry_run=0
 seed_only=0
 merge=0
+# --merge: top-level merge, the defaults win over the existing file.
+# --fill: top-level merge, the existing file wins; only missing keys are added.
+# shellcheck disable=SC2016
+merge_filter='.[0] + $defaults[0]'
 preserve_keys=()
 while (($#)); do
   case "$1" in
@@ -22,6 +26,12 @@ while (($#)); do
       ;;
     --merge)
       merge=1
+      shift
+      ;;
+    --fill)
+      merge=1
+      # shellcheck disable=SC2016
+      merge_filter='$defaults[0] + .[0]'
       shift
       ;;
     --preserve)
@@ -96,7 +106,7 @@ elif ((merge)); then
   lock_wait=0
   until mkdir -- "$lock_dir" 2>/dev/null; do
     if ((lock_wait >= 300)); then
-      echo "sync-writable-json: auth file is locked; leaving it untouched" >&2
+      echo "sync-writable-json: target file is locked; leaving it untouched" >&2
       exit 0
     fi
     sleep 0.1
@@ -111,7 +121,7 @@ elif ((merge)); then
       echo "sync-writable-json: refusing to merge into non-object JSON" >&2
       exit 0
     fi
-    if ! jq -S -s --slurpfile defaults "$defaults_file" '.[0] + $defaults[0]' "$target_file" >"$merged_tmp" 2>/dev/null; then
+    if ! jq -S -s --slurpfile defaults "$defaults_file" "$merge_filter" "$target_file" >"$merged_tmp" 2>/dev/null; then
       echo "sync-writable-json: unable to merge JSON; leaving it untouched" >&2
       exit 0
     fi

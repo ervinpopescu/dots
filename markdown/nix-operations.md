@@ -428,6 +428,17 @@ append `--exclude author-swarm --exclude ship-swarm`. The same command without
 `--dry-run` refreshes just the skill links. Removing a shared skill removes
 only its matching relative link on the next sync.
 
+## T3 Code settings
+
+`nix/data/t3/` holds the tracked T3 Code preferences: `settings.json` for every
+host except Cloudtop, `settings-<profile>.json` for host differences, and
+`client-settings.json` for the desktop app on the MacBook. Activation only adds
+keys that are missing from `~/.t3/userdata/`. A value that you change in the app
+wins, so a later change in Git does not reach a host that already has the key.
+Remove the key from the live file (with T3 Code stopped) to take the Git value.
+The repository is public: add only preference keys, and add each one to the
+allowlist in `tests/test_t3_settings.py`.
+
 ## Rust toolchains
 
 Home Manager installs the pinned Nix `rustup` launcher, not a fixed Nix
