@@ -27,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ALLOWED_PUBLIC_SKILLS = frozenset(
     {
         "authoring",
+        "dynamic-fleet-routing",
         "ebook-pipeline",
         "grill-me",
         "gws-docs",
