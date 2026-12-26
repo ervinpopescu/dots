@@ -1,8 +1,8 @@
 # shellcheck disable=all
 
 {{ if eq .chezmoi.os "darwin" -}}
-if type brew &>/dev/null; then
-  FPATH=$(brew --prefix)/share/zsh-abbr:$FPATH
+if [[ -d "${HOMEBREW_PREFIX:-/opt/homebrew}/share/zsh-abbr" ]]; then
+  fpath=("${HOMEBREW_PREFIX:-/opt/homebrew}/share/zsh-abbr" $fpath)
 fi
 fpath=(~/.local/share/zsh/completions $fpath)
 {{ else -}}
@@ -12,19 +12,136 @@ fpath=(~/.local/share/zsh/completions $fpath)
 {{ end -}}
 {{ end -}}
 
+# Remove the plugin bundle's temporary compdef queue before compinit defines it.
+(( ${+_nix_deferred_compdefs} )) && unfunction compdef 2>/dev/null || true
+
 autoload -Uz compinit
 () {
-  local zcompdump="${XDG_CACHE_HOME:-$HOME/.cache}/zcompdump"
-  local -A zst
-  mkdir -p "${zcompdump:h}"
+  emulate -L zsh
+  setopt extendedglob
+  local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}"
+  local fpath_id="$ZSH_VERSION|${(pj:|:)fpath}" ch
+  integer h1=2166136261 h2=5381
+  for ch in "${(@s::)fpath_id}"; do
+    (( h1 = ((h1 ^ #ch) * 16777619) & 0xffffffff, h2 = ((h2 * 33) ^ #ch) & 0xffffffff ))
+  done
+  local zcompdump="$cache_dir/zcompdump-${(l:8::0:)$(([##16]h1))}${(l:8::0:)$(([##16]h2))}"
+  local key="$ZSH_VERSION" key_line header dir real parent
+  local -A st seen_p
+  local -a files mtimes sizes orig_fpath dropped
+  integer stale=0 have_dump=0 dump_mtime=0 idx
+
+  mkdir -p -- "$cache_dir" 2>/dev/null
   zmodload -F zsh/stat b:zstat 2>/dev/null
   zmodload zsh/datetime 2>/dev/null
-  if [[ -f "$zcompdump" ]] && zstat -H zst +mtime "$zcompdump" 2>/dev/null && (( EPOCHSECONDS - zst[mtime] < 86400 )); then
-    compinit -C -d "$zcompdump"
-  else
-    compinit -d "$zcompdump"
+
+  if [[ -f "$zcompdump" && ! -L "$zcompdump" ]] &&
+    zstat -H st -- "$zcompdump" 2>/dev/null; then
+    dump_mtime=$st[mtime]
+    have_dump=1
   fi
+
+  # compinit only counts files. Key the dump to the Zsh version, each fpath
+  # entry (path, real path, permissions, owner, mtime/ctime), its parent
+  # permissions, and every completion file in mutable directories.
+  for dir in $fpath; do
+    real=${dir:A}
+    if [[ -d "$dir" ]] && zstat -H st -- "$dir" 2>/dev/null; then
+      key+="|${dir}=${real}:$st[mtime],$st[ctime],$st[mode],$st[uid],$st[gid]"
+      if (( have_dump && st[mtime] == dump_mtime )) && [[ "$dir" -nt "$zcompdump" ]]; then
+        stale=1
+      fi
+      parent=${dir:h}
+      if (( ! $+seen_p[$parent] )); then
+        st=()
+        if zstat -H st -- "$parent" 2>/dev/null; then
+          seen_p[$parent]="$st[mode],$st[uid],$st[gid]"
+        else
+          seen_p[$parent]=""
+        fi
+      fi
+      key+="^$seen_p[$parent]"
+      if [[ $real != (/nix/store/*|/usr/share/*) ]]; then
+        files=( "$dir"/^([^_]*|*~|*.zwc)(N-.on) )
+        if (( $#files )); then
+          mtimes=() sizes=()
+          if zstat -A mtimes +mtime -- $files 2>/dev/null &&
+            zstat -A sizes +size -- $files 2>/dev/null; then
+            key+="!${(j: :)${(@q+)files:t}}|${(j:,:)mtimes}|${(j:,:)sizes}"
+            if (( have_dump )); then
+              for (( idx = 1; idx <= $#files; idx++ )); do
+                if (( mtimes[idx] == dump_mtime )) && [[ "$files[idx]" -nt "$zcompdump" ]]; then
+                  stale=1
+                  break
+                fi
+              done
+            fi
+          else
+            stale=1
+          fi
+        fi
+      fi
+    else
+      key+="|${dir}=${real}:"
+    fi
+  done
+
+  key_line="#dots-key: ${(q+)key}"
+  if (( have_dump && ! stale && EPOCHSECONDS - dump_mtime < 86400 )) &&
+    IFS= read -r header < "$zcompdump" 2>/dev/null &&
+    [[ "$header" == "$key_line" ]]; then
+    compinit -C -d "$zcompdump"
+    return
+  fi
+
+  orig_fpath=($fpath)
+  if [[ ! -w "$cache_dir" ]]; then
+    compinit -i -D
+    return
+  fi
+
+  # -i ignores folders that others can write to. Write to a private temp file
+  # and rename atomically so symlinks are never truncated and concurrent shells
+  # never pair a key with the wrong dump. Embed dropped fpath entries so warm
+  # compinit -C enforces the same fpath security boundary.
+  local tmp_dump="$cache_dir/.zcompdump.raw.$$.$RANDOM"
+  local tmp_final="$cache_dir/.zcompdump.new.$$.$RANDOM"
+  command rm -f -- "$tmp_dump" "$tmp_dump.$HOST.$$" "$tmp_final"
+  compinit -i -d "$tmp_dump"
+  dropped=(${orig_fpath:|fpath})
+  if [[ -f "$tmp_dump" && ! -L "$tmp_dump" ]]; then
+    () {
+      setopt localoptions noclobber
+      {
+        print -r -- "$key_line"
+        if (( $#dropped )); then
+          print -r -- "() { local -a _dots_drop=( ${(j: :)${(@q+)dropped}} ); fpath=(\${fpath:|_dots_drop}); }"
+        fi
+        print -r -- "$(<"$tmp_dump")"
+      } > "$tmp_final"
+    } && if [[ -d "$zcompdump" && ! -L "$zcompdump" ]]; then
+      false
+    elif [[ "$OSTYPE" == (darwin*|*bsd*) && -x /bin/mv ]]; then
+      /bin/mv -fh -- "$tmp_final" "$zcompdump"
+    else
+      command mv -fT -- "$tmp_final" "$zcompdump" 2>/dev/null || {
+        # Fallback for non-GNU mv outside macOS/BSD: unlink a symlink first, and
+        # do not move through it when the unlink fails.
+        { [[ ! -L "$zcompdump" ]] || command rm -f -- "$zcompdump" 2>/dev/null; } &&
+          command mv -f -- "$tmp_final" "$zcompdump"
+      }
+    fi && _comp_dumpfile="$zcompdump"
+  fi
+  command rm -f -- "$tmp_dump" "$tmp_dump.$HOST.$$" "$tmp_final"
 }
+
+# Replay any compdef calls queued by the Nix zsh plugin bundle.
+if (( ${#_nix_deferred_compdefs[@]} )); then
+  for _nix_cd in "${_nix_deferred_compdefs[@]}"; do
+    eval "compdef $_nix_cd"
+  done
+  unset _nix_cd _nix_deferred_compdefs
+fi
 
 zstyle ':completion:*:*:*:*:*' menu select
 zstyle ':completion:*' auto-description 'specify: %d'
@@ -53,13 +170,32 @@ compctl -K _pip_completion pip
 
 {{ if .is_cloudtop -}}
 (( $+commands[acurl] )) && compdef _curl acurl
-[[ -f /usr/share/google-cloud-sdk/completion.zsh.inc ]] && source /usr/share/google-cloud-sdk/completion.zsh.inc
+if [[ -f /usr/share/google-cloud-sdk/completion.zsh.inc ]]; then
+  _lazy_gcloud_completion() {
+    unfunction _lazy_gcloud_completion
+    source /usr/share/google-cloud-sdk/completion.zsh.inc
+    _normal "$@"
+  }
+  compdef _lazy_gcloud_completion gcloud gsutil bq
+fi
 {{ else if eq .chezmoi.os "darwin" -}}
 compdef _eza ls
-[[ -f /opt/homebrew/share/google-cloud-sdk/completion.zsh.inc ]] && source /opt/homebrew/share/google-cloud-sdk/completion.zsh.inc
+if [[ -f /opt/homebrew/share/google-cloud-sdk/completion.zsh.inc ]]; then
+  _lazy_gcloud_completion() {
+    unfunction _lazy_gcloud_completion
+    source /opt/homebrew/share/google-cloud-sdk/completion.zsh.inc
+    _normal "$@"
+  }
+  compdef _lazy_gcloud_completion gcloud gsutil bq
+fi
 {{ else -}}
 if (( $+commands[register-python-argcomplete] && $+commands[pipx] )); then
-  eval "$(register-python-argcomplete pipx)"
+  _lazy_pipx_completion() {
+    unfunction _lazy_pipx_completion
+    eval "$(register-python-argcomplete pipx)"
+    _normal "$@"
+  }
+  compdef _lazy_pipx_completion pipx
 fi
 compdef _eza ls
 {{ end -}}
