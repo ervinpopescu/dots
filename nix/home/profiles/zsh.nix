@@ -118,7 +118,22 @@ let
     zstyle ":omz:alpha:lib:git" async-prompt no
 
     # zsh-abbr configuration must be set before sourcing the plugin.
-    export ABBR_TMPDIR="''${TMPDIR:-/tmp}/zsh-abbr-''${UID}/"
+    # Keep ABBR_TMPDIR out of shared /tmp because zsh-abbr sources files from
+    # it without checking ownership or permissions.
+    export ABBR_TMPDIR=""
+    () {
+      setopt localoptions extended_glob no_glob_subst
+      local dir="''${XDG_CACHE_HOME:-}"
+      [[ -z $dir && -n ''${HOME:-} ]] && dir="''${HOME%/}/.cache"
+      if [[ -n $dir ]]; then
+        dir="''${dir%/}/zsh-abbr-tmp"
+        [[ -e $dir || -L $dir ]] || (umask 077; mkdir -p -- "$dir") 2>/dev/null
+        local -a ok=("$dir"(#qN/Uf:go-w:))
+        (( $#ok )) && ABBR_TMPDIR="''${dir}/" && return 0
+      fi
+      [[ -o interactive ]] && print -u2 -- "zsh-abbr skipped: unsafe ABBR_TMPDIR (''${dir:-unset})"
+      return 1
+    }
     export ABBR_USER_ABBREVIATIONS_FILE="$ZDOTDIR"/files/abbreviations
 
     fpath=(
@@ -151,6 +166,7 @@ let
     _zsh_abbr_loaded=0
     _load_zsh_abbr() {
       (( _zsh_abbr_loaded )) && return 0
+      [[ -n $ABBR_TMPDIR ]] || return 1
       _zsh_abbr_loaded=1
       # zsh-abbr chains to a user accept-line, which would recurse into the
       # lazy Enter wrapper.
