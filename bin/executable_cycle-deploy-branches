@@ -339,12 +339,6 @@ def load_config(config_path: str, main_repo: str) -> Config:
         sys.stderr.write(f"❌ Error: Config file not found: {config_path}\n")
         sys.exit(1)
 
-    if config_path.endswith(".sh"):
-        sys.stderr.write(
-            f"❌ Error: Legacy .cycle-deploy.sh config '{config_path}' is not supported; please migrate to .cycle-deploy.json.\n"
-        )
-        sys.exit(1)
-
     try:
         with open(config_path, "r", encoding="utf-8") as f:
             raw = json.load(f)
@@ -1050,17 +1044,6 @@ class CycleDeployer:
             for w in targets
         )
         if not has_target_config:
-            legacy_paths = [os.path.join(self.main_repo, ".cycle-deploy.sh")] + [
-                os.path.join(w.get("worktree", ""), ".cycle-deploy.sh")
-                for w in targets
-                if w.get("worktree")
-            ]
-            legacy_found = next((p for p in legacy_paths if os.path.isfile(p)), None)
-            if legacy_found:
-                sys.stderr.write(
-                    f"❌ Error: Legacy .cycle-deploy.sh config '{legacy_found}' is not supported; please migrate to .cycle-deploy.json.\n"
-                )
-                return 1
             print(
                 f"\n{Colors.RED}❌ Error: No cycle-deploy configuration found in {self.main_repo}.{Colors.RESET}"
             )
