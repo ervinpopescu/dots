@@ -1,4 +1,5 @@
 {
+  config,
   hmTools,
   lib,
   pkgs,
@@ -110,7 +111,10 @@ in
     };
 
     sessionVariables = {
+      CARGO_HOME = "${config.xdg.dataHome}/cargo";
       EDITOR = "nvim";
+      NPM_CONFIG_USERCONFIG = "${config.xdg.configHome}/npm/npmrc";
+      RUSTUP_HOME = "${config.xdg.dataHome}/rustup";
       VISUAL = "nvim";
     };
   };

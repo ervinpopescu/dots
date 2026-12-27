@@ -47,8 +47,7 @@ in
       jdk17
       zig
 
-      # Native build tooling
-      gcc
+      # Native build tooling (Linux gcc is added below so macOS keeps /usr/bin/cc)
       clangTools
       clang-tools
       gnumake
@@ -81,6 +80,10 @@ in
       zoxide
       hyperfine
       watchexec
+    ]
+    ++ lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [
+      # Nix gcc-wrapper shadows Apple /usr/bin/cc on macOS and breaks -liconv links.
+      gcc
     ]
     ++ lib.optionals (profile == "macbook") [
       standaloneTools.crabbox
