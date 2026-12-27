@@ -6,6 +6,8 @@ quota-watch --cached      print a 180s-cached recommendation (lock-protected) an
 quota-watch --hook MODE   emit hook output for agy-session-start, agy-pre-invocation,
                           text-session-start, or text-periodic (fail-open)
 quota-watch --cache       print all-time Google prompt-cache statistics and exit
+quota-watch --serve [--port N]
+                          serve Google budget JSON on 127.0.0.1 (/usage.json only)
 quota-watch               poll every 15 min; print one line and exit on a change
                           (or when Claude, the planner, is at or below 5%)
 Stale/rate-limited Claude and Antigravity data keep last-known window values.
@@ -19,14 +21,18 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CODEX = "openai-codex/gpt-6.2-sol:medium"
 GEMINI = "antigravity/gemini-helium:high"
 DEFAULT_GOOGLE_MODEL = "google/gemini-helium:high"
 DEFAULT_GOOGLE_DAILY_USD = 50.0
 DEFAULT_GOOGLE_RPD = 10000
+DEFAULT_SERVE_PORT = 17374
+SERVE_CACHE_TTL_SECS = 60
 RECENT_429_SECS = 600
 CACHE_TTL_SECS = 180
 DEFAULT_HOOK_REFRESH_SECS = 600
@@ -315,12 +321,22 @@ def print_google_cache(report):
     print(f"error rows excluded: {errors}; duplicates skipped: {duplicates}")
 
 
+def _google_limits(env=None):
+    env = os.environ if env is None else env
+    daily_usd = float(env.get("GOOGLE_DAILY_USD") or DEFAULT_GOOGLE_DAILY_USD)
+    rpd = int(float(env.get("GOOGLE_RPD") or DEFAULT_GOOGLE_RPD))
+    return daily_usd, rpd
+
+
+def _clamp_used_pct(value):
+    return max(0, min(100, round(value)))
+
+
 def google_status(auth_path=None, sessions_dir=None, env=None, now=None):
     env = os.environ if env is None else env
     key_ok = has_google_key(auth_path=auth_path, env=env)
     usage = scan_google_usage(sessions_dir=sessions_dir, now=now)
-    daily_usd = float(env.get("GOOGLE_DAILY_USD") or DEFAULT_GOOGLE_DAILY_USD)
-    rpd = int(float(env.get("GOOGLE_RPD") or DEFAULT_GOOGLE_RPD))
+    daily_usd, rpd = _google_limits(env)
     if not key_ok:
         pct = None
         label = "off"
@@ -624,10 +640,152 @@ def run_hook(mode, stdin_text=None, env=None, now=None):
         return _hook_output(mode, None)
 
 
+def google_usage_payload(auth_path=None, sessions_dir=None, env=None, now=None):
+    env = os.environ if env is None else env
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    else:
+        now_dt = now_dt.astimezone(timezone.utc)
+    g = google_status(auth_path=auth_path, sessions_dir=sessions_dir, env=env, now=now_dt)
+    if not g["key_ok"]:
+        return {"version": 1, "accounts": []}
+    daily_usd, rpd = _google_limits(env)
+    resets_at = (
+        now_dt.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent_429 = g["recent_429"]
+    windows = []
+    if daily_usd > 0:
+        cap_str = f"${daily_usd:.0f}" if daily_usd.is_integer() else f"${daily_usd:.2f}"
+        spend_part = f"${g['spent']:.2f} of {cap_str} today"
+        windows.append(
+            {
+                "id": "daily",
+                "kind": "other",
+                "label": "Daily budget (429 rate limited)" if recent_429 else "Daily budget",
+                "usedPercent": (
+                    100 if recent_429 else _clamp_used_pct(g["spent"] / daily_usd * 100)
+                ),
+                "resetsAt": resets_at,
+            }
+        )
+    else:
+        spend_part = f"{g['reqs']} reqs today"
+    if rpd > 0:
+        req_suffix = ", 429 rate limited" if recent_429 else ""
+        windows.append(
+            {
+                "id": "requests",
+                "kind": "other",
+                "label": f"Daily requests ({g['reqs']} of {rpd}{req_suffix})",
+                "usedPercent": 100 if recent_429 else _clamp_used_pct(g["reqs"] / rpd * 100),
+                "resetsAt": resets_at,
+            }
+        )
+    account_suffix = ", 429 rate limited" if recent_429 else ""
+    return {
+        "version": 1,
+        "accounts": [
+            {
+                "id": "google-api",
+                "label": f"Google API ({spend_part}{account_suffix})",
+                "providerInstanceId": "pi",
+                "windows": windows,
+            }
+        ],
+    }
+
+
+def make_usage_server(port=DEFAULT_SERVE_PORT, payload_fn=None, cache_ttl=SERVE_CACHE_TTL_SECS):
+    get_payload = google_usage_payload if payload_fn is None else payload_fn
+    cache = {"expires": 0.0, "body": None}
+    lock = threading.Lock()
+
+    class UsageHandler(BaseHTTPRequestHandler):
+        def _send_json(self, status, data, extra_headers=()):
+            body = (
+                data
+                if isinstance(data, bytes)
+                else json.dumps(data, separators=(",", ":")).encode("utf-8")
+            )
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in extra_headers:
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _method_not_allowed(self):
+            self._send_json(405, {"error": "method not allowed"}, [("Allow", "GET")])
+
+        do_POST = _method_not_allowed
+        do_PUT = _method_not_allowed
+        do_PATCH = _method_not_allowed
+        do_DELETE = _method_not_allowed
+        do_OPTIONS = _method_not_allowed
+
+        def do_HEAD(self):
+            self._send_json(405, b"", [("Allow", "GET")])
+
+        def do_GET(self):
+            bound_port = self.server.server_address[1]
+            host = (self.headers.get("Host") or "").strip().lower()
+            if host not in {f"127.0.0.1:{bound_port}", f"localhost:{bound_port}"}:
+                self._send_json(403, {"error": "invalid host"})
+                return
+            if self.path != "/usage.json":
+                self._send_json(404, {"error": "not found"})
+                return
+            with lock:
+                now_mono = time.monotonic()
+                if cache["body"] is not None and now_mono < cache["expires"]:
+                    body = cache["body"]
+                else:
+                    try:
+                        body = json.dumps(get_payload(), separators=(",", ":")).encode("utf-8")
+                    except Exception:
+                        cache["body"] = None
+                        cache["expires"] = 0.0
+                        self._send_json(500, {"error": "usage unavailable"})
+                        return
+                    cache["body"] = body
+                    cache["expires"] = now_mono + cache_ttl
+            self._send_json(200, body)
+
+        def log_message(self, format, *args):
+            return
+
+    return ThreadingHTTPServer(("127.0.0.1", port), UsageHandler)
+
+
+def serve_usage(port=DEFAULT_SERVE_PORT):
+    with make_usage_server(port=port) as server:
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
 def main():
     args = sys.argv[1:]
     if "-h" in args or "--help" in args:
         print(__doc__.strip())
+        return
+    if args and args[0] == "--serve":
+        if len(args) == 1:
+            port = DEFAULT_SERVE_PORT
+        elif len(args) == 3 and args[1] == "--port":
+            try:
+                port = int(args[2])
+            except ValueError:
+                sys.exit(f"invalid port: {args[2]}")
+            if not 1 <= port <= 65535:
+                sys.exit(f"invalid port: {args[2]}")
+        else:
+            sys.exit(f"unknown argument(s): {' '.join(args)}\n\n{__doc__.strip()}")
+        serve_usage(port)
         return
     if len(args) == 2 and args[0] == "--hook" and args[1] in HOOK_MODES:
         out = run_hook(args[1])
