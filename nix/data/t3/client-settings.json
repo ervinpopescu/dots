@@ -13,7 +13,7 @@
   "diffLayout": "split",
   "effortDisplay": "label",
   "environmentIdentificationMode": "artwork",
-  "fileLinkOpenTarget": "dialog",
+  "fileLinkOpenTarget": "panel",
   "followUpBehavior": "queue",
   "fontFamilyCode": "",
   "fontFamilyComposer": "",
