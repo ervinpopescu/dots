@@ -27,6 +27,7 @@ def test_path_policy_blocks_unapproved_skills_and_plaintext_secrets() -> None:
     assert hygiene.check_path_policy("dot_agents/skills/local-image-gen/SKILL.md") == []
     assert hygiene.check_path_policy("dot_agents/skills/session-audit/SKILL.md") == []
     assert hygiene.check_path_policy("dot_agents/skills/shipping/SKILL.md") == []
+    assert hygiene.check_path_policy("dot_agents/skills/still-needed/SKILL.md") == []
 
     bad_skill = hygiene.check_path_policy("dot_agents/skills/internal-only-skill/SKILL.md")
     assert bad_skill and "unapproved skill" in bad_skill[0]
