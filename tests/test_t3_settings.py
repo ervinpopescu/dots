@@ -35,12 +35,21 @@ notificationsOnlyWhenNeeded panelAnimationDurationMs pullRequestLinksOpenInApp
 removeAgentCreditsOnMerge sendShortcut showSkillsInSlashMenu
 sideThreadOpenTarget sidebarProjectGroupingMode sidebarProjectSortOrder
 sidebarThreadGroupTint sidebarThreadSortOrder sidebarWorkingShelfEnabled
-threadGroupsEnabled threadPopoutWindowsEnabled timestampFormat
+storageCleanup threadGroupsEnabled threadPopoutWindowsEnabled timestampFormat
 toolCallVisibility usageHistoryRetentionDays usageLimitsShowUsed wordWrap
 """.split()
 )
 # Objects may only hold these keys, at any depth.
-ALLOWED_NESTED = {"mode", "instanceId", "model", "options", "id", "value", "provider"}
+ALLOWED_NESTED = {
+    "mode",
+    "instanceId",
+    "model",
+    "options",
+    "id",
+    "value",
+    "provider",
+    "worktreeOnMerge",
+}
 # Public built-in provider/instance IDs only (never custom instances or endpoints).
 ALLOWED_INSTANCE_IDS = {"antigravity", "claudeAgent", "codex", "pi"}
 # Approved public model IDs only (never private endpoints or internal codenames).
