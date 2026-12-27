@@ -387,6 +387,7 @@ def test_qalttab_fixes():
         backend_win.Window = object
         ipc_mod = types.ModuleType("libqtile.ipc")
         ipc_mod.Client = MagicMock()
+        ipc_mod.IPCError = type("IPCError", (Exception,), {})
         log_mod = types.ModuleType("libqtile.log_utils")
         log_mod.logger = types.SimpleNamespace(debug=lambda *_a: None, error=lambda *_a: None)
         utils_mod = types.ModuleType("libqtile.utils")
@@ -907,6 +908,7 @@ def test_qalttab_missing_history_does_not_mark_reloaded_or_warn():
     win_mod.Window = object
     ipc_mod = types.ModuleType("libqtile.ipc")
     ipc_mod.Client = MagicMock()
+    ipc_mod.IPCError = type("IPCError", (Exception,), {})
     warnings: list[object] = []
     log_mod = types.ModuleType("libqtile.log_utils")
     log_mod.logger = types.SimpleNamespace(

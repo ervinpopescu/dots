@@ -3,7 +3,7 @@ import os
 
 from libqtile import hook, qtile
 from libqtile.backend.base.window import Window
-from libqtile.ipc import Client
+from libqtile.ipc import Client, IPCError
 from libqtile.log_utils import logger
 from libqtile.utils import create_task, get_cache_dir
 
@@ -144,7 +144,7 @@ def check_response(response):
         result = response.result()
         if result:
             logger.debug(result)
-    except (OSError, RuntimeError, ValueError) as e:
+    except (IPCError, OSError, RuntimeError, ValueError) as e:
         logger.error("qalttab IPC error: %s", e)
 
 
