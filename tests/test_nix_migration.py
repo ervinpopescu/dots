@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
@@ -1897,7 +1898,7 @@ def test_context_retention_tracked_as_extension(tmp_path: Path) -> None:
 
 def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
     """Verify agents.nix and legacy-static.nix sync Pi, Claude, Gemini, and
-    Karabiner JSON configs as writable files and exercise sync-writable-json.sh."""
+    Karabiner JSON configs as writable files and exercise sync-writable-json.py."""
     agents_src = (REPO_ROOT / "nix/home/profiles/agents.nix").read_text()
     legacy_src = (REPO_ROOT / "nix/home/profiles/legacy-static.nix").read_text()
     assert "settings = piAgentSettings;" not in agents_src
@@ -1970,7 +1971,7 @@ def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
     ):
         assert expected in personal_agents_md
 
-    script = REPO_ROOT / "nix/scripts/sync-writable-json.sh"
+    script = REPO_ROOT / "nix/scripts/sync-writable-json.py"
     assert os.access(script, os.X_OK)
 
     defaults_v1 = {
@@ -2085,7 +2086,7 @@ def test_sync_writable_json_merge_for_pi_auth(tmp_path: Path) -> None:
     assert "--merge" in auth_activation
     assert '"${config.home.homeDirectory}/.pi/agent/auth.json"' in auth_activation
 
-    script = REPO_ROOT / "nix/scripts/sync-writable-json.sh"
+    script = REPO_ROOT / "nix/scripts/sync-writable-json.py"
     defaults = tmp_path / "defaults.json"
     defaults.write_text(
         json.dumps(
@@ -2175,6 +2176,45 @@ def test_sync_writable_json_merge_for_pi_auth(tmp_path: Path) -> None:
     )
     assert "non-regular path" in refused.stderr
     assert list(linked_dir.iterdir()) == []
+
+    # Locked target leaves file untouched and reports lock contention.
+    target.unlink()
+    target.write_text('{"x": 1}\n')
+    lock_dir = Path(f"{target.resolve()}.lock")
+    lock_dir.mkdir()
+    try:
+        runner = (
+            "import runpy, sys, time\n"
+            "time.sleep = lambda _s: None\n"
+            "sys.argv = [sys.argv[1], *sys.argv[2:]]\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        )
+        locked = subprocess.run(
+            [sys.executable, "-c", runner, str(script), "--merge", str(target), str(defaults)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert "auth file is locked" in locked.stderr
+        assert target.read_text() == '{"x": 1}\n'
+    finally:
+        lock_dir.rmdir()
+
+    # Read-only parent fails fast with non-zero exit instead of waiting for lock timeout.
+    ro_dir = tmp_path / "ro-merge"
+    ro_dir.mkdir()
+    ro_dir.chmod(0o555)
+    try:
+        ro_res = subprocess.run(
+            [str(script), "--merge", str(ro_dir / "auth.json"), str(defaults)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert ro_res.returncode == 1
+        assert "Permission denied" in ro_res.stderr
+    finally:
+        ro_dir.chmod(0o755)
 
 
 def test_ghostty_and_config_backed_packages_declared() -> None:

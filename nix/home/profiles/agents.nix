@@ -417,11 +417,9 @@ let
 
   syncWritableJson = pkgs.writeShellApplication {
     name = "sync-writable-json";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.jq
-    ];
-    text = builtins.readFile ../../scripts/sync-writable-json.sh;
+    text = ''
+      exec ${pkgs.python3}/bin/python3 ${../../scripts/sync-writable-json.py} "$@"
+    '';
   };
 in
 {

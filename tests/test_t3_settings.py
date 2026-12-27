@@ -14,7 +14,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA = REPO_ROOT / "nix/data/t3"
-SCRIPT = REPO_ROOT / "nix/scripts/sync-writable-json.sh"
+SCRIPT = REPO_ROOT / "nix/scripts/sync-writable-json.py"
 TRACKED = sorted(DATA.glob("*.json"))
 
 # Adding a key here is a decision to publish it. Never add hosts, connections,
@@ -195,7 +195,7 @@ def _env_with_ps(tmp_path: Path, ps_output: str, pid_map: dict[int, str] | None 
 
 def _run_mode(mode: str, target, defaults, *flags, env=None):
     return subprocess.run(
-        ["bash", str(SCRIPT), *flags, mode, str(target), str(defaults)],
+        [sys.executable, str(SCRIPT), *flags, mode, str(target), str(defaults)],
         check=True,
         capture_output=True,
         text=True,
@@ -335,20 +335,33 @@ def test_seed_missing_file_uses_atomic_no_clobber_and_runs_while_t3_is_running(t
 
 
 def test_seed_does_not_clobber_concurrently_created_file(tmp_path):
-    bin_dir = tmp_path / "stub-bin"
     target = tmp_path / ".t3/userdata/settings.json"
     concurrent_body = '{"concurrent": true}\n'
-    # Simulate T3 creating the target file between existence check and link(2).
-    _make_stub(
-        bin_dir,
-        "ln",
-        f"""for arg in "$@"; do dest="$arg"; done
-printf '%s\\n' '{concurrent_body.strip()}' > "$dest"
-exit 1""",
+    # Simulate T3 creating the target file between existence check and os.link.
+    runner = (
+        "import os, pathlib, runpy, sys\n"
+        f"body = {concurrent_body!r}\n"
+        "def fake_link(src, dst, *, follow_symlinks=True):\n"
+        "    pathlib.Path(dst).write_text(body)\n"
+        "    raise FileExistsError(17, 'File exists', str(dst))\n"
+        "os.link = fake_link\n"
+        "sys.argv = [sys.argv[1], *sys.argv[2:]]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
     )
-    env = os.environ.copy()
-    env["PATH"] = f"{bin_dir}:{env['PATH']}"
-    res = _seed(target, DATA / "settings.json", env=env)
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            runner,
+            str(SCRIPT),
+            "--seed-missing",
+            str(target),
+            str(DATA / "settings.json"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     assert "appeared concurrently" in res.stderr
     assert target.read_text() == concurrent_body
     leftovers = [p.name for p in target.parent.iterdir()]
@@ -356,24 +369,35 @@ exit 1""",
 
 
 def test_seed_does_not_redirect_through_concurrent_symlink_to_dir(tmp_path):
-    gnu_ln = _find_gnu_ln()
-    bin_dir = tmp_path / "stub-bin"
     victim_dir = tmp_path / "victim"
     victim_dir.mkdir()
     target = tmp_path / ".t3/userdata/settings.json"
-    # Simulate a symlink-to-directory appearing between existence check and ln.
-    _make_stub(
-        bin_dir,
-        "ln",
-        f"""for arg in "$@"; do dest="$arg"; done
-ln_s_dir={json.dumps(str(victim_dir))}
-"{gnu_ln}" -s "$ln_s_dir" "$dest"
-exec "{gnu_ln}" "$@"
-""",
+    # Simulate a symlink-to-directory appearing between existence check and os.link.
+    runner = (
+        "import os, runpy, sys\n"
+        f"victim = {str(victim_dir)!r}\n"
+        "real_link = os.link\n"
+        "def fake_link(src, dst, *, follow_symlinks=True):\n"
+        "    os.symlink(victim, dst)\n"
+        "    return real_link(src, dst, follow_symlinks=follow_symlinks)\n"
+        "os.link = fake_link\n"
+        "sys.argv = [sys.argv[1], *sys.argv[2:]]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
     )
-    env = os.environ.copy()
-    env["PATH"] = f"{bin_dir}:{env['PATH']}"
-    res = _seed(target, DATA / "settings.json", env=env)
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            runner,
+            str(SCRIPT),
+            "--seed-missing",
+            str(target),
+            str(DATA / "settings.json"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     assert "appeared concurrently" in res.stderr
     assert target.is_symlink()
     assert list(victim_dir.iterdir()) == []
@@ -533,6 +557,35 @@ def test_broken_live_file_is_left_untouched(tmp_path, content):
     _fill(target, DATA / "settings.json", env=env)
     assert target.read_text() == content
     assert [p.name for p in tmp_path.iterdir() if p.name != "stub-bin"] == ["settings.json"]
+
+
+def test_existing_file_fill_skips_when_ps_unavailable(tmp_path):
+    target = tmp_path / "settings.json"
+    original = '{"deviceHosts": [{"name": "example"}]}\n'
+    target.write_text(original)
+    runner = (
+        "import os, runpy, shutil, sys\n"
+        "shutil.which = lambda _name: None\n"
+        "os.access = lambda _path, _mode: False\n"
+        "sys.argv = [sys.argv[1], *sys.argv[2:]]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            runner,
+            str(SCRIPT),
+            "--fill",
+            str(target),
+            str(DATA / "settings.json"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "ps unavailable" in res.stderr
+    assert target.read_text() == original
 
 
 def test_dry_run_writes_nothing(tmp_path):
