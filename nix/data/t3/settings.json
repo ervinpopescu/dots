@@ -3,6 +3,9 @@
     "mode": "auto"
   },
   "idleCompaction": "onReturn",
+  "storageCleanup": {
+    "worktreeOnMerge": true
+  },
   "threadGroupsEnabled": true,
   "usageHistoryRetentionDays": 365
 }
