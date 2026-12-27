@@ -40,7 +40,7 @@ List files commonly touched by multiple tracks so a swarm can split them cleanly
 
 | Touched Paths       | Required Local Verification Before PR Open                                                                        |
 | :------------------ | :---------------------------------------------------------------------------------------------------------------- |
-| `**/*` (all tracks) | `<e.g. just lint>`, `/ponytail-review` (`0` Must fix / Should fix), `/ponytail-debt` (`0` `no-trigger` shortcuts) |
+| `**/*` (all tracks) | `<e.g. just lint>`, `/ponytail-review` (`0` blocker/should/budget), `/ponytail-debt` (`0` `no-trigger` shortcuts) |
 | Runtime behavior    | E2E gate of the `shipping` skill: `<how to start and use the changed flow locally; web: URL and browser steps>`   |
 | `<backend/**>`      | `<e.g. cd backend && go vet ./... && staticcheck ./... && go test -race -count=1 ./...>`                          |
 | `<bridge/**>`       | `<e.g. just test-bridge-go && just lint-bridge-go && just check-bridge-goldens && just build-bridge-go>`          |

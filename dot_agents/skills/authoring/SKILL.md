@@ -30,6 +30,10 @@ Terms: `BASE` is `origin/<default-branch>`. `PONYTAIL` is
   `terraform apply`, a deploy command, or a command that changes cloud resources.
 - **Freezes:** make no edit in a path that the playbook freezes. Do not add an
   external dependency unless the task explicitly needs it.
+- **Safe cleanup:** stop only processes that you started, by recorded PID,
+  task ID or container name, after you check the command line. Never stop by
+  name pattern (`pkill -f`, `killall`) or by port: it can match your shell or
+  another session. Delete temporary folders and databases by recorded path.
 
 ### Code rules
 
@@ -42,9 +46,12 @@ Load `PONYTAIL/ponytail/SKILL.md` and use level `full`, unless the user asks for
 - Never remove trust-boundary validation, security, accessibility, or error
   handling that prevents data loss.
 - Mark an intentional limit as `shortcut: <ceiling>, <when to upgrade>`.
-- Each new behavior or bug fix has a native test (unit, race, integration or
-  black-box) that fails when the code is broken. When you port code, port its
-  tests. Do not rely on a legacy suite or on tests that search source text.
+- Prove each change directly (show the fault before, and that it is gone
+  after). Keep a permanent test only if it catches a realistic regression that
+  present tests miss; a changed parser, money, security, data write or bug fix
+  normally does. Keep one good test per risk, not per case. Delete temporary
+  tests before the PR. If no test stays, write `Tests kept: none` with proof.
+  When you port code, port its tests.
 
 ## Procedure
 
