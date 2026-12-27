@@ -20,13 +20,10 @@ let
 
   syncWritableJson = pkgs.writeShellApplication {
     name = "sync-writable-json";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.gawk
-      pkgs.jq
-    ]
-    ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.procps;
-    text = builtins.readFile ../../scripts/sync-writable-json.sh;
+    runtimeInputs = lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.procps;
+    text = ''
+      exec ${pkgs.python3}/bin/python3 ${../../scripts/sync-writable-json.py} "$@"
+    '';
   };
 
   runSync = mode: name: file: ''
