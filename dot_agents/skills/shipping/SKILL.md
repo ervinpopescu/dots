@@ -35,6 +35,7 @@ this skill's folder. `PONYTAIL` is `${AGENTS_SKILLS_DIR:-$HOME/.agents/skills}`.
   the code rules of the `authoring` skill, then go back to step 2. Squash and
   verify again. If the same problem fails two times, get a fresh reviewer or
   read "When to use a swarm". After the third failure, stop and tell the user.
+  For review rounds, follow "Review budget" below.
 - **Report** each change of state to the user in one line (squash, verify, push,
   CI, human review, merge, deploy, done).
 
@@ -53,6 +54,23 @@ These rules are added to them:
 - Never edit generated files by hand. Regenerate them with the repository
   command when routes or schemas change.
 - Never use `--no-verify`.
+
+### Review budget
+
+- **Rounds:** at most 3 review rounds per PR; 5 for auth, secrets, permissions,
+  money, data loss, migrations or concurrency. At budget end, do not treat it
+  as approval: show each open point (2-3 lines per side) and ask the user.
+- **Severity:** `blocker` (`Must fix`: breaks purpose or risks data/secrets),
+  `should` (`Should fix`: real fault a user or caller meets), `nit` (all else).
+  Give a realistic case. Rare edge cases, old issues outside the diff, or only
+  "add a test" are `nit`s, whatever their label.
+- **Triage:** check each finding and severity in the code first. Fix `blocker`
+  and `should` with the smallest change (prefer delete or narrow). Refuse a
+  `nit` in one line under `Not checked:` or as follow-up; refuse any with proof.
+- **Next round:** only if a `blocker`/`should` stayed open or behavior changed.
+  Check only open findings and changed code. Stop early on `nit`s only.
+- **Growth limit:** record `git diff --shortstat BASE` before round 1. If fixes
+  add over ~30% and >150 lines, stop and ask: go on, narrow, or split.
 
 ## Procedure
 
@@ -110,6 +128,7 @@ These rules are added to them:
 
 Commit all work, then `git fetch origin`. If `origin/<branch>` has commits that
 the local branch does not have, take them first, or ask if the two diverged. If
+the PR is over a week old or `BASE` changed much, load `still-needed` first. If
 `BASE` moved, rebase onto it. Never merge the base into the branch.
 
 ### 3. Squash (mandatory)
@@ -129,8 +148,10 @@ needs an independent check, use one separate reviewer.
    `BASE..HEAD` obeys "Commit and diff hygiene". Generated contracts have no
    drift.
 2. Run `/ponytail-review` (`PONYTAIL/ponytail-review/SKILL.md`) on `BASE..HEAD`
-   and the connected callers, callees and tests. The result must have zero
-   **Must fix** and zero **Should fix** findings.
+   and connected callers, callees and tests, with
+   [reviewer-brief.md](references/reviewer-brief.md) and "Review budget". Stop
+   on zero open `blocker` (`Must fix`) and `should` (`Should fix`), or at
+   budget end.
 3. Run `/ponytail-debt` (`PONYTAIL/ponytail-debt/SKILL.md`) on the touched files:
    `git grep -nE '(#|//|/[*]) ?(shortcut|ponytail):' -- $(git diff --name-only --diff-filter=d BASE..HEAD)`.
    Each marker must name its limit and when to upgrade (zero `no-trigger`).
@@ -146,10 +167,13 @@ needs an independent check, use one separate reviewer.
 
 1. Push with `git push -u origin <branch>`, or `--force-with-lease` after a
    rewrite. Never push to the branch of another person or session.
-2. Open or update the PR with the playbook's PR command. The body has the linked
-   issues, a short summary of the change, the exact checks and their results, the
-   E2E evidence, and `Not checked:` with each gap and `shortcut:` limit. The PR
-   stays a draft until step 4 passes.
+2. Open or update the PR with the playbook's PR command. Title says the result,
+   not the mechanism (example: "cut websocket frames by 70% with gzip", not
+   "negotiate permessage-deflate"). Start the body with the problem in 1-3
+   simple sentences from the user's view, then the short solution (no function
+   list first). Add linked issues, checks and results, E2E evidence, and
+   `Not checked:` with gaps and `shortcut:` limits. Keep it under 2,500 chars;
+   put long measurements in a file or comment. Keep draft until step 4 passes.
 3. Start and watch all CI checks that the playbook requires, on the exact `HEAD`
    SHA. Use the playbook's trigger steps if a force-push does not start them. Use
    waits with a time limit. Do not end your turn while CI runs, unless the
