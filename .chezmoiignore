@@ -110,6 +110,7 @@ bin/send_cmd_tmux.py
 .agents/skills/shipping
 .agents/skills/shipping/**
 .gemini/config/hooks.json
+.gemini/config/skills.json
 {{ end }}
 
 {{ if not .is_linux }}

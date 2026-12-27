@@ -516,6 +516,9 @@ in
       // lib.optionalAttrs (!isCloudtop) {
         ".agents/AGENTS.md".text = agentsMd;
         ".gemini/config/hooks.json".source = ../../../dot_gemini/config/hooks.json;
+        ".gemini/config/skills.json".text = builtins.toJSON {
+          entries = [ { path = "${config.home.homeDirectory}/.agents/skills"; } ];
+        };
       }
       // {
         # Same as chezmoi's symlink_CLAUDE.md / symlink_GEMINI.md / symlink_AGENTS.md.
