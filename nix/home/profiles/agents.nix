@@ -357,7 +357,7 @@ let
           hooks = [
             {
               type = "command";
-              command = "chrome-devtools-axi";
+              command = "command -v chrome-devtools-axi >/dev/null 2>&1 && chrome-devtools-axi || true";
               timeout = 10;
             }
           ];
@@ -367,7 +367,7 @@ let
           hooks = [
             {
               type = "command";
-              command = "gh-axi";
+              command = "command -v gh-axi >/dev/null 2>&1 && gh-axi || true";
               timeout = 10;
             }
           ];
@@ -377,7 +377,7 @@ let
           hooks = [
             {
               type = "command";
-              command = "lavish-axi";
+              command = "command -v lavish-axi >/dev/null 2>&1 && lavish-axi || true";
               timeout = 10;
             }
           ];
