@@ -4,8 +4,10 @@
 Scans 100% of matching sessions (full corpus or incremental delta of new
 sessions and post-cutoff continuations) across:
   - ~/.gemini/*/brain/*/.system_generated/logs/transcript.jsonl
+  - ~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain/*/.system_generated/logs/transcript.jsonl
   - ~/.pi/agent/sessions/**/*.jsonl
   - ~/.claude/projects/**/*.jsonl
+  - ~/.codex/sessions/**/*.jsonl
 """
 
 from __future__ import annotations
@@ -45,7 +47,14 @@ LONG_NUM_RE = re.compile(r"\b\d{6,}\b")
 START_MS_RE = re.compile(r"StartTimeMs=\d+")
 LOC_RE = re.compile(r"at \[\d+:\d+\]")
 SKILL_PATH_RE = re.compile(r"/([^/\s]+)/SKILL\.md")
-CMD_EXIT_RE = re.compile(r"Command exited with code ([1-9]\d*)")
+CMD_EXIT_RE = re.compile(r"(?:Command|Process) exited with code ([1-9]\d*)")
+TAG_STRIP_RE = re.compile(
+    r"<(t3_code_instructions|runtime_info|ADDITIONAL_METADATA)>.*?</\1>",
+    re.DOTALL,
+)
+CITATIONS_RE = re.compile(r"<assistant_citations>(.*?)</assistant_citations>", re.DOTALL)
+QUOTE_PLACEHOLDER_RE = re.compile(r"\[assistant-quote-\d+\]")
+T3_FEEDBACK_RE = re.compile(r"`t3_feedback`.*", re.DOTALL)
 
 
 def default_watermark_path() -> Path:
@@ -159,7 +168,73 @@ AUTOMATED_PREFIXES = (
     "<local-command-stdout>",
     "<command-name>",
     '<skill name="',
+    "[T3 Code:",
+    "The thread you launched,",
+    "Delegated task ",
+    "Update on pull request ",
+    "This session is being continued from a previous conversation",
+    "Tool loaded.",
+    "<system-reminder>",
+    "Base directory for this skill:",
+    "[The following is the system prompt of the pi session",
+    "[The pi session's system prompt has changed.",
+    "Late tool delivery:",
+    "Content of urn:pi-bridge:",
+    "Note: Stop on this thread also stopped these delegated tasks",
+    "Continue where you left off. Your last turn was cut short",
 )
+
+
+def _extract_citation_comments(raw_block: str) -> list[str]:
+    start = raw_block.find("[")
+    end = raw_block.rfind("]")
+    if start == -1 or end <= start:
+        return []
+    try:
+        items = json.loads(raw_block[start : end + 1])
+    except ValueError:
+        return []
+    comments: list[str] = []
+    if isinstance(items, list):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            cit = item.get("citation")
+            if isinstance(cit, dict):
+                comment = cit.get("comment")
+                if isinstance(comment, str) and comment.strip():
+                    comments.append(comment.strip())
+    return comments
+
+
+def _clean_user_prompt(raw: str) -> str:
+    text = raw
+    if "<USER_REQUEST>" in text:
+        text = text.split("<USER_REQUEST>", 1)[1].split("</USER_REQUEST>", 1)[0]
+    text = TAG_STRIP_RE.sub("", text)
+    text = T3_FEEDBACK_RE.sub("", text).strip()
+    if "<user_request>" in text:
+        text = text.split("<user_request>", 1)[1].split("</user_request>", 1)[0].strip()
+
+    if text.startswith("Context handoff ("):
+        marker = "User message:"
+        idx = text.rfind(marker)
+        if idx == -1:
+            return ""
+        text = text[idx + len(marker) :].strip()
+
+    if "<assistant_citations>" in text:
+        comments: list[str] = []
+        for m in CITATIONS_RE.finditer(text):
+            comments.extend(_extract_citation_comments(m.group(1)))
+        prefix = QUOTE_PLACEHOLDER_RE.sub("", CITATIONS_RE.sub("", text)).strip()
+        parts = [p for p in (prefix, *comments) if p]
+        text = " | ".join(parts)
+
+    clean = " ".join(text.split()).strip()
+    if not clean or clean.startswith(AUTOMATED_PREFIXES):
+        return ""
+    return clean[:400]
 
 
 def claude_mirror_ids(path: Path) -> set[str]:
@@ -185,7 +260,9 @@ def extract_text_blocks(val: object, *, skip_tool_results: bool = False) -> str:
             if isinstance(item, dict):
                 if skip_tool_results and item.get("type") == "tool_result":
                     continue
-                if item.get("type") == "text" and isinstance(item.get("text"), str):
+                if item.get("type") in ("text", "input_text", "output_text") and isinstance(
+                    item.get("text"), str
+                ):
                     parts.append(item["text"])
                 elif not skip_tool_results and isinstance(item.get("content"), str):
                     parts.append(item["content"])
@@ -214,29 +291,39 @@ def _collect_gotchas(text: str, ts_iso: str, gotchas: list[str], limit: int) -> 
                 return
 
 
-def load_gemini_db_meta(gemini_root: Path) -> dict[tuple[str, str], tuple[str, str, str]]:
+def _read_gemini_db(
+    store_name: str, db: Path, meta: dict[tuple[str, str], tuple[str, str, str]]
+) -> None:
+    if not db.is_file():
+        return
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        for cid, title, ws, parent in conn.execute(
+            "SELECT conversation_id, title, workspace_uris, parent_conversation_id "
+            "FROM conversation_summaries"
+        ):
+            meta[(store_name, cid)] = (title or "", ws or "", parent or "")
+    except sqlite3.Error:
+        pass
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def load_gemini_db_meta(
+    gemini_root: Path, t3_agy_root: Path | None = None
+) -> dict[tuple[str, str], tuple[str, str, str]]:
     meta: dict[tuple[str, str], tuple[str, str, str]] = {}
-    if not gemini_root.is_dir():
-        return meta
-    for entry in sorted(gemini_root.iterdir()):
-        if not entry.is_dir():
-            continue
-        db = entry / "conversation_summaries.db"
-        if not db.is_file():
-            continue
-        conn: sqlite3.Connection | None = None
-        try:
-            conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-            for cid, title, ws, parent in conn.execute(
-                "SELECT conversation_id, title, workspace_uris, parent_conversation_id "
-                "FROM conversation_summaries"
-            ):
-                meta[(entry.name, cid)] = (title or "", ws or "", parent or "")
-        except sqlite3.Error:
-            pass
-        finally:
-            if conn is not None:
-                conn.close()
+    if gemini_root.is_dir():
+        for entry in sorted(gemini_root.iterdir()):
+            if entry.is_dir():
+                _read_gemini_db(entry.name, entry / "conversation_summaries.db", meta)
+    if t3_agy_root is not None and t3_agy_root.is_dir():
+        for entry in sorted(t3_agy_root.iterdir()):
+            acp = entry / "antigravity-acp"
+            if acp.is_dir():
+                _read_gemini_db("t3-antigravity", acp / "conversation_summaries.db", meta)
     return meta
 
 
@@ -268,6 +355,28 @@ def _walk_jsonl(
     return jobs
 
 
+def _collect_gemini_brain_jobs(
+    store_name: str, brain_dir: Path, cutoff_ts: float
+) -> list[tuple[str, str, str, str, float]]:
+    jobs: list[tuple[str, str, str, str, float]] = []
+    if not brain_dir.is_dir():
+        return jobs
+    try:
+        with os.scandir(brain_dir) as it:
+            for entry in it:
+                if not entry.is_dir():
+                    continue
+                tp = Path(entry.path) / ".system_generated" / "logs" / "transcript.jsonl"
+                try:
+                    if tp.is_file() and (cutoff_ts <= 0 or tp.stat().st_mtime > cutoff_ts):
+                        jobs.append(("gemini", store_name, entry.name, str(tp), cutoff_ts))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return jobs
+
+
 def list_session_jobs(cutoff_ts: float) -> list[tuple[str, str, str, str, float]]:
     """Return list of (harness, store, sid, path, cutoff_ts) for matching files."""
     home = Path.home()
@@ -276,31 +385,24 @@ def list_session_jobs(cutoff_ts: float) -> list[tuple[str, str, str, str, float]
     gemini_root = home / ".gemini"
     if gemini_root.is_dir():
         for store_dir in sorted(gemini_root.iterdir()):
-            if not store_dir.is_dir():
-                continue
-            brain_dir = store_dir / "brain"
-            if not brain_dir.is_dir():
-                continue
-            try:
-                with os.scandir(brain_dir) as it:
-                    for entry in it:
-                        if not entry.is_dir():
-                            continue
-                        tp = Path(entry.path) / ".system_generated" / "logs" / "transcript.jsonl"
-                        try:
-                            if tp.is_file() and (
-                                cutoff_ts <= 0 or tp.stat().st_mtime > cutoff_ts
-                            ):
-                                jobs.append(
-                                    ("gemini", store_dir.name, entry.name, str(tp), cutoff_ts)
-                                )
-                        except OSError:
-                            continue
-            except OSError:
-                continue
+            if store_dir.is_dir():
+                jobs.extend(
+                    _collect_gemini_brain_jobs(store_dir.name, store_dir / "brain", cutoff_ts)
+                )
+
+    t3_agy_root = home / ".t3" / "userdata" / "providers" / "antigravity"
+    if t3_agy_root.is_dir():
+        for prov_dir in sorted(t3_agy_root.iterdir()):
+            if prov_dir.is_dir():
+                jobs.extend(
+                    _collect_gemini_brain_jobs(
+                        "t3-antigravity", prov_dir / "antigravity-acp" / "brain", cutoff_ts
+                    )
+                )
 
     jobs.extend(_walk_jsonl(home / ".pi" / "agent" / "sessions", "pi", cutoff_ts))
     jobs.extend(_walk_jsonl(home / ".claude" / "projects", "claude", cutoff_ts))
+    jobs.extend(_walk_jsonl(home / ".codex" / "sessions", "codex", cutoff_ts))
     return jobs
 
 
@@ -395,12 +497,9 @@ def scan_gemini_file(store: str, sid: str, path: str, cutoff_ts: float) -> dict:
                     cmd_fails.append(f"exit={m.group(1)} | {normalize_error(tail)}")
 
             if typ == "USER_INPUT" and not is_automated:
-                clean = content
-                if "<USER_REQUEST>" in clean:
-                    clean = clean.split("<USER_REQUEST>", 1)[1].split("</USER_REQUEST>", 1)[0]
-                clean = " ".join(clean.split()).strip()
-                if clean and not clean.startswith(AUTOMATED_PREFIXES):
-                    user_msgs.append((ts_iso, f"[{src}] {clean[:400]}"))
+                clean = _clean_user_prompt(content)
+                if clean:
+                    user_msgs.append((ts_iso, f"[{src}] {clean}"))
             elif typ == "PLANNER_RESPONSE":
                 _collect_gotchas(content, ts_iso, gotchas, limit=12)
 
@@ -531,9 +630,9 @@ def scan_jsonl_session(harness: str, sid: str, path: str, cutoff_ts: float) -> d
                     errs.append(ne)
 
             if role == "user" and not is_nm and not obj.get("isMeta"):
-                clean = " ".join(txt.split()).strip()
-                if clean and not clean.startswith(AUTOMATED_PREFIXES):
-                    user_msgs.append((ts_iso, clean[:400]))
+                clean = _clean_user_prompt(txt)
+                if clean:
+                    user_msgs.append((ts_iso, clean))
             elif role == "assistant":
                 _collect_gotchas(txt, ts_iso, gotchas, limit=8)
 
@@ -555,11 +654,143 @@ def scan_jsonl_session(harness: str, sid: str, path: str, cutoff_ts: float) -> d
     }
 
 
+def scan_codex_session(sid: str, path: str, cutoff_ts: float) -> dict:
+    """Scan a Codex CLI rollout JSONL transcript."""
+    proj = "unknown"
+    is_sub = False
+    is_nm = ".no-mistakes-worktrees" in path or "no-mistakes" in path
+    errs: list[str] = []
+    gotchas: list[str] = []
+    user_msgs: list[tuple[str, str]] = []
+    skills_used: Counter[str] = Counter()
+    first_ts = ""
+    last_ts = ""
+    total_steps = 0
+    new_steps = 0
+    seen_before_cutoff = False
+    in_delta = cutoff_ts <= 0
+
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            total_steps += 1
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+
+            otype = obj.get("type") or ""
+            pl = obj.get("payload")
+            pl_dict = pl if isinstance(pl, dict) else {}
+
+            if otype in ("session_meta", "turn_context"):
+                cwd = pl_dict.get("cwd")
+                if isinstance(cwd, str) and cwd:
+                    cproj = infer_project(cwd)
+                    if cproj != "unknown":
+                        proj = cproj
+                if otype == "session_meta":
+                    src = pl_dict.get("source")
+                    if (
+                        isinstance(src, dict)
+                        or (isinstance(src, str) and "subagent" in src.lower())
+                        or bool(pl_dict.get("parent_thread_id"))
+                    ):
+                        is_sub = True
+
+            parsed_ts = parse_timestamp(obj.get("timestamp"))
+            ts_iso = ""
+            if parsed_ts is not None:
+                ts_iso, ts_epoch = parsed_ts
+                if not first_ts:
+                    first_ts = ts_iso
+                last_ts = ts_iso
+                if cutoff_ts > 0 and ts_epoch <= cutoff_ts:
+                    seen_before_cutoff = True
+                    in_delta = False
+                    continue
+                in_delta = True
+            elif not in_delta:
+                continue
+
+            new_steps += 1
+            ptype = pl_dict.get("type") or ""
+
+            if otype == "event_msg" and not is_nm:
+                raw_user = ""
+                if ptype == "user_message" and isinstance(pl_dict.get("message"), str):
+                    raw_user = pl_dict["message"]
+                elif ptype == "item_completed":
+                    item = pl_dict.get("item")
+                    if isinstance(item, dict) and item.get("type") == "UserMessage":
+                        raw_user = extract_text_blocks(item.get("content"))
+                if raw_user:
+                    clean = _clean_user_prompt(raw_user)
+                    if clean:
+                        user_msgs.append((ts_iso, clean))
+            elif otype == "response_item":
+                if ptype == "message":
+                    role = pl_dict.get("role")
+                    txt = extract_text_blocks(pl_dict.get("content"))
+                    if "SKILL.md" in txt:
+                        for m in SKILL_PATH_RE.finditer(txt):
+                            skills_used[m.group(1)] += 1
+                    if role == "assistant":
+                        _collect_gotchas(txt, ts_iso, gotchas, limit=8)
+                elif ptype in ("custom_tool_call", "function_call"):
+                    arg_str = str(pl_dict.get("input") or pl_dict.get("arguments") or "")
+                    if "SKILL.md" in arg_str:
+                        for m in SKILL_PATH_RE.finditer(arg_str):
+                            skills_used[m.group(1)] += 1
+                elif ptype in ("custom_tool_call_output", "function_call_output"):
+                    out_txt = extract_text_blocks(pl_dict.get("output"))
+                    if CMD_EXIT_RE.search(out_txt) or out_txt.lstrip().startswith(
+                        "Script failed"
+                    ):
+                        lines = [
+                            ln.strip()
+                            for ln in out_txt.splitlines()
+                            if ln.strip()
+                            and not ln.strip().startswith(
+                                (
+                                    "Chunk ID:",
+                                    "Wall time",
+                                    "Process exited",
+                                    "Output:",
+                                    "Script failed",
+                                )
+                            )
+                        ]
+                        ne = normalize_error(lines[0] if lines else out_txt)
+                        if ne:
+                            errs.append(ne)
+
+    return {
+        "store": "codex-nm" if is_nm else "codex",
+        "sid": sid,
+        "kind": "continuation" if seen_before_cutoff else "new",
+        "is_subagent": is_sub,
+        "project": proj,
+        "first_ts": first_ts,
+        "last_ts": last_ts,
+        "total_steps": total_steps,
+        "new_steps": new_steps,
+        "errs": set(errs),
+        "cmd_fails": set(),
+        "gotchas": gotchas,
+        "user_msgs": user_msgs,
+        "skills_used": skills_used,
+    }
+
+
 def worker(job: tuple[str, str, str, str, float]) -> dict:
     harness, store, sid, path, cutoff_ts = job
     try:
         if harness in ("pi", "claude"):
             return scan_jsonl_session(harness, sid, path, cutoff_ts)
+        if harness == "codex":
+            return scan_codex_session(sid, path, cutoff_ts)
         return scan_gemini_file(store, sid, path, cutoff_ts)
     except OSError:
         return {"new_steps": 0}
@@ -615,7 +846,10 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = args.out_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    meta = load_gemini_db_meta(Path.home() / ".gemini")
+    meta = load_gemini_db_meta(
+        Path.home() / ".gemini",
+        Path.home() / ".t3" / "userdata" / "providers" / "antigravity",
+    )
     jobs = list_session_jobs(cutoff_ts)
     scope_label = f"since {cutoff_iso}" if cutoff_ts > 0 else "full corpus"
     print(f"Scanning {len(jobs)} candidate sessions ({scope_label})...", flush=True)

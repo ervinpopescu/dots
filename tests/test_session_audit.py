@@ -303,3 +303,108 @@ def test_audit_exports_only_human_prompts_and_unique_claude_events(
     assert "explain [pi-loop]" in inputs and "human follow-up" in inputs
     inv = json.loads((out / "sessions_inventory.json").read_text())
     assert [r["sid"] for r in inv if r["is_subagent"]] == ["agent-def"]
+
+
+def test_scans_codex_t3_antigravity_and_filters_t3_envelopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    ts = "2026-12-26T10:00:00Z"
+
+    # Codex session with user prompt, non-zero tool output, and cwd project inference.
+    codex_file = home / ".codex/sessions/2026/12/26/rollout-demo.jsonl"
+    codex_file.parent.mkdir(parents=True)
+    codex_events = [
+        {
+            "timestamp": ts,
+            "type": "session_meta",
+            "payload": {
+                "cwd": f"{scan_sessions.HOME_STR}/.t3/worktrees/trst/fix-1",
+                "source": "cli",
+            },
+        },
+        {
+            "timestamp": ts,
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "UserMessage",
+                    "content": [{"type": "input_text", "text": "fix the linker bug"}],
+                },
+            },
+        },
+        {
+            "timestamp": ts,
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call_output",
+                "output": [
+                    {
+                        "type": "input_text",
+                        "text": "Script failed\nWall time 0.1 seconds\nOutput:\nld: library not found for -liconv",
+                    }
+                ],
+            },
+        },
+    ]
+    codex_file.write_text("".join(json.dumps(e) + "\n" for e in codex_events), encoding="utf-8")
+
+    # T3 Antigravity session with T3 instructions, handoff, citation comment, and automation noise.
+    t3_file = (
+        home
+        / ".t3/userdata/providers/antigravity/abc/antigravity-acp/brain/conv-1"
+        / ".system_generated/logs/transcript.jsonl"
+    )
+    t3_file.parent.mkdir(parents=True)
+    citation_payload = json.dumps(
+        [{"id": "assistant-quote-1", "citation": {"text": "old", "comment": "build it"}}]
+    )
+    t3_events = [
+        {
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "created_at": ts,
+            "content": (
+                "<USER_REQUEST>[T3 Code: scheduled task fired]</USER_REQUEST>"
+                "<t3_code_instructions>ignore me</t3_code_instructions>"
+            ),
+        },
+        {
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "created_at": ts,
+            "content": (
+                "<USER_REQUEST><user_request>Context handoff (full_thread_summary):\n"
+                "long history...\nUser message:\nreal handoff ask"
+                "</user_request><t3_code_instructions>ignore me</t3_code_instructions></USER_REQUEST>"
+            ),
+        },
+        {
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "created_at": ts,
+            "content": (
+                "<USER_REQUEST>[assistant-quote-1]\n"
+                f"<assistant_citations>{citation_payload}</assistant_citations>"
+                "</USER_REQUEST>"
+            ),
+        },
+    ]
+    t3_file.write_text("".join(json.dumps(e) + "\n" for e in t3_events), encoding="utf-8")
+
+    out = tmp_path / "out"
+    assert scan_sessions.main(["--full", "--out-dir", str(out), "--workers", "1"]) == 0
+    summary = (out / "summary.txt").read_text(encoding="utf-8")
+    assert "codex:root:new: 1 sessions" in summary
+    assert "t3-antigravity:root:new: 1 sessions" in summary
+    assert "ld: library not found for -liconv" in summary
+
+    inputs = (out / "root_user_inputs.txt").read_text(encoding="utf-8")
+    assert "fix the linker bug" in inputs
+    assert "real handoff ask" in inputs
+    assert "build it" in inputs
+    assert "scheduled task fired" not in inputs
+    assert "ignore me" not in inputs
+    assert "full_thread_summary" not in inputs
