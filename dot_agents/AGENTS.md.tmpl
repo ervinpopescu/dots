@@ -82,6 +82,9 @@
   instead of guessing `state.sqlite` columns, and pass `--reason` to
   `no-mistakes axi respond` only with `test --action approve` or
   `--action abort`.
+- In scripts, `git tag` opens an editor when `tag.gpgsign` is true (pass `-m`
+  or skip the tag), and in `ssh host 'bash -s' < script` any command that
+  reads stdin consumes the rest of the script (pass `</dev/null`).
 
 ## Git workflow
 
