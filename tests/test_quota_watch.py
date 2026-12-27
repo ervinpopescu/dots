@@ -1,9 +1,11 @@
+import http.client
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -874,6 +876,220 @@ class QuotaWatchTests(unittest.TestCase):
                         qw.run_hook("text-session-start", stdin_text="", env=fail_env),
                         "",
                     )
+
+    def test_google_usage_payload_schema_limits_429_and_no_key(self):
+        now = datetime(2026, 12, 27, 15, 30, 0, tzinfo=timezone.utc)
+        env = {
+            "GEMINI_API_KEY": "secret-key-value",
+            "GOOGLE_DAILY_USD": "50",
+            "GOOGLE_RPD": "100",
+        }
+        with patch.object(
+            qw,
+            "scan_google_usage",
+            return_value={
+                "reqs": 25,
+                "spent": 12.27,
+                "recent_429": False,
+                "cache_read": 0,
+                "prompt_tokens": 0,
+            },
+        ):
+            payload = qw.google_usage_payload(env=env, now=now)
+        self.assertEqual(payload["version"], 1)
+        self.assertEqual(len(payload["accounts"]), 1)
+        acct = payload["accounts"][0]
+        self.assertEqual(acct["id"], "google-api")
+        self.assertEqual(acct["label"], "Google API ($12.27 of $50 today)")
+        self.assertEqual(acct["providerInstanceId"], "pi")
+        self.assertEqual(
+            acct["windows"],
+            [
+                {
+                    "id": "daily",
+                    "kind": "other",
+                    "label": "Daily budget",
+                    "usedPercent": 25,
+                    "resetsAt": "2026-12-28T00:00:00Z",
+                },
+                {
+                    "id": "requests",
+                    "kind": "other",
+                    "label": "Daily requests (25 of 100)",
+                    "usedPercent": 25,
+                    "resetsAt": "2026-12-28T00:00:00Z",
+                },
+            ],
+        )
+        self.assertNotIn("secret-key-value", json.dumps(payload))
+
+        # Clamp usedPercent to 0..100
+        with patch.object(
+            qw,
+            "scan_google_usage",
+            return_value={
+                "reqs": 200,
+                "spent": 99.0,
+                "recent_429": False,
+                "cache_read": 0,
+                "prompt_tokens": 0,
+            },
+        ):
+            over = qw.google_usage_payload(env=env, now=now)["accounts"][0]["windows"]
+        self.assertEqual([w["usedPercent"] for w in over], [100, 100])
+
+        with patch.object(
+            qw,
+            "scan_google_usage",
+            return_value={
+                "reqs": -1,
+                "spent": -5.0,
+                "recent_429": False,
+                "cache_read": 0,
+                "prompt_tokens": 0,
+            },
+        ):
+            under = qw.google_usage_payload(env=env, now=now)["accounts"][0]["windows"]
+        self.assertEqual([w["usedPercent"] for w in under], [0, 0])
+
+        # Omit windows when their limits are disabled
+        with patch.object(
+            qw,
+            "scan_google_usage",
+            return_value={
+                "reqs": 5,
+                "spent": 1.0,
+                "recent_429": False,
+                "cache_read": 0,
+                "prompt_tokens": 0,
+            },
+        ):
+            only_rpd = qw.google_usage_payload(
+                env={"GEMINI_API_KEY": "x", "GOOGLE_DAILY_USD": "0", "GOOGLE_RPD": "100"},
+                now=now,
+            )
+            only_usd = qw.google_usage_payload(
+                env={"GEMINI_API_KEY": "x", "GOOGLE_DAILY_USD": "50", "GOOGLE_RPD": "0"},
+                now=now,
+            )
+        self.assertEqual([w["id"] for w in only_rpd["accounts"][0]["windows"]], ["requests"])
+        self.assertEqual([w["id"] for w in only_usd["accounts"][0]["windows"]], ["daily"])
+
+        # Recent 429 forces 100% used and mentions 429 in labels
+        with patch.object(
+            qw,
+            "scan_google_usage",
+            return_value={
+                "reqs": 1,
+                "spent": 0.1,
+                "recent_429": True,
+                "cache_read": 0,
+                "prompt_tokens": 0,
+            },
+        ):
+            limited = qw.google_usage_payload(env=env, now=now)["accounts"][0]
+        self.assertIn("429", limited["label"])
+        for w in limited["windows"]:
+            self.assertEqual(w["usedPercent"], 100)
+            self.assertIn("429", w["label"])
+
+        # Missing Google key returns empty accounts list
+        with patch.object(qw, "has_google_key", return_value=False):
+            empty = qw.google_usage_payload(env={}, now=now)
+        self.assertEqual(empty, {"version": 1, "accounts": []})
+
+    def test_usage_http_server_guards_cache_and_errors(self):
+        calls = []
+        should_fail = False
+        sample = {
+            "version": 1,
+            "accounts": [
+                {
+                    "id": "google-api",
+                    "label": "Google API ($1.00 of $50 today)",
+                    "providerInstanceId": "pi",
+                    "windows": [
+                        {
+                            "id": "daily",
+                            "kind": "other",
+                            "label": "Daily budget",
+                            "usedPercent": 2,
+                        }
+                    ],
+                }
+            ],
+        }
+
+        def fake_payload():
+            calls.append(1)
+            if should_fail:
+                raise RuntimeError("/secret/path/leak")
+            return sample
+
+        server = qw.make_usage_server(port=0, payload_fn=fake_payload, cache_ttl=60)
+        host, port = server.server_address
+        self.assertEqual(host, "127.0.0.1")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+
+            def request(method, path, host_header=None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    headers = {"Accept": "application/json"}
+                    if host_header is not None:
+                        headers["Host"] = host_header
+                    conn.request(method, path, headers=headers)
+                    resp = conn.getresponse()
+                    return resp.status, resp.read().decode("utf-8")
+                finally:
+                    conn.close()
+
+            status, body = request("GET", "/usage.json", f"127.0.0.1:{port}")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body), sample)
+            status, body = request("GET", "/usage.json", f"localhost:{port}")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(calls), 1)
+
+            status, _ = request("GET", "/other", f"127.0.0.1:{port}")
+            self.assertEqual(status, 404)
+            status, _ = request("GET", "/usage.json?x=1", f"127.0.0.1:{port}")
+            self.assertEqual(status, 404)
+            status, _ = request("POST", "/usage.json", f"127.0.0.1:{port}")
+            self.assertEqual(status, 405)
+            status, _ = request("HEAD", "/usage.json", f"127.0.0.1:{port}")
+            self.assertEqual(status, 405)
+            status, _ = request("GET", "/usage.json", f"evil.example:{port}")
+            self.assertEqual(status, 403)
+            status, _ = request("GET", "/usage.json", "127.0.0.1:1")
+            self.assertEqual(status, 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        # Error returns 500 with no leaked details and never serves stale data
+        should_fail = True
+        server = qw.make_usage_server(port=0, payload_fn=fake_payload, cache_ttl=0)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request("GET", "/usage.json", headers={"Host": f"127.0.0.1:{port}"})
+                resp = conn.getresponse()
+                body = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 500)
+                self.assertNotIn("/secret/path/leak", body)
+                self.assertNotIn("google-api", body)
+            finally:
+                conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
 
 if __name__ == "__main__":

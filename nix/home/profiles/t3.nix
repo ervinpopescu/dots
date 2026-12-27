@@ -51,19 +51,56 @@ let
   };
 in
 lib.mkIf (profile != "cloudtop") {
-  home.packages = [ syncT3Settings ];
+  home = {
+    packages = [ syncT3Settings ];
 
-  home.activation.syncT3Settings = lib.hm.dag.entryAfter [ "restoreLinkCommand" ] (
-    ''
-      t3_sync_flags=()
-      if [[ -v DRY_RUN ]]; then
-        t3_sync_flags+=(--dry-run)
-      fi
-    ''
-    + runSync "--seed-missing" "settings.json" t3SettingsFile
-    # Client settings exist only where the desktop app runs.
-    + lib.optionalString (profile == "macbook") (
-      runSync "--seed-missing" "client-settings.json" t3ClientSettingsFile
-    )
-  );
+    activation.syncT3Settings = lib.hm.dag.entryAfter [ "restoreLinkCommand" ] (
+      ''
+        t3_sync_flags=()
+        if [[ -v DRY_RUN ]]; then
+          t3_sync_flags+=(--dry-run)
+        fi
+      ''
+      + runSync "--seed-missing" "settings.json" t3SettingsFile
+      # Client settings exist only where the desktop app runs.
+      + lib.optionalString (profile == "macbook") (
+        runSync "--seed-missing" "client-settings.json" t3ClientSettingsFile
+      )
+    );
+
+    # Fixed port lives in executable_quota-watch (DEFAULT_SERVE_PORT).
+    # GOOGLE_DAILY_USD uses the same default (50) as quota-startup.ts.
+    file."Library/LaunchAgents/local.quota-watch-http.plist" =
+      lib.mkIf pkgs.stdenv.hostPlatform.isDarwin
+        {
+          text = lib.generators.toPlist { escape = true; } {
+            Label = "local.quota-watch-http";
+            ProgramArguments = [
+              "${pkgs.python3}/bin/python3"
+              "${config.home.homeDirectory}/.local/bin/quota-watch"
+              "--serve"
+            ];
+            RunAtLoad = true;
+            KeepAlive.SuccessfulExit = false;
+            ThrottleInterval = 30;
+            LowPriorityIO = true;
+            Nice = 10;
+            ProcessType = "Background";
+            StandardOutPath = "${config.home.homeDirectory}/Library/Logs/quota-watch-http.log";
+            StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/quota-watch-http.log";
+          };
+        };
+  };
+
+  systemd.user.services.quota-watch-http = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+    Unit.Description = "Google API budget HTTP source for T3 Code";
+    Service = {
+      ExecStart = "${pkgs.python3}/bin/python3 %h/.local/bin/quota-watch --serve";
+      Restart = "on-failure";
+      RestartSec = 10;
+      Nice = 10;
+      IOSchedulingClass = "idle";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
 }

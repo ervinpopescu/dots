@@ -620,7 +620,13 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
         "Library/LaunchAgents/local.splash.qwen36.plist",
         "Library/LaunchAgents/local.calibre-books-sync.plist",
         "Library/LaunchAgents/local.t3-aslan-tunnel.plist",
+        "Library/LaunchAgents/local.quota-watch-http.plist",
         "models/local-models.json",
+    }:
+        return True
+    if profile in {"aslan", "lenovo", "hp"} and rel in {
+        ".config/systemd/user/quota-watch-http.service",
+        ".config/systemd/user/default.target.wants/quota-watch-http.service",
     }:
         return True
     if profile == "aslan" and rel in {
