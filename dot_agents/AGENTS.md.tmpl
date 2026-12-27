@@ -67,6 +67,13 @@
 - If rustup reports no default in a worker, check `RUSTUP_HOME` against
   the login shell. If unset, try the existing toolchains under
   `${XDG_DATA_HOME:-$HOME/.local/share}/rustup` before changing defaults.
+- In non-interactive shells, bypass interactive aliases and pagers
+  (`command cat`, `command diff`, `PAGER=cat GH_PAGER=cat`); do not assume GNU
+  `timeout` exists on macOS.
+- Load deferred MCP tools (such as `link_pull_request` or
+  `watch_pull_request`) via the runtime's tool-search tool before calling them.
+- Send follow-up PR or review fixes to the existing thread or agent that owns
+  the branch instead of starting a new thread.
 - Use project-local `tmp/` for intermediate and comparison artifacts, not
   `/tmp`.
 - Record concise notes about deferred, non-blocking bugs or oddities in
