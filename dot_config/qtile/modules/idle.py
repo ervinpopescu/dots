@@ -3,17 +3,19 @@ import os
 from libqtile.config import IdleInhibitor, IdleTimer, Match  # type: ignore
 from libqtile.lazy import lazy
 
-from .settings import IS_WAYLAND, settings
+from .settings import IS_WAYLAND, is_headless, settings
 
 _LOCK_CMD = ["swaylock"] if IS_WAYLAND else settings.cmds.lock
 
+# The qtile-vnc session has no screen to blank and no local user to lock out,
+# and a suspend would take the whole host away from the remote user.
 idle_timers = (
     [
         IdleTimer(300, lazy.spawn(os.path.expandvars("$CARGO_HOME/bin/dpms-off"))),
         IdleTimer(301, lazy.spawn(_LOCK_CMD)),
         IdleTimer(330, lazy.spawn("systemctl suspend")),
     ]
-    if IS_WAYLAND
+    if IS_WAYLAND and not is_headless()
     else []
 )
 

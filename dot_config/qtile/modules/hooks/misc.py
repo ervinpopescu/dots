@@ -8,6 +8,8 @@ from pathlib import Path
 from libqtile import hook, qtile
 from libqtile.utils import send_notification
 
+from modules.settings import is_headless
+
 
 def _is_wayland() -> bool:
     core = getattr(qtile, "core", None)
@@ -30,6 +32,8 @@ def wallpaper_folder() -> Path:
 
 @hook.subscribe.screen_change
 def change_wallpaper(event):
+    if is_headless():
+        return
     state_dir = os.path.expanduser("~/.local/share/wallpaper")
     os.makedirs(state_dir, exist_ok=True)
     lockscreen = os.path.join(state_dir, "lockscreen")
@@ -47,13 +51,15 @@ def change_wallpaper(event):
 
 @hook.subscribe.client_urgent_hint_changed
 def client_urgency_change(client):
+    if is_headless():
+        return
     send_notification("qtile", f"{client.name} has changed its urgency state")
 
 
 @hook.subscribe.startup
 @hook.subscribe.screens_reconfigured
 def set_x11_properties():
-    if _is_wayland():
+    if _is_wayland() or is_headless():
         return
     import psutil  # type: ignore
 

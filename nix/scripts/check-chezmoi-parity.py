@@ -634,6 +634,9 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
     return profile == "lenovo" and rel in {
         ".config/transmission-daemon/settings.json",
         ".config/systemd/user/transmission.service",
+        ".config/systemd/user/qtile-vnc.service",
+        ".config/systemd/user/qtile-vnc-keyboard.service",
+        ".config/systemd/user/qtile-vnc-server.service",
     }
 
 
