@@ -266,6 +266,8 @@ not E2E. Run the strongest check that is possible here:
 | Infrastructure, Nix, CI, dotfiles | Build and dry run or plan, then a disposable VM, container or temporary `HOME`                                                                |
 | Skill or prompt text              | A fresh agent run on a typical request. A cold read is only the nearest check                                                                 |
 
+For a quick web-page check without screenshots, run `node SKILLS/shipping/scripts/page-check.mjs <url> [--project DIR] [--resolve HOST=IP] [--chrome PATH] [--wait MS]`.
+
 - **Bug fix:** show the fault on `BASE` first, then show that it is gone.
 - Run the E2E suite of the repository too, if it has one, and add the changed flow.
 - Use temporary data, free ports and test accounts. Never use production state,
