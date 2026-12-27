@@ -309,6 +309,10 @@ in
     // launchAgentFiles
     // modelsPresets
     // {
+      "bin/cptn_fleet" = {
+        source = "${staticBin}/cptn_fleet";
+        recursive = true;
+      };
       ".jq".source = ../../../dot_jq;
       ".local/share/zsh/completions" = {
         source = ../../../private_dot_local/private_share/zsh/completions;

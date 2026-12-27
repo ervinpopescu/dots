@@ -499,6 +499,11 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
         content = rendered_bins[name] if name in rendered_bins else entry.read_bytes()
         _write_file(dest, f"bin/{target}", content, executable=True)
 
+    for child in sorted((REPO_ROOT / "bin/cptn_fleet").rglob("*")):
+        if child.is_file() and "__pycache__" not in child.parts:
+            rel = child.relative_to(REPO_ROOT / "bin")
+            _write_file(dest, f"bin/{rel}", child.read_bytes(), executable=False)
+
     # ssh, .jq, zsh completions from legacy-static.nix
     _write_file(dest, ".ssh/config", (REPO_ROOT / "private_dot_ssh/config").read_bytes())
     _write_file(
