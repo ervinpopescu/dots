@@ -35,9 +35,19 @@ def test_wallpaper_hook_state_handling():
     libqtile.qtile = qtile
     utils = types.ModuleType("libqtile.utils")
     utils.send_notification = lambda *_args: None
+    settings_mod = types.ModuleType("modules.settings")
+    settings_mod.is_headless = lambda: False
 
     path = Path(__file__).parents[1] / "dot_config/qtile/modules/hooks/misc.py"
-    with patch.dict(sys.modules, {"libqtile": libqtile, "libqtile.utils": utils}):
+    with patch.dict(
+        sys.modules,
+        {
+            "libqtile": libqtile,
+            "libqtile.utils": utils,
+            "modules": types.ModuleType("modules"),
+            "modules.settings": settings_mod,
+        },
+    ):
         spec = importlib.util.spec_from_file_location("qtile_misc", path)
         assert spec and spec.loader
         module = importlib.util.module_from_spec(spec)

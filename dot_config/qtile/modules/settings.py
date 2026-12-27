@@ -17,6 +17,11 @@ IS_WAYLAND = (
     or os.environ.get("QTILE_BACKEND") == "wayland"
 )
 
+
+def is_headless() -> bool:
+    return os.environ.get("QTILE_HEADLESS") == "1"
+
+
 DEFAULT_CONFIG = {
     "auto_fullscreen": True,
     "auto_minimize": True,

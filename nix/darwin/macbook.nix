@@ -160,6 +160,9 @@ in
       "karabiner-elements"
       "keepingyouawake"
       "middleclick"
+      # Client for the qtile-vnc session; Screen Sharing refuses a VNC server
+      # without a password.
+      "tigervnc"
     ]
     ++ (if withExtras then extraCasks else [ ]);
   };

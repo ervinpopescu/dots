@@ -6,11 +6,13 @@ from libqtile import hook
 from libqtile.log_utils import logger
 from libqtile.utils import create_task
 
-from modules.settings import IS_WAYLAND, config_path
+from modules.settings import IS_WAYLAND, config_path, is_headless
 
 
 @hook.subscribe.startup_once
 def autostart():
+    if is_headless():
+        return
     create_task(run_autostart()).add_done_callback(autostart_done)  # type: ignore
 
 

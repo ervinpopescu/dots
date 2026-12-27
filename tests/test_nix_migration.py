@@ -1111,6 +1111,16 @@ def test_t3_service_is_aslan_nix_owned() -> None:
             assert parity._is_optional_nix_only(path, profile) == (profile == "aslan")
 
 
+def test_qtile_vnc_services_are_lenovo_nix_owned() -> None:
+    for path in (
+        ".config/systemd/user/qtile-vnc.service",
+        ".config/systemd/user/qtile-vnc-keyboard.service",
+        ".config/systemd/user/qtile-vnc-server.service",
+    ):
+        for profile in parity.PROFILES:
+            assert parity._is_optional_nix_only(path, profile) == (profile == "lenovo")
+
+
 @pytest.mark.parametrize("label", ["local.calibre-books-sync", "local.t3-aslan-tunnel"])
 def test_launchagent_is_macbook_nix_owned(label: str) -> None:
     generated_plist = f"Library/LaunchAgents/{label}.plist"

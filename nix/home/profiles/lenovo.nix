@@ -31,7 +31,10 @@ let
   '';
 in
 {
-  imports = [ ./desktop.nix ];
+  imports = [
+    ./desktop.nix
+    ./qtile-vnc.nix
+  ];
 
   home.packages = [ transmissionPackage ];
 

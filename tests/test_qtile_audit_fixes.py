@@ -262,6 +262,7 @@ def test_apps_hook_autostart_done_and_async_open():
     with tempfile.TemporaryDirectory() as tmp:
         settings_mod.IS_WAYLAND = True
         settings_mod.config_path = tmp
+        settings_mod.is_headless = lambda: False
 
         mod = _load_module(
             "modules/hooks/apps.py",

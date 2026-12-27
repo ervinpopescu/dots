@@ -26,7 +26,7 @@ from qtile_extras.widget import GithubNotifications
 from modules.decorations import decorations
 from modules.functions import location, set_layout_all
 from modules.popups import weather_popup
-from modules.settings import IS_WAYLAND, colors, config_path, settings
+from modules.settings import IS_WAYLAND, colors, config_path, is_headless, settings
 from modules.widget_names import BATTERY_SEP, WEATHER
 
 MARGIN_SIZE = settings.margin_size // 2
@@ -429,7 +429,7 @@ def build_widget_lists():
         github_notif(),
         *([battery(), battery_icon(), bt_bat()] if has_battery else []),
         mouse_over_clock(),
-        wallpaper(),
+        *([] if is_headless() else [wallpaper()]),
         powermenu(),
     ]
 
