@@ -779,6 +779,8 @@ def test_settings_theme_sync_screens_widgets_and_templates():
     libqtile = types.ModuleType("libqtile")
     libqtile.bar = bar_mod
     libqtile.confreader = confreader_mod
+    libqtile.hook = MagicMock()
+    libqtile.qtile = MagicMock()
     settings_stub = types.ModuleType("modules.settings")
     settings_stub.IS_WAYLAND = False
     settings_stub.bar_bg = "00000000"
@@ -827,6 +829,8 @@ def test_config_reload_handles_symlinked_nix_store_submodules():
     )
     libqtile = types.ModuleType("libqtile")
     libqtile.confreader = confreader_mod
+    libqtile.hook = MagicMock()
+    libqtile.qtile = MagicMock()
     modules_pkg = types.ModuleType("modules")
     for attr in (
         "apps_hooks",

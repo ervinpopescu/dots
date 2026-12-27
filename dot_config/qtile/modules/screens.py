@@ -1,6 +1,6 @@
 from typing import Any
 
-from libqtile import bar, confreader
+from libqtile import bar, confreader, hook, qtile
 from libqtile.config import Screen
 
 from modules.settings import IS_WAYLAND, bar_bg, settings
@@ -39,6 +39,57 @@ def _secondary_screen(widgets):
     return Screen(bottom=_statusbar(widgets=widgets, size=size, margin=margin), **kwargs)
 
 
+_generated_screens: list[Screen] = []
+
+
+def _screen_widgets(screen: Screen) -> list[Any]:
+    widgets: list[Any] = []
+    for position in ("top", "bottom", "left", "right"):
+        gap = getattr(screen, position, None)
+        for widget in getattr(gap, "widgets", ()):
+            widgets.append(widget)
+            widgets.extend(getattr(widget, "widgets", ()))
+    return widgets
+
+
+@hook.subscribe.screens_reconfigured
+def drop_replaced_screens():
+    """Finish the change to the screens that generate_screens made.
+
+    Screen.__eq__ compares outputs, so after a mode change Qtile sees the old
+    Screen of an output as still in use. It keeps the old bar on the display
+    and the old Screen, with the old size, as the current one.
+    """
+    if not qtile.screens:
+        return
+
+    previous = list(_generated_screens)
+    _generated_screens[:] = qtile.screens
+    qtile.current_screen = next(
+        (screen for screen in qtile.screens if screen == qtile.current_screen),
+        qtile.screens[0],
+    )
+    current = {id(screen) for screen in qtile.screens}
+    replaced_widgets: set[int] = set()
+    for screen in previous:
+        if id(screen) not in current and getattr(screen, "qtile", None) is not None:
+            screen.finalize_gaps()
+            for widget in _screen_widgets(screen):
+                replaced_widgets.add(id(widget))
+                if getattr(widget, "configured", False) and not getattr(
+                    widget, "finalized", False
+                ):
+                    widget.finalize()
+
+    if replaced_widgets and hasattr(qtile, "widgets_map"):
+        active = [w for w in qtile.widgets_map.values() if id(w) not in replaced_widgets]
+        qtile.widgets_map.clear()
+        for widget in active:
+            qtile.register_widget(widget)
+        if hasattr(qtile, "renamed_widgets"):
+            qtile.renamed_widgets.clear()
+
+
 def generate_screens(outputs: list[Any]) -> list[Screen]:
     """Return one Screen per connected output (Wayland port/serial or X11 left-to-right)."""
     w1, w2, w3 = build_widget_lists()
@@ -70,7 +121,9 @@ def generate_screens(outputs: list[Any]) -> list[Screen]:
                 _, w_extra, _ = build_widget_lists()
                 result.append(_secondary_screen(w_extra))
 
-    return result if result else [_primary_screen(w1)]
+    result = result or [_primary_screen(w1)]
+    _generated_screens.extend(result)
+    return result
 
 
 # Fallback for Qtile < 0.35 which does not support generate_screens
