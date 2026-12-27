@@ -1,0 +1,8 @@
+{
+  "agentFeedback": {
+    "mode": "auto"
+  },
+  "idleCompaction": "onReturn",
+  "threadGroupsEnabled": true,
+  "usageHistoryRetentionDays": 365
+}
