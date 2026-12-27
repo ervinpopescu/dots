@@ -39,6 +39,7 @@ ALLOWED_PUBLIC_SKILLS = frozenset(
         "selective-amend",
         "session-audit",
         "shipping",
+        "still-needed",
     }
 )
 
