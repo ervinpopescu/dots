@@ -164,7 +164,7 @@ in
           nwg-launchers
           picom
           playerctl
-          python3Packages.qtile
+          (callPackage ../../packages/qtile.nix { })
           rofi
           spicetify-cli
           spotify
