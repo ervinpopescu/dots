@@ -12,7 +12,8 @@ user-invocable: true
 # Cross-Harness Session Audit (`session-audit`)
 
 Scans 100% of matching local agent transcripts (zero sampling) across
-`~/.gemini/*/brain`, `~/.pi/agent/sessions`, and `~/.claude/projects`, filters
+`~/.gemini/*/brain`, `~/.t3/userdata/providers/antigravity/*/antigravity-acp/brain`,
+`~/.pi/agent/sessions`, `~/.claude/projects`, and `~/.codex/sessions`, filters
 findings against live instruction files, and proposes minimal, durable updates
 to global rules, skills, and repository `AGENTS.md` / `SESSION.md` files.
 
