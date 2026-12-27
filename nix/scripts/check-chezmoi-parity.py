@@ -86,6 +86,7 @@ bin/send_cmd_tmux.py
 .agents/skills/shipping
 .agents/skills/shipping/**
 .gemini/config/hooks.json
+.gemini/config/skills.json
 {{ end }}
 
 {{ if not .is_linux }}
@@ -262,6 +263,7 @@ JSON_PARITY_PATHS = {
     ".claude/settings.json",
     ".codex/hooks.json",
     ".gemini/config/hooks.json",
+    ".gemini/config/skills.json",
     ".gemini/settings.json",
     ".pi/agent/keybindings.json",
     ".pi/agent/models.json",

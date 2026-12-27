@@ -580,6 +580,11 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
             ".gemini/config/hooks.json",
             (REPO_ROOT / "dot_gemini/config/hooks.json").read_bytes(),
         )
+        _write_file(
+            dest,
+            ".gemini/config/skills.json",
+            json.dumps({"entries": [{"path": f"{home_dir}/.agents/skills"}]}),
+        )
     _write_file(
         dest,
         ".local/bin/quota-watch",
@@ -972,6 +977,7 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
         ".config/herdr-nvim/**",
         ".config/karabiner/**",
         ".gemini/config/hooks.json",
+        ".gemini/config/skills.json",
         "Library/**",
         "models/**",
         "bin/gen-image",
@@ -1942,6 +1948,7 @@ def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
         '".gemini/config/hooks.json".source = ../../../dot_gemini/config/hooks.json;'
         in agents_src
     )
+    assert '".gemini/config/skills.json".text = builtins.toJSON {' in agents_src
     cloudtop_agents_md = render_template(
         (REPO_ROOT / "dot_agents/AGENTS.md.tmpl").read_text(),
         conditions={".is_cloudtop": True},
@@ -2377,3 +2384,49 @@ def test_cloudtop_only_terminal_zsh_launch_config() -> None:
         r'if is_cloudtop then\s+config\.default_prog = \{ "zsh" \}\s+end',
         wezterm,
     )
+
+
+def test_antigravity_skills_json_with_nix() -> None:
+    if shutil.which("nix") is None:
+        pytest.skip("nix CLI not installed")
+    expr = r"""
+let
+  f = builtins.getFlake ("git+file://" + toString ./.);
+  entry = cfg:
+    let
+      file = cfg.home.file;
+      has = builtins.hasAttr ".gemini/config/skills.json" file;
+      skills = builtins.filter (k: builtins.match "\\.agents/skills/.+" k != null) (builtins.attrNames file);
+    in {
+      inherit has skills;
+      homeDir = cfg.home.homeDirectory;
+      text = if has then file.".gemini/config/skills.json".text else "";
+    };
+in {
+  cloudtop = entry f.homeConfigurations."ervinadrian@cloudtop".config;
+  aslan = entry f.homeConfigurations."ervin@aslan".config;
+  hp = entry f.homeConfigurations."ervin@hp".config;
+  lenovo = entry f.homeConfigurations."ervin@lenovo".config;
+  homeMac = entry f.homeConfigurations."ervin@macbook-apple-silicon".config;
+  darwinMac = entry f.darwinConfigurations."macbook-apple-silicon".config.home-manager.users.ervin;
+}
+"""
+    proc = subprocess.run(
+        ["nix", "eval", "--json", "--impure", "--expr", expr],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    hosts = json.loads(proc.stdout)
+    assert not hosts["cloudtop"]["has"]
+    for name in ("aslan", "hp", "lenovo", "homeMac", "darwinMac"):
+        h = hosts[name]
+        assert h["has"], name
+        data = json.loads(h["text"])
+        assert len(data["entries"]) == 1, name
+        skills_dir = data["entries"][0]["path"]
+        assert skills_dir.startswith("/"), (name, skills_dir)
+        assert skills_dir == f"{h['homeDir']}/.agents/skills", (name, skills_dir)
+        assert h["skills"], name
+        assert all(f"{h['homeDir']}/{k}".startswith(skills_dir + "/") for k in h["skills"]), name
