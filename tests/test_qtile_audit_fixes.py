@@ -828,8 +828,57 @@ def test_config_reload_handles_symlinked_nix_store_submodules():
         _reload_config_submodules=None,
         __annotations__={"generate_screens": object},
     )
+    calls: list[tuple[list[object], bool]] = []
+
+    class _FakeScreen:
+        def __init__(self, bottom=None):
+            self.bottom = bottom
+
+        def _configure(self, qtile, index, x, y, width, height, group):
+            # Mirror Qtile 0.37.1 layout_all() reading qtile.current_screen during _configure.
+            assert qtile.current_screen is self
+            self.qtile = qtile
+            self.index = index
+            self.rect = (x, y, width, height)
+            self.group = group
+
+    class _FakeQtile:
+        def __init__(self, screens, outputs, available_group="g0"):
+            self.screens = screens
+            self._outputs = outputs
+            self._available_group = available_group
+
+        def get_output_info(self):
+            return self._outputs
+
+        def get_available_group(self, _index):
+            return self._available_group
+
+        def add_autogen_group(self, index):
+            return f"autogen_{index + 1}"
+
+        def _process_screens(self, reloading: bool = False) -> None:
+            # Mirror Qtile 0.37.1 reading s.group on every existing screen.
+            groups = [s.group for s in self.screens]
+            calls.append((groups, reloading))
+            if self._outputs:
+                self.screens = [types.SimpleNamespace(group=groups[0] if groups else "g0")]
+            else:
+                self.screens = [types.SimpleNamespace()]
+
+    config_mod = types.ModuleType("libqtile.config")
+    config_mod.Output = lambda port, make, model, serial, rect: types.SimpleNamespace(
+        port=port, make=make, model=model, serial=serial, rect=rect
+    )
+    config_mod.Screen = _FakeScreen
+    config_mod.ScreenRect = lambda x, y, w, h: (x, y, w, h)
+    core_mod = types.ModuleType("libqtile.core")
+    manager_mod = types.ModuleType("libqtile.core.manager")
+    manager_mod.Qtile = _FakeQtile
     libqtile = types.ModuleType("libqtile")
     libqtile.confreader = confreader_mod
+    libqtile.config = config_mod
+    libqtile.core = core_mod
     libqtile.hook = MagicMock()
     libqtile.qtile = MagicMock()
     modules_pkg = types.ModuleType("modules")
@@ -861,10 +910,66 @@ def test_config_reload_handles_symlinked_nix_store_submodules():
         {
             "libqtile": libqtile,
             "libqtile.confreader": confreader_mod,
+            "libqtile.config": config_mod,
+            "libqtile.core": core_mod,
+            "libqtile.core.manager": manager_mod,
             "modules": modules_pkg,
             "modules.settings": settings_mod,
         },
     )
+
+    # Guard is idempotent across config reloads.
+    guarded = _FakeQtile._process_screens
+    cfg_mod._install_process_screens_guard()
+    assert _FakeQtile._process_screens is guarded
+
+    # 1 -> 0 -> 1 keeps the configured screen and its group intact.
+    configured = types.SimpleNamespace(group="media")
+    qt = _FakeQtile([configured], [])
+    qt._process_screens()
+    assert qt.screens == [configured]
+    assert calls == []
+    qt._outputs = [object()]
+    qt._process_screens()
+    assert calls == [(["media"], False)]
+    assert qt.screens[0].group == "media"
+
+    # Start with 0 outputs creates one configured barless fallback screen, then recovers.
+    calls.clear()
+    qt_start = _FakeQtile([], [])
+    qt_start._process_screens(reloading=False)
+    assert calls == []
+    assert len(qt_start.screens) == 1
+    fallback = qt_start.screens[0]
+    assert fallback.bottom is None
+    assert fallback.qtile is qt_start
+    assert fallback.index == 0
+    assert fallback.rect == (0, 0, 1920, 1080)
+    assert fallback.output.port == ""
+    assert fallback.group == "g0"
+    assert qt_start.current_screen is fallback
+    qt_start._outputs = [object()]
+    qt_start._process_screens()
+    assert calls == [(["g0"], False)]
+    assert qt_start.screens[0].group == "g0"
+
+    # Reload with 0 outputs keeps previous screen size and uses add_autogen_group when needed.
+    calls.clear()
+    qt_reload = _FakeQtile([], [], available_group=None)
+    qt_reload.current_screen = types.SimpleNamespace(width=1280, height=720)
+    qt_reload._process_screens(reloading=True)
+    assert calls == []
+    assert len(qt_reload.screens) == 1
+    assert qt_reload.screens[0].bottom is None
+    assert qt_reload.screens[0].rect == (0, 0, 1280, 720)
+    assert qt_reload.screens[0].output.port == ""
+    assert qt_reload.screens[0].group == "autogen_1"
+    assert qt_reload.screens[0].index == 0
+    assert qt_reload.current_screen is qt_reload.screens[0]
+    qt_reload._outputs = [object()]
+    qt_reload._process_screens()
+    assert calls == [(["autogen_1"], False)]
+    assert qt_reload.screens[0].group == "autogen_1"
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

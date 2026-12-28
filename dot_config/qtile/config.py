@@ -4,6 +4,8 @@ import sys
 from pathlib import Path
 
 from libqtile import confreader
+from libqtile.config import Output, Screen, ScreenRect
+from libqtile.core.manager import Qtile
 from modules import (  # noqa: F401
     apps_hooks,
     extension_defaults,
@@ -66,6 +68,44 @@ def _reload_config_submodules_safe(self, path: Path) -> None:
 confreader.Config._reload_config_submodules = (  # type: ignore[method-assign]
     _reload_config_submodules_safe
 )
+
+
+def _install_process_screens_guard() -> None:
+    """Keep configured screens when all outputs disappear.
+
+    On Qtile 0.37.1, _process_screens() leaves an unconfigured Screen() without
+    .group or .index when output_info is empty, which breaks reloads,
+    get_screens, and later monitor reconnects. Qtile 0.38 keeps existing screens
+    in that case, but still creates an unconfigured placeholder when
+    self.screens is empty.
+    """
+    current = Qtile._process_screens
+    if getattr(current, "_empty_output_guarded", False):
+        return
+
+    def _process_screens_safe(self, reloading: bool = False) -> None:
+        if not self.get_output_info():
+            if not self.screens:
+                prev = getattr(self, "current_screen", None)
+                width = getattr(prev, "width", 0) or 1920
+                height = getattr(prev, "height", 0) or 1080
+                grp = self.get_available_group(0) or self.add_autogen_group(0)
+                scr = Screen()
+                # Non-None port prevents Screen.__eq__ from matching a real output
+                # of the same size and skipping group.set_screen() on reconnect.
+                scr.output = Output("", None, None, None, ScreenRect(0, 0, width, height))
+                scr.group = grp
+                self.current_screen = scr
+                self.screens = [scr]
+                scr._configure(self, 0, 0, 0, width, height, grp)
+            return
+        return current(self, reloading=reloading)
+
+    _process_screens_safe._empty_output_guarded = True  # type: ignore[attr-defined]
+    Qtile._process_screens = _process_screens_safe  # type: ignore[method-assign]
+
+
+_install_process_screens_guard()
 
 config = load_runtime_config(config_path)
 for key, val in config.items():
