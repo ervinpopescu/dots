@@ -81,10 +81,6 @@ bin/send_cmd_tmux.py
 
 {{ if .is_cloudtop }}
 .config/conky/**
-.agents/skills/authoring
-.agents/skills/authoring/**
-.agents/skills/shipping
-.agents/skills/shipping/**
 .gemini/config/hooks.json
 .gemini/config/skills.json
 {{ end }}

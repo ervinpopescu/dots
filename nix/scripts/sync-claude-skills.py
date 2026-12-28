@@ -10,7 +10,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("home", type=Path)
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--exclude", action="append", default=[])
     args = parser.parse_args()
 
     shared = args.home / ".agents/skills"
@@ -31,7 +30,7 @@ def main() -> None:
             continue
         link = claude / name
         target = f"../../.agents/skills/{name}"
-        wanted = name not in args.exclude and (shared / name / "SKILL.md").is_file()
+        wanted = (shared / name / "SKILL.md").is_file()
         if link.is_symlink():
             # Only prune our exact same-name links. Preserve other links, even broken ones.
             if not wanted and os.readlink(link) == target:

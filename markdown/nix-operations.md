@@ -416,17 +416,16 @@ before treating Minikube as healthy.
 
 After installing the profile, Home Manager links skills from `~/.agents/skills/`
 into `~/.claude/skills/` one directory at a time. This includes locally installed
-skills at the next activation. Profile exclusions still apply. Existing Claude
-copies and custom links take precedence. Claude keeps its own synced content.
+skills at the next activation. Existing Claude copies and custom links take
+precedence. Claude keeps its own synced content.
 If a skill shadows a built-in command, rename its link in `~/.claude/skills/`.
 Sync recognizes the alias and leaves the original command name free.
 
 These links are created at activation, so they do not appear in `hm-plan`.
-To preview the skill changes on this Mac or another non-Cloudtop host, run
-`python3 nix/scripts/sync-claude-skills.py "$HOME" --dry-run`. On Cloudtop,
-append `--exclude authoring --exclude shipping`. The same command without
-`--dry-run` refreshes just the skill links. Removing a shared skill removes
-only its matching relative link on the next sync.
+To preview the skill changes, run
+`python3 nix/scripts/sync-claude-skills.py "$HOME" --dry-run`. The same command
+without `--dry-run` refreshes just the skill links. Removing a shared skill
+removes only its matching relative link on the next sync.
 
 ## T3 Code settings
 
