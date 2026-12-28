@@ -1,3 +1,4 @@
+import inspect
 from typing import Any
 
 from libqtile import bar, confreader, hook, qtile
@@ -8,6 +9,14 @@ from modules.widgets import build_widget_lists
 
 bh = settings.bar_height
 ms = settings.margin_size
+
+# Qtile 0.38 renamed x11_drag_polling_rate to drag_polling_rate; Nix pins 0.37.1.
+_DRAG_POLLING_KWARG = (
+    "drag_polling_rate"
+    if "drag_polling_rate" in inspect.signature(Screen.__init__).parameters
+    else "x11_drag_polling_rate"
+)
+_X11_SCREEN_KWARGS = {} if IS_WAYLAND else {_DRAG_POLLING_KWARG: 60}
 
 # Known Lenovo Wayland displays (from wlr-randr)
 PORT_INTERNAL = "eDP-1"
@@ -20,10 +29,9 @@ def _statusbar(widgets, margin, size):
 
 
 def _primary_screen(widgets):
-    kwargs = {} if IS_WAYLAND else {"drag_polling_rate": 60}
     return Screen(
         bottom=_statusbar(widgets=widgets, size=bh, margin=[0, ms, ms, ms]),
-        **kwargs,
+        **_X11_SCREEN_KWARGS,
     )
 
 
@@ -31,12 +39,12 @@ def _secondary_screen(widgets):
     if IS_WAYLAND:
         size = bh * 2 // 3
         margin = [0, ms - 5, ms - 5, ms - 5]
-        kwargs = {}
     else:
         size = bh
         margin = [0, ms, ms, ms]
-        kwargs = {"drag_polling_rate": 60}
-    return Screen(bottom=_statusbar(widgets=widgets, size=size, margin=margin), **kwargs)
+    return Screen(
+        bottom=_statusbar(widgets=widgets, size=size, margin=margin), **_X11_SCREEN_KWARGS
+    )
 
 
 _generated_screens: list[Screen] = []
