@@ -770,13 +770,25 @@ def test_settings_theme_sync_screens_widgets_and_templates():
         assert settings_mod.settings.theme == "nord"
         assert settings_mod.colors["bg0"] == "#2e3440"
 
-    # screens.py generates distinct widget lists for 4+ X11 monitors
+    # screens.py generates distinct widget lists for 4+ X11 monitors and picks
+    # the drag polling Screen kwarg supported by the installed Qtile version.
     bar_mod = types.ModuleType("libqtile.bar")
     bar_mod.Bar = lambda widgets, **_kw: types.SimpleNamespace(widgets=widgets)
     confreader_mod = types.ModuleType("libqtile.confreader")
     confreader_mod.Config = types.SimpleNamespace(__annotations__={"generate_screens": object})
+
+    class _Screen037:
+        def __init__(self, bottom, x11_drag_polling_rate=None):
+            self.bottom = bottom
+            self.x11_drag_polling_rate = x11_drag_polling_rate
+
+    class _Screen038:
+        def __init__(self, bottom, drag_polling_rate=None):
+            self.bottom = bottom
+            self.drag_polling_rate = drag_polling_rate
+
     config_mod = types.ModuleType("libqtile.config")
-    config_mod.Screen = lambda bottom, **_kw: types.SimpleNamespace(bottom=bottom)
+    config_mod.Screen = _Screen037
     libqtile = types.ModuleType("libqtile")
     libqtile.bar = bar_mod
     libqtile.confreader = confreader_mod
@@ -804,8 +816,25 @@ def test_settings_theme_sync_screens_widgets_and_templates():
     outputs = [types.SimpleNamespace(rect=types.SimpleNamespace(x=i * 1920)) for i in range(4)]
     screens = screens_mod.generate_screens(outputs)
     assert len(screens) == 4
+    assert all(s.x11_drag_polling_rate == 60 for s in screens)
     widget_list_ids = {id(s.bottom.widgets) for s in screens}
     assert len(widget_list_ids) == 4
+
+    config_mod.Screen = _Screen038
+    screens_mod_038 = _load_module(
+        "modules/screens.py",
+        "screens_audit_038",
+        {
+            "libqtile": libqtile,
+            "libqtile.bar": bar_mod,
+            "libqtile.confreader": confreader_mod,
+            "libqtile.config": config_mod,
+            "modules.settings": settings_stub,
+            "modules.widgets": widgets_stub,
+        },
+    )
+    screens_038 = screens_mod_038.generate_screens(outputs[:2])
+    assert all(s.drag_polling_rate == 60 for s in screens_038)
 
     # widgets.py: weather update_interval == 600 and distinct spacers in WidgetBox
     widgets_src = (QTILE_DIR / "modules" / "widgets.py").read_text()
