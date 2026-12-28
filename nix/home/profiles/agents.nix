@@ -21,21 +21,11 @@ let
   );
 
   skillEntries = builtins.readDir ../../../dot_agents/skills;
-  excludedSkills = lib.optionals isCloudtop [
-    "authoring"
-    "shipping"
-  ];
   skillFiles = lib.listToAttrs (
-    map
-      (name: {
-        name = ".agents/skills/${name}";
-        value.source = ../../../dot_agents/skills + "/${name}";
-      })
-      (
-        builtins.filter (
-          name: skillEntries.${name} == "directory" && !(builtins.elem name excludedSkills)
-        ) (builtins.attrNames skillEntries)
-      )
+    map (name: {
+      name = ".agents/skills/${name}";
+      value.source = ../../../dot_agents/skills + "/${name}";
+    }) (builtins.filter (name: skillEntries.${name} == "directory") (builtins.attrNames skillEntries))
   );
 
   piExtensionEntries = builtins.readDir ../../../dot_pi/private_agent/extensions;
@@ -440,9 +430,7 @@ in
         fi
         ${pkgs.python3}/bin/python3 ${../../scripts/sync-claude-skills.py} \
           "''${sync_flags[@]}" \
-          ${lib.escapeShellArgs (
-            [ config.home.homeDirectory ] ++ map (name: "--exclude=${name}") excludedSkills
-          )}
+          ${lib.escapeShellArg config.home.homeDirectory}
         ${lib.optionalString (!isCloudtop) ''
           ${pkgs.python3}/bin/python3 ${../../scripts/sync-t3-antigravity-hooks.py} \
             "''${sync_flags[@]}" \

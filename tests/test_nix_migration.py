@@ -545,9 +545,8 @@ def _materialize_nix_profile(profile: str, dest: Path) -> None:
     agents_src = (REPO_ROOT / "nix/home/profiles/agents.nix").read_text()
     pi_agent_models = _eval_nix_binding(agents_src, r"piAgentModels\s*=\s*", nix_env)
 
-    excluded_skills = {"authoring", "shipping"} if is_cloudtop else set()
     for skill_dir in sorted((REPO_ROOT / "dot_agents/skills").iterdir()):
-        if not skill_dir.is_dir() or skill_dir.name in excluded_skills:
+        if not skill_dir.is_dir():
             continue
         for child in sorted(skill_dir.rglob("*")):
             if child.is_file() and "__pycache__" not in child.parts:
@@ -995,6 +994,10 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
     }
     removed_post_baseline_ignores = {
         "bin/retire-solux-service.sh",
+        ".agents/skills/author-swarm",
+        ".agents/skills/author-swarm/**",
+        ".agents/skills/ship-swarm",
+        ".agents/skills/ship-swarm/**",
     }
     assert nix_only_ignores <= legacy_lines
     has_commit = subprocess.run(
@@ -1015,13 +1018,6 @@ def test_legacy_chezmoiignore_matches_main_baseline() -> None:
             text=True,
         )
         base_lines = {line.strip() for line in base_ignore.splitlines() if line.strip()}
-        # Skills renamed after the baseline commit.
-        base_lines = {
-            line.replace("skills/author-swarm", "skills/authoring").replace(
-                "skills/ship-swarm", "skills/shipping"
-            )
-            for line in base_lines
-        }
         expected = (
             base_lines | nix_only_ignores | post_baseline_ignores
         ) - removed_post_baseline_ignores

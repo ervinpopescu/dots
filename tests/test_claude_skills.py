@@ -22,24 +22,24 @@ def test_sync_claude_skills(tmp_path: Path) -> None:
     (shared / "managed").symlink_to(tmp_path / "store/managed")
     skill(shared / "local")
     (shared / "incomplete").mkdir()
-    for name in ("synced", "Anthropic-Skills", ".hidden", "excluded"):
+    for name in ("synced", "Anthropic-Skills", ".hidden"):
         skill(shared / name)
 
-    assert "local" in sync(tmp_path, "--dry-run", "--exclude", "excluded")
+    assert "local" in sync(tmp_path, "--dry-run")
     assert not claude.exists()
-    sync(tmp_path, "--exclude", "excluded")
+    sync(tmp_path)
     assert {p.name for p in claude.iterdir()} == {"managed", "local"}
     for name in ("managed", "local"):
         assert (claude / name).readlink() == Path("../../.agents/skills") / name
         assert (claude / name / "SKILL.md").samefile(shared / name / "SKILL.md")
-    assert not sync(tmp_path, "--exclude", "excluded")
+    assert not sync(tmp_path)
 
     (shared / "managed").unlink()
-    assert "managed" in sync(tmp_path, "--dry-run", "--exclude", "local")
+    assert "managed" in sync(tmp_path, "--dry-run")
     assert (claude / "managed").is_symlink()
-    sync(tmp_path, "--exclude", "local")
+    sync(tmp_path)
     assert not (claude / "managed").is_symlink()
-    assert not (claude / "local").is_symlink()
+    assert (claude / "local").is_symlink()
     assert (shared / "local/SKILL.md").is_file()
 
 
