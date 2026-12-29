@@ -17,17 +17,16 @@
 ## Subagent Launch Policy
 
 - Prefer async/background subagent execution.
-- When a direct single-child async launch is unavailable or fails, wrap that one worker in an async workflow using `workflow: true` with a fenced ```` ```js workflow ```` block containing one `runs.run` call, and launch the workflow with `async: true`; this preserves background execution even for one worker.
-- Only fall back to foreground execution with fork context if both the direct async launch and the single-worker async workflow approach fail or are unavailable.
+- Distinguish malformed tool calls from an unavailable host async runtime. If a direct async call fails because of invalid parameters or syntax, fix the call against the current tool schema instead of treating async launch as unavailable.
+- If a direct single-child async launch is unavailable or fails while the host async runtime is available, wrap that one worker in an async workflow using `workflow: true` with a fenced ```` ```js workflow ```` block containing one `runs.run` call, and launch the workflow with `async: true`.
+- If the host async runtime is unavailable, skip the second async workflow retry and fall back directly to foreground execution with fork context. When the host supports async execution, fall back to foreground execution with fork context only after both direct async launch and the single-worker async workflow are unavailable or fail.
 
 {{ if not .is_cloudtop -}}
 ## Fallback Policy
 
-- Check headroom with `quota-watch --once` (or `quota-axi`) before spawning workers or long phases. Never switch a running worker or an in-flight no-mistakes run mid-turn.
-- Pause new launches on a provider below: Claude 30% (5-hour) or 40% (weekly), Gemini 20%, Codex 30%.
-- When the planner's current quota is at or below 5%, write a handoff before switching. Fallback order: `antigravity/gemini-4-neon:high`, `antigravity/claude-opus-5-5:medium` (separate `claude_gpt` pool), `openai-codex/gpt-6.3-astra:medium` (lightly) or `openai-codex/gpt-6.2-sol:high`, then `google/gemini-4-neon:high` (paid, last resort).
-- When Antigravity headroom is at or below 20% (or 15% in `quota-watch`), launch new workers on `openai-codex/gpt-6.2-sol:medium`, then `google/gemini-helium:high` (paid, last resort).
-- pi-subagents does not automatically fall back on HTTP 429. Role overrides follow the planner's provider.
+- Follow the quota checks, stop thresholds, and planner handoff rules in `Runtime & Quota` below as the single source of truth.
+- When primary worker headroom reaches the stop threshold in `Runtime & Quota`, launch new workers on the fallback worker tier, then the paid last-resort worker tier.
+- `pi-subagents` does not automatically fall back on HTTP 429. Role overrides follow the planner's provider.
 
 {{ end -}}
 ## Git Worktree Policy

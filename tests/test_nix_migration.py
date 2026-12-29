@@ -1966,8 +1966,36 @@ def test_sync_writable_json_activation_and_script(tmp_path: Path) -> None:
         "quota-watch",
         "claude-bridge/claude-opus-5-6",
         "antigravity/gemini-helium",
+        "Gemini 20%",
     ):
         assert expected in personal_agents_md
+    for common_rule in (
+        "uname -n",
+        "rev-parse --show-toplevel",
+        "active MCP tool catalog",
+    ):
+        assert common_rule in cloudtop_agents_md
+        assert common_rule in personal_agents_md
+    personal_pi_agents_md = render_template(
+        (REPO_ROOT / "dot_pi/private_agent/AGENTS.md.tmpl").read_text(),
+        conditions={".is_cloudtop": False, "not .is_cloudtop": True},
+        values={'includeTemplate "dot_agents/AGENTS.md.tmpl" .': personal_agents_md},
+    )
+    fallback_section = personal_pi_agents_md.split("## Fallback Policy", 1)[1].split(
+        "## Git Worktree Policy", 1
+    )[0]
+    assert "at or below Claude 30%" in personal_agents_md
+    assert "15%" not in personal_pi_agents_md
+    assert "20%" not in fallback_section
+    assert "Runtime & Quota" in fallback_section
+    for forbidden_id in ("openai-codex", "google/", "gpt-", "gemini-"):
+        assert forbidden_id not in fallback_section
+    assert "unavailable host async runtime" in personal_pi_agents_md
+    assert "direct single-child async launch is unavailable or fails" in personal_pi_agents_md
+    assert (
+        "only after both direct async launch and the single-worker async workflow are unavailable or fail"
+        in personal_pi_agents_md
+    )
 
     script = REPO_ROOT / "nix/scripts/sync-writable-json.py"
     assert os.access(script, os.X_OK)

@@ -622,10 +622,21 @@ class QuotaWatchTests(unittest.TestCase):
         self.assertEqual(model, "antigravity/gemini-helium:high")
         self.assertEqual((cx, gem), (80, 50))
 
-        # At 15% Antigravity, falls back to Codex
-        snap[("agy", "gemini")] = ({"effectivePercentRemaining": 15}, {})
-        model_low, *_ = qw.decide(snap, google=g_off, env={})
-        self.assertEqual(model_low, "openai-codex/gpt-6.2-sol:medium")
+        # At 15%, 16%, 19%, 19.5%, 20%, and 20.0% Antigravity (inclusive 20% cutoff), falls back to Codex
+        for pct in (15, 16, 19, 19.5, 20, 20.0):
+            snap[("agy", "gemini")] = ({"effectivePercentRemaining": pct}, {})
+            model_low, _, gem_val, _, _ = qw.decide(snap, google=g_off, env={})
+            self.assertEqual(model_low, qw.CODEX, f"pct={pct}")
+            line = qw.format_status_line(snap, model_low, 80, gem_val, 50, g_off, "ok")
+            self.assertIn("gemini_low", qw.parse_low_alerts(line), f"pct={pct}")
+
+        # Above 20% (20.5%, 21%), recommends primary Gemini worker and does not trigger gemini_low
+        for pct in (20.5, 21):
+            snap[("agy", "gemini")] = ({"effectivePercentRemaining": pct}, {})
+            model_ok, _, gem_ok, _, _ = qw.decide(snap, google=g_off, env={})
+            self.assertEqual(model_ok, qw.GEMINI, f"pct={pct}")
+            line_ok = qw.format_status_line(snap, model_ok, 80, gem_ok, 50, g_off, "ok")
+            self.assertNotIn("gemini_low", qw.parse_low_alerts(line_ok), f"pct={pct}")
 
         # When Antigravity is at_risk (imminent exhaustion), falls back to Codex
         now = datetime.now(timezone.utc)
