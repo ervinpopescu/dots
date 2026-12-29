@@ -18,7 +18,7 @@
   and standalone CLIs must follow injected quota context and run
   `quota-watch --once` (or `quota-axi`) before spawning workers
   (`delegate_task`, `t3_thread_launch`, or subagents) or starting long phases.
-- Stop/handoff thresholds: pause new work on a provider below Claude 30%
+- Stop/handoff thresholds: pause new work on a provider at or below Claude 30%
   (5-hour) or 40% (weekly), Gemini 20%, or Codex 30%. When the planner's
   current quota is at or below 5%, write a handoff before switching. Never
   switch a running worker or an in-flight `no-mistakes` run mid-turn.
@@ -62,6 +62,12 @@
   checkout), check whether `SESSION.md` exists at the primary repository
   checkout root; if it exists, read it before starting work for local session
   context, personal workflow overrides, and deferred notes.
+- Reuse `SKILL.md` instructions already loaded in the current context; reload a
+  skill only after a context reset, a skill version change, or an explicit
+  request for a specific section.
+- Run one host and checkout check before the first repository command and after
+  any host or checkout change with `uname -n` (not `hostname`) and
+  `git -C <repo> rev-parse --show-toplevel`.
 - When zsh aliases `grep` to `rg`, use `command grep -E` for extended
   regular expressions or use `rg` without `-E`. In ripgrep, `-E` sets the encoding.
 - If rustup reports no default in a worker, check `RUSTUP_HOME` against
@@ -70,8 +76,10 @@
 - In non-interactive shells, bypass interactive aliases and pagers
   (`command cat`, `command diff`, `PAGER=cat GH_PAGER=cat`); do not assume GNU
   `timeout` exists on macOS.
-- Load deferred MCP tools (such as `link_pull_request` or
-  `watch_pull_request`) via the runtime's tool-search tool before calling them.
+- Check the active MCP tool catalog and current schema before calling an MCP
+  tool, and load deferred tools (such as `link_pull_request` or
+  `watch_pull_request`) via the runtime's tool-search tool first. Refresh MCP
+  discovery once after an unavailable-tool error.
 - Send follow-up PR or review fixes to the existing thread or agent that owns
   the branch instead of starting a new thread.
 - Use project-local `tmp/` for intermediate and comparison artifacts, not
