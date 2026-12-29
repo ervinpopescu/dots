@@ -89,7 +89,8 @@ Load `PONYTAIL/ponytail/SKILL.md` and use level `full`, unless the user asks for
 
 1. Set the toolchain `PATH` from the playbook. Read the code and its callers, then
    write the change and its tests with the code rules.
-   For a bug, reproduce it first through the real interface.
+   For a bug, reproduce it first through the real interface, and use
+   `diagnostic-reasoning` before you scope the fix.
 2. Run the checks of the playbook that match the touched paths (lint, tests,
    build, read-only plan). Then use the change as a user does; the "E2E gate" of
    `shipping` says how, and it must pass before the PR is ready.
