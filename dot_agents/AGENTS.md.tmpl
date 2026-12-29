@@ -50,6 +50,19 @@
 - Never manually edit generated files, including `CHANGELOG.md`.
 - Prefer quality, simplicity, robustness, scalability, and maintainability over
   development cost.
+- Before changing structure or adding code, inspect the existing architecture
+  and callers. Put new behavior in the module that owns that rule. For changes
+  that cross boundaries, name each owner and the dependency direction; domain
+  rules must not depend on transport, UI, or IO.
+- Only when the current task changes a crowded responsibility (otherwise
+  report it), split responsibilities that change or are tested independently:
+  separate transport/UI, domain rules, and IO; keep entry points focused on
+  wiring; and centralize shared policy and validation in one owner. Use simple
+  concrete interfaces only for real boundaries. Avoid arbitrary line-count
+  caps, blanket rewrites, speculative wrappers, and mandated patterns; keep
+  changes minimal and complete.
+- Verify boundary changes both through the normal entry point and directly at
+  the changed boundary.
 - For bug fixes, first reproduce the problem in an end-user-aligned E2E
   setting.
 - During product E2E tests, inspect the UI carefully and fix obvious pixel or
