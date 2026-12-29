@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 from shlex import quote as shlex_quote
+from shlex import split as shlex_split
 
 import pytest
 
@@ -2420,6 +2422,35 @@ def test_cloudtop_only_terminal_zsh_launch_config() -> None:
         r'if is_cloudtop then\s+config\.default_prog = \{ "zsh" \}\s+end',
         wezterm,
     )
+
+
+def test_ssh_permissions_and_tunnel_with_nix() -> None:
+    if shutil.which("nix") is None:
+        pytest.skip("nix CLI not installed")
+    expr = """
+let
+  f = builtins.getFlake ("git+file://" + toString ./.);
+  cfg = f.homeConfigurations."ervin@macbook-apple-silicon".config.home;
+in {
+  home = cfg.homeDirectory;
+  activation = cfg.activation.initializeSshControlDirectory.data;
+  tunnel = cfg.file."Library/LaunchAgents/local.t3-aslan-tunnel.plist".text;
+}
+"""
+    proc = subprocess.run(
+        ["nix", "eval", "--json", "--impure", "--expr", expr],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    config = json.loads(proc.stdout)
+    ssh_dir = Path(config["home"]) / ".ssh"
+    command = shlex_split(config["activation"].replace("\\\n", ""))
+    assert command[2:] == ["-d", "-m", "0700", "--", str(ssh_dir), str(ssh_dir / "cm")]
+    tunnel = plistlib.loads(config["tunnel"].encode())["ProgramArguments"]
+    assert tunnel[tunnel.index("-S") + 1] == "none"
 
 
 def test_antigravity_skills_json_with_nix() -> None:

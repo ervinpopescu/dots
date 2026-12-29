@@ -1,4 +1,15 @@
 Include ~/.ssh/config.d/*
 
+# Git operations may select a different SSH identity for each repository.
+Match host github.com,*.github.com
+  ControlMaster no
+  ControlPersist no
+  ControlPath none
+
 Host *
   EnableEscapeCommandline yes
+  ControlMaster auto
+  ControlPersist 1h
+  ControlPath ~/.ssh/cm/%C
+  ServerAliveInterval 15
+  ServerAliveCountMax 3

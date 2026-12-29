@@ -268,6 +268,12 @@ in
     };
 
   home.activation = {
+    initializeSshControlDirectory = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      run ${pkgs.coreutils}/bin/install -d -m 0700 -- \
+        ${lib.escapeShellArg "${config.home.homeDirectory}/.ssh"} \
+        ${lib.escapeShellArg "${config.home.homeDirectory}/.ssh/cm"}
+    '';
+
     initializeKarabinerConfig = lib.mkIf capabilities.isMacbook (
       lib.hm.dag.entryAfter [ "restoreLinkCommand" ] ''
         karabiner_file=${lib.escapeShellArg "${config.xdg.configHome}/karabiner/karabiner.json"}

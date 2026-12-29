@@ -12,6 +12,10 @@ Host hetzner-rescue
     IdentitiesOnly yes
     StrictHostKeyChecking no
     UserKnownHostsFile /dev/null
+    # This alias uses a separate host-key policy for the same endpoint.
+    ControlMaster no
+    ControlPersist no
+    ControlPath none
 
 Host aslan.tail6677f3.ts.net
     User ervin
