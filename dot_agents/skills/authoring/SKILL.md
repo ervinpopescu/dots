@@ -43,6 +43,8 @@ Load `PONYTAIL/ponytail/SKILL.md` and use level `full`, unless the user asks for
 - Search for every caller before you change a signature or behavior.
 - Fix the root cause one time, in shared code. Use existing helpers and patterns.
 - Add no wrapper, option, configuration or abstraction that nobody asked for.
+  For boundary placement and splits inside the current task, follow the
+  architecture rules in `AGENTS.md`.
 - Never remove trust-boundary validation, security, accessibility, or error
   handling that prevents data loss.
 - Mark an intentional limit as `shortcut: <ceiling>, <when to upgrade>`.
