@@ -46,10 +46,20 @@ let
       runSync "--fill" "client-settings.json" t3ClientSettingsFile
     );
   };
+
+  piGoogleApi = pkgs.writeShellApplication {
+    name = "pi-google-api";
+    text = ''
+      exec ${pkgs.python3}/bin/python3 ${../../scripts/pi-google-api.py} "$@"
+    '';
+  };
 in
 lib.mkIf (profile != "cloudtop") {
   home = {
-    packages = [ syncT3Settings ];
+    packages = [
+      syncT3Settings
+      piGoogleApi
+    ];
 
     activation.syncT3Settings = lib.hm.dag.entryAfter [ "restoreLinkCommand" ] (
       ''

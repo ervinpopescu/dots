@@ -624,6 +624,7 @@ let
       then builtins.attrNames (builtins.getContext a.syncT3Settings.data)
       else [];
     hasMaint = builtins.elem "sync-t3-settings" pkgNames;
+    hasGoogleApi = builtins.elem "pi-google-api" pkgNames;
   };
 in {
   cloudtop = entry cloud (pkgsOf "ervinadrian@cloudtop");
@@ -652,10 +653,12 @@ def test_evaluated_host_activation_with_nix():
 
     assert not hosts["cloudtop"]["has"]
     assert not hosts["cloudtop"]["hasMaint"]
+    assert not hosts["cloudtop"]["hasGoogleApi"]
 
     for linux_host in ("aslan", "hp", "lenovo"):
         assert hosts[linux_host]["has"], linux_host
         assert hosts[linux_host]["hasMaint"], linux_host
+        assert hosts[linux_host]["hasGoogleApi"], linux_host
         assert "--seed-missing" in hosts[linux_host]["data"], linux_host
         assert "--fill" not in hosts[linux_host]["data"], linux_host
         assert "settings.json" in hosts[linux_host]["data"], linux_host
@@ -664,6 +667,7 @@ def test_evaluated_host_activation_with_nix():
     for mac_host in ("darwinMac", "homeMac"):
         assert hosts[mac_host]["has"], mac_host
         assert hosts[mac_host]["hasMaint"], mac_host
+        assert hosts[mac_host]["hasGoogleApi"], mac_host
         assert "--seed-missing" in hosts[mac_host]["data"], mac_host
         assert "--fill" not in hosts[mac_host]["data"], mac_host
         assert "/Users/ervin/.t3/userdata/settings.json" in hosts[mac_host]["data"], mac_host
