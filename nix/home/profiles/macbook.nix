@@ -142,6 +142,8 @@ in
           ProgramArguments = [
             "/usr/bin/ssh"
             "-NT"
+            "-S"
+            "none"
             "-o"
             "BatchMode=yes"
             "-o"

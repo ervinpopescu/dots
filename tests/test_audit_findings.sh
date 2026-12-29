@@ -435,6 +435,41 @@ assert host_m is not None, "missing 'Host archnet'"
 assert match_m.start() < host_m.start(), "'Match originalhost archnet' must precede 'Host archnet'"
 PY
 
+# Keep the managed includes and isolate the test from local SSH config.
+mkdir "$TMP_DIR/ssh-includes"
+cp "$REPO_ROOT/private_dot_ssh/config.d/"{archnet,hetzner,lenovo} "$TMP_DIR/ssh-includes/"
+chezmoi -S "$REPO_ROOT" execute-template --file "$REPO_ROOT/private_dot_ssh/config.d/github.com.tmpl" > "$TMP_DIR/ssh-includes/github.com"
+{
+  printf 'IgnoreUnknown UseKeychain\nInclude "%s/ssh-includes/*"\n' "$TMP_DIR"
+  sed '/^Include /d' "$REPO_ROOT/private_dot_ssh/config"
+} > "$TMP_DIR/ssh-config"
+ssh -GT -F "$TMP_DIR/ssh-config" hetzner > "$TMP_DIR/ssh-effective"
+assert_contains "$TMP_DIR/ssh-effective" 'controlmaster auto'
+assert_contains "$TMP_DIR/ssh-effective" 'controlpersist 3600'
+assert_contains "$TMP_DIR/ssh-effective" 'serveraliveinterval 15'
+assert_contains "$TMP_DIR/ssh-effective" 'serveralivecountmax 3'
+grep -Eq '^controlpath .*/\.ssh/cm/[0-9a-f]{40}$' "$TMP_DIR/ssh-effective"
+# Leave room for OpenSSH's 17-byte temporary suffix and the final NUL on macOS.
+LC_ALL=C awk '/^controlpath / {exit length(substr($0, 13)) > 86}' "$TMP_DIR/ssh-effective"
+
+assert_no_ssh_master() {
+  ssh -GT -F "$TMP_DIR/ssh-config" "$@" > "$TMP_DIR/ssh-unshared"
+  grep -Fxq 'controlmaster false' "$TMP_DIR/ssh-unshared"
+  grep -Fxq 'controlpersist no' "$TMP_DIR/ssh-unshared"
+  if grep '^controlpath ' "$TMP_DIR/ssh-unshared" | grep -Fxqv 'controlpath none'; then
+    echo "This destination must authenticate on its own connection" >&2
+    exit 1
+  fi
+}
+assert_no_ssh_master hetzner-rescue
+for git_host in github.com gist.github.com ssh.github.com; do
+  assert_no_ssh_master "$git_host"
+  assert_no_ssh_master -o "HostName=$git_host" git-alias
+done
+
+bash "$REPO_ROOT/nix/scripts/qtile-vnc.sh" connect > "$TMP_DIR/qtile-connect"
+assert_contains "$TMP_DIR/qtile-connect" 'ssh -S none -N -L '
+
 python3 - "$REPO_ROOT/dot_config/git/allowed_signers" <<'PY'
 import pathlib
 import sys

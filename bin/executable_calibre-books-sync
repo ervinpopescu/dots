@@ -20,6 +20,8 @@ from pathlib import Path
 
 REMOTE = [
     "ssh",
+    "-S",
+    "none",
     "-o",
     "BatchMode=yes",
     "-o",

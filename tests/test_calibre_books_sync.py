@@ -35,6 +35,10 @@ class MissingRenameLibrary:
         raise AttributeError("renamex_np unavailable in simulated Linux")
 
 
+def test_scheduled_ssh_uses_a_dedicated_connection():
+    assert sync.REMOTE[:3] == ["ssh", "-S", "none"]
+
+
 def test_parse_rows_handles_sqlite_quoted_tab_fields():
     assert sync.parse_rows('42\t"Folder/Book.epub"\t123\t"A Book: Name"') == [
         (42, "Folder/Book.epub", 123, "A Book: Name")

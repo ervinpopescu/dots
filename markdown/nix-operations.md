@@ -286,6 +286,20 @@ generation to roll back to.
 Confirm the current user remains `ervin` with home `/Users/ervin` before the
 first switch. Do not use this output on an Intel Mac.
 
+## SSH connection reuse
+
+Home Manager sets mode `0700` on `~/.ssh` and `~/.ssh/cm`. Repeated SSH commands to
+the same destination, including `BatchMode` commands, can use the existing
+connection for up to one hour after the last session closes. Use
+`ssh -O check <host>` to check for a master. After a network drop, use
+`ssh -O exit <host>` to close an existing master before you reconnect.
+
+GitHub connections authenticate separately so Git can select a key for each
+repository. For other destinations, use `ssh -S none` when a command needs
+fresh authentication, a different forwarded agent, or a tunnel that must
+close when that command exits. An existing master uses its own agent for
+agent forwarding.
+
 ## Lenovo Transmission
 
 Transmission is Lenovo-only. Before activation, install `sops` by a trusted

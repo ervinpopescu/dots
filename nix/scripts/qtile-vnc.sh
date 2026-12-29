@@ -209,7 +209,7 @@ case "$command" in
     host="$(uname -n)"
     cat <<EOF
 On your computer, forward the VNC socket and keep this command open:
-  ssh -N -L 127.0.0.1:5901:$dir/vnc $host
+  ssh -S none -N -L 127.0.0.1:5901:$dir/vnc $host
 Then connect TigerVNC (Screen Sharing of macOS needs a password and fails):
   Linux: vncviewer 127.0.0.1::5901
   macOS: open -a TigerVNC --args 127.0.0.1::5901
