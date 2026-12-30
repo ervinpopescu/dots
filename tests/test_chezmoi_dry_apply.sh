@@ -404,6 +404,8 @@ assert_fails_with '-S ""' "non-empty directory path" env PATH="$GUARD_MOCK_BIN:$
 assert_fails_with '-S ./tests (no system/)' "missing system/" env PATH="$GUARD_MOCK_BIN:$PATH" "$DRY_APPLY_BIN" -S "$REPO_ROOT/tests"
 assert_fails_with 'SYSTEM_SOURCE_DIR=""' "must not be empty" env PATH="$GUARD_MOCK_BIN:$PATH" SYSTEM_SOURCE_DIR="" "$DRY_APPLY_BIN"
 assert_fails_with "unrelated git repo" "could not locate dots source directory" bash -c 'cd "$1" && shift && "$@"' _ "$UNRELATED_GIT" env PATH="$GUARD_MOCK_BIN:$PATH" "$INSTALLED_DIR/chezmoi-dry-apply"
+assert_fails_with "--destination -D -n=false" "cannot disable dry-run mode" bash -c 'cd "$1" && shift && "$@"' _ "$REPO_ROOT" env PATH="$GUARD_MOCK_BIN:$PATH" "$DRY_APPLY_BIN" --source . --destination -D -n=false
+assert_fails_with "--destination -D -vS./tests" "not grouped" bash -c 'cd "$1" && shift && "$@"' _ "$REPO_ROOT" env PATH="$GUARD_MOCK_BIN:$PATH" "$DRY_APPLY_BIN" --source . --destination -D -vS./tests
 assert_eq "rejected flags/sources never invoked chezmoi" "0" "$([ -f "$GUARD_LOG" ] && echo 1 || echo 0)"
 for src_flag in --source=./source -S./source -S=./source; do
   : > "$GUARD_LOG"
