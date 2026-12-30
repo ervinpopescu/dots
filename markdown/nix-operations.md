@@ -447,7 +447,14 @@ keeps projects, sessions, and device credentials in `~/.t3`.
 
 On the MacBook, `local.t3-aslan-tunnel` forwards `127.0.0.1:13773` to that
 listener over SSH. Port 17375 carries an optional local usage page of the
-server. The Mac's own T3 server uses port 3773. Check the tunnel
+server. Port 17376 forwards Aslan's `quota-watch` HTTP endpoint
+(`127.0.0.1:17374`), which the MacBook's `local.quota-watch-http` agent reads
+with `--peer` (sending `Host: 127.0.0.1:17374`) so
+`http://127.0.0.1:17374/usage.json` combines both hosts' Google API spend
+against their summed daily cap and sums requests against the shared daily
+request limit. If the peer is unreachable or stale, `/usage.json` falls back to
+local usage with its local cap and marks `aslan unavailable`. The Mac's own T3
+server uses port 3773. Check the tunnel
 with `launchctl list local.t3-aslan-tunnel` and `t3 environment list`. To
 pair the Mac for the first time, run `t3 pair` on Aslan and then
 `t3 environment link http://127.0.0.1:13773` on the Mac. Enter the one-time

@@ -2483,6 +2483,7 @@ in {
     assert forwards == [
         "127.0.0.1:13773:127.0.0.1:3773",
         "127.0.0.1:17375:127.0.0.1:17375",
+        "127.0.0.1:17376:127.0.0.1:17374",
     ]
 
 
@@ -2496,6 +2497,7 @@ let
 in {
   reload = cfg.activation.reloadLaunchAgents.data;
   quota = cfg.file."Library/LaunchAgents/local.quota-watch-http.plist".text;
+  aslanExec = f.homeConfigurations."ervin@aslan".config.systemd.user.services.quota-watch-http.Service.ExecStart;
 }
 """
     proc = subprocess.run(
@@ -2522,7 +2524,15 @@ in {
     quota_args = plistlib.loads(config["quota"].encode())["ProgramArguments"]
     assert quota_args[1].startswith("/nix/store/")
     assert quota_args[1].endswith("-executable_quota-watch")
-    assert quota_args[2] == "--serve"
+    assert quota_args[2:] == [
+        "--serve",
+        "--peer",
+        "aslan=http://127.0.0.1:17376/usage.json",
+        "--peer-host",
+        "127.0.0.1:17374",
+    ]
+    assert len(config["aslanExec"]) == 1
+    assert config["aslanExec"][0].endswith("quota-watch --serve")
 
 
 def test_antigravity_skills_json_with_nix() -> None:
