@@ -11,6 +11,7 @@ This verifier is used in two ways:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -659,6 +660,17 @@ def _is_executable(path: Path) -> bool:
     return bool(st.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
 
 
+def _load_hm_secrets_module(repo: Path):
+    script = repo / "nix/scripts/check-hm-secrets.py"
+    if not script.is_file():
+        script = Path(__file__).resolve().parent / "check-hm-secrets.py"
+    spec = importlib.util.spec_from_file_location("check_hm_secrets", script)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def compare_profile_trees(
     *,
     repo: Path,
@@ -669,6 +681,7 @@ def compare_profile_trees(
 ) -> list[str]:
     """Compare legacy chezmoi tree against a Home Manager tree; return errors."""
     errors: list[str] = []
+    hm_secrets = _load_hm_secrets_module(repo)
 
     chezmoi_all = _walk_tree(chezmoi_dir)
     hm_all = _walk_tree(hm_dir)
@@ -739,17 +752,25 @@ def compare_profile_trees(
         if rel == ".config/qtile/json/settings.json":
             c_json = json.loads(c_path.read_text())
             h_json = json.loads(h_path.read_text())
-            if h_json.get("openweather_api_key") != "":
-                errors.append(
-                    f"[{profile}] {rel}: expected empty openweather_api_key in HM settings.json"
-                )
-            c_json["openweather_api_key"] = ""
-            if c_json != h_json:
-                errors.append(
-                    f"[{profile}] {rel}: Qtile settings.json mismatch:\n"
-                    f"  chezmoi={json.dumps(c_json, sort_keys=True)}\n"
-                    f"  hm     ={json.dumps(h_json, sort_keys=True)}"
-                )
+            if isinstance(h_json, dict):
+                errors.extend(hm_secrets.check_qtile_settings_secrets(profile, h_json))
+            else:
+                errors.append(f"[{profile}] {rel}: expected JSON object in HM settings.json")
+            if isinstance(c_json, dict) and isinstance(h_json, dict):
+                c_json["openweather_api_key"] = ""
+                if c_json != h_json:
+                    mismatched_keys = sorted(
+                        key
+                        for key in set(c_json) | set(h_json)
+                        if (key in c_json) != (key in h_json)
+                        or c_json.get(key) != h_json.get(key)
+                    )
+                    errors.append(
+                        f"[{profile}] {rel}: Qtile settings.json mismatch on field(s): "
+                        + ", ".join(mismatched_keys)
+                    )
+            elif c_json != h_json:
+                errors.append(f"[{profile}] {rel}: Qtile settings.json type mismatch")
             continue
 
         if rel == ".config/zsh/env/vars.zsh":
@@ -762,22 +783,7 @@ def compare_profile_trees(
             h_text = h_path.read_text()
             if h_text != expected_vars:
                 errors.append(f"[{profile}] {rel}: vars.zsh content mismatch after secret split")
-            for forbidden in (
-                "OPENSUBTITLES_USERNAME",
-                "OPENSUBTITLES_PASSWORD",
-                "OPENSUBTITLES_API_KEY",
-                "TSTRUCT_TOKEN",
-                "OPENWEATHER_API_KEY",
-                "FACT_TABLE",
-                "TEST_OPENWEATHER_KEY",
-                "TEST_OPENSUBTITLES_KEY",
-                "TEST_TSTRUCT_TOKEN",
-                "TEST_FACT_TABLE",
-            ):
-                if forbidden in h_text:
-                    errors.append(
-                        f"[{profile}] {rel}: secret identifier {forbidden!r} leaked into HM vars.zsh"
-                    )
+            errors.extend(hm_secrets.check_zsh_vars_secrets(profile, h_text))
             continue
 
         c_bytes = c_path.read_bytes()

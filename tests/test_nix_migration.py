@@ -2882,3 +2882,123 @@ in {
                 cmd,
                 kv[f"BSD:{cmd}"],
             )
+
+
+def _load_hm_secrets_module():
+    path = REPO_ROOT / "nix/scripts/check-hm-secrets.py"
+    spec = importlib.util.spec_from_file_location("check_hm_secrets", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("profile", sorted(parity.PROFILES))
+def test_hm_secrets_check_passes_for_all_profiles(profile: str, tmp_path: Path) -> None:
+    """Standalone check-hm-secrets.py validates all profiles without chezmoi."""
+    hm_secrets = _load_hm_secrets_module()
+    meta = parity.PROFILES[profile]
+    require_qtile = bool(meta["is_linux"]) and not bool(meta["is_server"])
+    hm_dir = tmp_path / profile
+    hm_dir.mkdir()
+    _materialize_nix_profile(profile, hm_dir)
+
+    assert (
+        hm_secrets.check_profile_secrets(
+            profile=profile,
+            hm_dir=hm_dir,
+            require_qtile_settings=require_qtile,
+        )
+        == []
+    )
+
+    cli = REPO_ROOT / "nix/scripts/check-hm-secrets.py"
+    cmd = [sys.executable, str(cli), "--profile", profile, "--hm-files", str(hm_dir)]
+    if require_qtile:
+        cmd.append("--require-qtile-settings")
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"CLI failed for {profile}:\n{proc.stdout}\n{proc.stderr}"
+    assert f"PASS: [{profile}]" in proc.stdout
+
+
+def test_hm_secrets_check_catches_leaks_and_missing_guards(tmp_path: Path) -> None:
+    """Standalone secret check fails on leaked vars.zsh secrets, missing loader, or Qtile API key."""
+    hm_secrets = _load_hm_secrets_module()
+    cli = REPO_ROOT / "nix/scripts/check-hm-secrets.py"
+
+    # 1. Leaked secret export in vars.zsh
+    hm_leak = tmp_path / "leak"
+    hm_leak.mkdir()
+    _materialize_nix_profile("lenovo", hm_leak)
+    vars_file = hm_leak / ".config/zsh/env/vars.zsh"
+    vars_file.write_text(vars_file.read_text() + '\nexport OPENWEATHER_API_KEY="leaked"\n')
+    leak_errors = hm_secrets.check_profile_secrets(
+        profile="lenovo", hm_dir=hm_leak, require_qtile_settings=True
+    )
+    assert any("OPENWEATHER_API_KEY" in err for err in leak_errors)
+    cli_args = [sys.executable, str(cli), "--profile", "lenovo", "--require-qtile-settings"]
+    proc = subprocess.run(
+        [*cli_args, "--hm-files", str(hm_leak)], capture_output=True, text=True, check=False
+    )
+    assert proc.returncode == 1 and "OPENWEATHER_API_KEY" in proc.stderr
+
+    # 2. Missing runtime/sops-nix secrets loader in vars.zsh
+    hm_no_loader = tmp_path / "no-loader"
+    hm_no_loader.mkdir()
+    _materialize_nix_profile("aslan", hm_no_loader)
+    (hm_no_loader / ".config/zsh/env/vars.zsh").write_text("export EDITOR=nvim\n")
+    assert any(
+        "secrets loader" in err
+        for err in hm_secrets.check_profile_secrets(profile="aslan", hm_dir=hm_no_loader)
+    )
+
+    # 3. Non-empty openweather_api_key and missing Qtile settings.json
+    hm_qtile = tmp_path / "qtile-key"
+    hm_qtile.mkdir()
+    _materialize_nix_profile("lenovo", hm_qtile)
+    qtile_file = hm_qtile / ".config/qtile/json/settings.json"
+    qtile_data = json.loads(qtile_file.read_text())
+    qtile_data["openweather_api_key"] = "secret-api-key"
+    qtile_file.write_text(json.dumps(qtile_data))
+    assert any(
+        "openweather_api_key" in err
+        for err in hm_secrets.check_profile_secrets(
+            profile="lenovo", hm_dir=hm_qtile, require_qtile_settings=True
+        )
+    )
+    qtile_file.unlink()
+    missing_proc = subprocess.run(
+        [*cli_args, "--hm-files", str(hm_qtile)], capture_output=True, text=True, check=False
+    )
+    assert missing_proc.returncode == 1 and "missing from desktop Linux" in missing_proc.stderr
+
+
+def test_parity_qtile_settings_mismatch_never_leaks_secret_value(tmp_path: Path) -> None:
+    """Parity mismatch diagnostics for Qtile settings.json report field names without values."""
+    chezmoi_dir, hm_dir = tmp_path / "chezmoi", tmp_path / "hm"
+    rel = ".config/qtile/json/settings.json"
+    secret_marker = "SYNTHETIC_OPENWEATHER_SECRET_MARKER_98765"
+    _write_file(chezmoi_dir, rel, json.dumps({"openweather_api_key": "x", "theme": "mocha"}))
+    _write_file(hm_dir, rel, json.dumps({"openweather_api_key": secret_marker, "theme": "latte"}))
+    joined = "\n".join(
+        parity.compare_profile_trees(
+            repo=REPO_ROOT, profile="lenovo", chezmoi_dir=chezmoi_dir, hm_dir=hm_dir
+        )
+    )
+    assert "openweather_api_key" in joined and "theme" in joined
+    assert secret_marker not in joined
+
+
+def test_flake_statusline_and_hm_secrets_checks_are_chezmoi_free() -> None:
+    """flake.nix renders statusline via template.nix and wires standalone hm-secrets for all systems."""
+    flake = (REPO_ROOT / "flake.nix").read_text()
+
+    statusline_block = _extract_nix_binding(flake, r"renderedStatuslineSources\s*=\s*")
+    assert "templateLib.renderTemplate" in statusline_block
+    assert "./dot_claude/executable_statusline.sh.tmpl" in statusline_block
+    assert "renderTemplate profile" not in statusline_block
+    assert "chezmoi" not in statusline_block
+
+    assert "./nix/scripts/check-hm-secrets.py" in flake
+    assert "hm-secrets = hmSecretsCheckFor system (homeTargetsFor system);" in flake
+    assert "--require-qtile-settings" in flake

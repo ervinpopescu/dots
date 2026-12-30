@@ -76,6 +76,7 @@
         system:
         let
           pkgs = pkgsFor system;
+          templateLib = import ./nix/lib/template.nix { inherit lib; };
           profiles = [
             "aslan"
             "cloudtop"
@@ -92,7 +93,7 @@
             )
           ) profiles;
           renderTemplate =
-            profile: name: template:
+            profile: name: templateFile:
             let
               capabilities = import ./nix/lib/profiles.nix { inherit profile; };
               templateData = builtins.toJSON {
@@ -113,13 +114,24 @@
                 chezmoi execute-template --no-tty \
                   --source ${./.} \
                   --override-data ${lib.escapeShellArg templateData} \
-                  --file ${template} >"$out"
+                  --file ${templateFile} >"$out"
               '';
           renderedSystemDeploySources = map (
             profile: renderTemplate profile "system-deploy" ./run_after_system-deploy.sh.tmpl
           ) (builtins.filter (profile: profile != "macbook") profiles);
           renderedStatuslineSources = map (
-            profile: renderTemplate profile "claude-statusline" ./dot_claude/executable_statusline.sh.tmpl
+            profile:
+            let
+              capabilities = import ./nix/lib/profiles.nix { inherit profile; };
+            in
+            pkgs.writeText "rendered-claude-statusline-${profile}.sh" (
+              templateLib.renderTemplate {
+                conditions = {
+                  ".is_linux" = capabilities.isLinux;
+                  "not .is_linux" = !capabilities.isLinux;
+                };
+              } (builtins.readFile ./dot_claude/executable_statusline.sh.tmpl)
+            )
           ) profiles;
           renderedInstallDepsSources = [
             (renderTemplate "aslan" "install-deps" ./run_onchange_install-deps.sh.tmpl)
@@ -167,6 +179,45 @@
         in
         pkgs.runCommand "chezmoi-parity-check" { } ''
           # Check every profile before failing so one run reports all drift.
+          failed=0
+          ${commands}
+          [ "$failed" -eq 0 ]
+          touch "$out"
+        '';
+
+      homeTargetsFor =
+        system:
+        lib.mapAttrsToList
+          (output: hmConfig: {
+            inherit output;
+            profile = hmConfig._module.specialArgs.profile;
+          })
+          (
+            lib.filterAttrs (
+              _: hmConfig: hmConfig.pkgs.stdenv.hostPlatform.system == system
+            ) self.homeConfigurations
+          );
+
+      hmSecretsCheckFor =
+        system: targets:
+        let
+          pkgs = pkgsFor system;
+          commands = lib.concatMapStringsSep "\n" (
+            target:
+            let
+              hmConfig = self.homeConfigurations.${target.output};
+              capabilities = import ./nix/lib/profiles.nix { inherit (target) profile; };
+              requireQtile = capabilities.isLinux && capabilities.isDesktop;
+            in
+            ''
+              ${pkgs.python3}/bin/python3 ${./nix/scripts/check-hm-secrets.py} \
+                --profile ${lib.escapeShellArg target.profile} \
+                --hm-files ${hmConfig.activationPackage}/home-files \
+                ${lib.optionalString requireQtile "--require-qtile-settings"} || failed=1
+            ''
+          ) targets;
+        in
+        pkgs.runCommand "hm-secrets-check" { } ''
           failed=0
           ${commands}
           [ "$failed" -eq 0 ]
@@ -343,6 +394,7 @@
         system:
         {
           bootstrap = bootstrapFor system;
+          hm-secrets = hmSecretsCheckFor system (homeTargetsFor system);
           home-manager-backup-restore = (hmToolsFor system).test;
           rendered-shells = renderedShellCheckFor system;
         }
