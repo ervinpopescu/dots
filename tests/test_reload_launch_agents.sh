@@ -381,5 +381,70 @@ out=$(run_script local.t 2>&1)
 assert_contains "after timeout bootstrapped" "$out" "reloaded gui/501/local.t"
 assert_eq "after timeout calls" "$(cat "$MOCK_DIR/log")" "bootstrap gui/501 $HOME_DIR/Library/LaunchAgents/local.t.plist"
 
+# 14. Restricted PATH matching Home Manager activation (coreutils + bash,
+#     no awk or /usr/bin): runs without errors, saves state, skips unchanged
+#     agents, and reloads only changed loaded agents.
+setup_case restricted_path
+RESTRICTED_BIN="$CASE/restricted-bin"
+mkdir -p "$RESTRICTED_BIN"
+BASH_BIN=$(command -v bash)
+# Coreutils binaries used by the script and mock-launchctl (never awk).
+for cmd in bash basename cat cp env id mkdir mv rm sha256sum sleep; do
+  ln -s "$(command -v "$cmd")" "$RESTRICTED_BIN/$cmd"
+done
+# macOS uses /usr/libexec/PlistBuddy directly; Linux tests need python3 fallback.
+if [[ ! -x /usr/libexec/PlistBuddy ]]; then
+  ln -s "$(command -v python3)" "$RESTRICTED_BIN/python3"
+fi
+assert_eq "restricted path omits awk" "$(PATH="$RESTRICTED_BIN" command -v awk 2>/dev/null || true)" ""
+
+run_restricted() {
+  env -i \
+    PATH="$RESTRICTED_BIN" \
+    HOME="$HOME_DIR" \
+    MOCK_DIR="$MOCK_DIR" \
+    LAUNCHCTL_BIN="$MOCK_LAUNCHCTL" \
+    LAUNCH_AGENT_STATE_DIR="$STATE_DIR" \
+    NEW_GEN_PATH="$NEW_GEN" \
+    BOOTOUT_RETRIES=2 \
+    "$BASH_BIN" "$SCRIPT" "$@"
+}
+
+TEST_UID=$(id -u)
+write_plist "$NEW_GEN/home-files/Library/LaunchAgents/local.r1.plist" "local.r1" "v1"
+cp "$NEW_GEN/home-files/Library/LaunchAgents/local.r1.plist" "$HOME_DIR/Library/LaunchAgents/local.r1.plist"
+: >"$MOCK_DIR/loaded/local.r1"
+
+write_plist "$NEW_GEN/home-files/Library/LaunchAgents/local.r2.plist" "local.r2" "v1"
+cp "$NEW_GEN/home-files/Library/LaunchAgents/local.r2.plist" "$HOME_DIR/Library/LaunchAgents/local.r2.plist"
+: >"$MOCK_DIR/loaded/local.r2"
+
+write_plist "$NEW_GEN/home-files/Library/LaunchAgents/local.ridle.plist" "local.ridle" "v1"
+cp "$NEW_GEN/home-files/Library/LaunchAgents/local.ridle.plist" "$HOME_DIR/Library/LaunchAgents/local.ridle.plist"
+
+out=$(run_restricted local.r1 local.r2 local.ridle 2>&1)
+assert_contains "restricted first run reloaded r1" "$out" "reloaded gui/${TEST_UID}/local.r1"
+assert_contains "restricted first run reloaded r2" "$out" "reloaded gui/${TEST_UID}/local.r2"
+assert_eq "restricted saved r1 state" "$([[ -s "$STATE_DIR/local.r1.sha256" ]] && echo yes || echo no)" "yes"
+assert_eq "restricted saved r2 state" "$([[ -s "$STATE_DIR/local.r2.sha256" ]] && echo yes || echo no)" "yes"
+assert_eq "restricted saved idle state" "$([[ -s "$STATE_DIR/local.ridle.sha256" ]] && echo yes || echo no)" "yes"
+assert_eq "restricted idle stayed unloaded" "$([[ -e "$MOCK_DIR/loaded/local.ridle" ]] && echo yes || echo no)" "no"
+
+: >"$MOCK_DIR/log"
+out=$(run_restricted local.r1 local.r2 local.ridle 2>&1)
+assert_eq "restricted rerun silent" "$out" ""
+assert_eq "restricted rerun no calls" "$(cat "$MOCK_DIR/log")" ""
+
+# Change only local.r1; local.r2 must stay untouched.
+r2_hash_before=$(<"$STATE_DIR/local.r2.sha256")
+write_plist "$NEW_GEN/home-files/Library/LaunchAgents/local.r1.plist" "local.r1" "v2"
+cp "$NEW_GEN/home-files/Library/LaunchAgents/local.r1.plist" "$HOME_DIR/Library/LaunchAgents/local.r1.plist"
+: >"$MOCK_DIR/log"
+out=$(run_restricted local.r1 local.r2 local.ridle 2>&1)
+assert_eq "restricted changed stdout" "$out" "reloadLaunchAgents: reloaded gui/${TEST_UID}/local.r1"
+want_log=$'bootout gui/'"${TEST_UID}"$'/local.r1\nbootstrap gui/'"${TEST_UID}"$' '"$HOME_DIR/Library/LaunchAgents/local.r1.plist"
+assert_eq "restricted changed calls" "$(cat "$MOCK_DIR/log")" "$want_log"
+assert_eq "restricted r2 hash unchanged" "$(<"$STATE_DIR/local.r2.sha256")" "$r2_hash_before"
+
 echo "test_reload_launch_agents: ${PASS} passed, ${FAIL} failed"
 ((FAIL == 0))
