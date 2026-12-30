@@ -20,12 +20,13 @@ fi
 hash_file() {
   local out
   if command -v sha256sum >/dev/null 2>&1; then
-    out=$(sha256sum "$1" 2>/dev/null | awk '{print $1}') || return 1
+    out=$(sha256sum "$1" 2>/dev/null) || return 1
   elif [[ -x /usr/bin/shasum ]]; then
-    out=$(/usr/bin/shasum -a 256 "$1" 2>/dev/null | awk '{print $1}') || return 1
+    out=$(/usr/bin/shasum -a 256 "$1" 2>/dev/null) || return 1
   else
     return 1
   fi
+  out=${out%%[[:space:]]*}
   [[ "$out" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
   printf '%s\n' "$out"
 }
