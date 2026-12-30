@@ -83,6 +83,18 @@ while [ $# -gt 0 ]; do
       apply_args+=("$1")
       shift
       ;;
+    --age-recipient | --age-recipient-file | --cache | --color | --config | \
+      --config-format | --destination | --exclude | --include | --mode | \
+      --output | --override-data | --override-data-file | --persistent-state | \
+      --progress | --use-builtin-age | --use-builtin-git | --working-tree)
+      if [ $# -ge 2 ]; then
+        apply_args+=("$1" "$2")
+        shift 2
+      else
+        apply_args+=("$1")
+        shift
+      fi
+      ;;
     --)
       apply_args+=("$@")
       break
