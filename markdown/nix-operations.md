@@ -446,7 +446,8 @@ Connect over SSH using the `hetzner` alias. T3 listens on `127.0.0.1:3773` and
 keeps projects, sessions, and device credentials in `~/.t3`.
 
 On the MacBook, `local.t3-aslan-tunnel` forwards `127.0.0.1:13773` to that
-listener over SSH. The Mac's own T3 server uses port 3773. Check the tunnel
+listener over SSH. Port 17375 carries an optional local usage page of the
+server. The Mac's own T3 server uses port 3773. Check the tunnel
 with `launchctl list local.t3-aslan-tunnel` and `t3 environment list`. To
 pair the Mac for the first time, run `t3 pair` on Aslan and then
 `t3 environment link http://127.0.0.1:13773` on the Mac. Enter the one-time

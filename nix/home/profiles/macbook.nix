@@ -156,6 +156,8 @@ in
             "ServerAliveCountMax=3"
             "-L"
             "127.0.0.1:13773:127.0.0.1:3773"
+            "-L"
+            "127.0.0.1:17375:127.0.0.1:17375"
             "hetzner"
           ];
           KeepAlive = true;

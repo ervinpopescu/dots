@@ -2479,6 +2479,11 @@ in {
     assert command[2:] == ["-d", "-m", "0700", "--", str(ssh_dir), str(ssh_dir / "cm")]
     tunnel = plistlib.loads(config["tunnel"].encode())["ProgramArguments"]
     assert tunnel[tunnel.index("-S") + 1] == "none"
+    forwards = [tunnel[i + 1] for i, arg in enumerate(tunnel) if arg == "-L"]
+    assert forwards == [
+        "127.0.0.1:13773:127.0.0.1:3773",
+        "127.0.0.1:17375:127.0.0.1:17375",
+    ]
 
 
 def test_antigravity_skills_json_with_nix() -> None:
