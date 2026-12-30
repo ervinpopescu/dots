@@ -164,7 +164,7 @@ pi-ext-update:
 # Preview legacy chezmoi dotfiles and system changes safely
 [group('setup')]
 chezmoi-plan:
-    chezmoi-dry-apply
+    ./bin/executable_chezmoi-dry-apply
 
 # --- Backward-compatible aliases ---
 
