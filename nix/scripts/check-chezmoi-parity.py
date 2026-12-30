@@ -626,12 +626,13 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
         ".config/systemd/user/default.target.wants/quota-watch-http.service",
     }:
         return True
-    if profile == "aslan" and rel in {
-        ".config/notify/config.local.env",
+    if profile in {"aslan", "lenovo"} and rel in {
         ".local/bin/t3",
         ".config/systemd/user/t3-serve.service",
         ".config/systemd/user/default.target.wants/t3-serve.service",
     }:
+        return True
+    if profile == "aslan" and rel == ".config/notify/config.local.env":
         return True
     if profile == "cloudtop" and rel == ".config/zsh/env/secrets.local.zsh":
         return True

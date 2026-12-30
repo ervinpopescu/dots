@@ -1112,14 +1112,14 @@ def test_nix_files_have_balanced_delimiters() -> None:
         assert not stack, f"{nix_file}: unclosed delimiters {stack}"
 
 
-def test_t3_service_is_aslan_nix_owned() -> None:
+def test_t3_service_is_aslan_and_lenovo_nix_owned() -> None:
     for path in (
         ".local/bin/t3",
         ".config/systemd/user/t3-serve.service",
         ".config/systemd/user/default.target.wants/t3-serve.service",
     ):
         for profile in parity.PROFILES:
-            assert parity._is_optional_nix_only(path, profile) == (profile == "aslan")
+            assert parity._is_optional_nix_only(path, profile) == (profile in {"aslan", "lenovo"})
 
 
 def test_qtile_vnc_services_are_lenovo_nix_owned() -> None:
@@ -2498,6 +2498,9 @@ in {
   reload = cfg.activation.reloadLaunchAgents.data;
   quota = cfg.file."Library/LaunchAgents/local.quota-watch-http.plist".text;
   aslanExec = f.homeConfigurations."ervin@aslan".config.systemd.user.services.quota-watch-http.Service.ExecStart;
+  aslanT3 = f.homeConfigurations."ervin@aslan".config.systemd.user.services.t3-serve.Service.ExecStart;
+  lenovoT3 = f.homeConfigurations."ervin@lenovo".config.systemd.user.services.t3-serve.Service.ExecStart;
+  hpHasT3 = builtins.hasAttr "t3-serve" f.homeConfigurations."ervin@hp".config.systemd.user.services;
 }
 """
     proc = subprocess.run(
@@ -2533,6 +2536,8 @@ in {
     ]
     assert len(config["aslanExec"]) == 1
     assert config["aslanExec"][0].endswith("quota-watch --serve")
+    assert config["aslanT3"] == config["lenovoT3"]
+    assert not config["hpHasT3"]
 
 
 def test_antigravity_skills_json_with_nix() -> None:
