@@ -2486,6 +2486,45 @@ in {
     ]
 
 
+def test_launch_agent_reload_with_nix() -> None:
+    if shutil.which("nix") is None:
+        pytest.skip("nix CLI not installed")
+    expr = """
+let
+  f = builtins.getFlake ("git+file://" + toString ./.);
+  cfg = f.homeConfigurations."ervin@macbook-apple-silicon".config.home;
+in {
+  reload = cfg.activation.reloadLaunchAgents.data;
+  quota = cfg.file."Library/LaunchAgents/local.quota-watch-http.plist".text;
+}
+"""
+    proc = subprocess.run(
+        ["nix", "eval", "--json", "--impure", "--expr", expr],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    config = json.loads(proc.stdout)
+    tokens = shlex_split(config["reload"].replace("\\\n", ""))
+    script_idx = next(
+        i for i, tok in enumerate(tokens) if tok.endswith("reload-launch-agents.sh")
+    )
+    assert tokens[script_idx + 1 :] == [
+        "local.calibre-books-sync",
+        "local.llama-server.router",
+        "local.quota-watch-http",
+        "local.splash.qwen36",
+        "local.splash.qwen4",
+        "local.t3-aslan-tunnel",
+    ]
+    quota_args = plistlib.loads(config["quota"].encode())["ProgramArguments"]
+    assert quota_args[1].startswith("/nix/store/")
+    assert quota_args[1].endswith("-executable_quota-watch")
+    assert quota_args[2] == "--serve"
+
+
 def test_antigravity_skills_json_with_nix() -> None:
     if shutil.which("nix") is None:
         pytest.skip("nix CLI not installed")

@@ -53,6 +53,8 @@ let
       exec ${pkgs.python3}/bin/python3 ${../../scripts/pi-google-api.py} "$@"
     '';
   };
+
+  quotaWatchScript = ../../../private_dot_local/bin/executable_quota-watch;
 in
 lib.mkIf (profile != "cloudtop") {
   home = {
@@ -84,7 +86,7 @@ lib.mkIf (profile != "cloudtop") {
             Label = "local.quota-watch-http";
             ProgramArguments = [
               "${pkgs.python3}/bin/python3"
-              "${config.home.homeDirectory}/.local/bin/quota-watch"
+              "${quotaWatchScript}"
               "--serve"
             ];
             RunAtLoad = true;
