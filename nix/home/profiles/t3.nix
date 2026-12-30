@@ -88,6 +88,12 @@ lib.mkIf (profile != "cloudtop") {
               "${pkgs.python3}/bin/python3"
               "${quotaWatchScript}"
               "--serve"
+            ]
+            ++ lib.optionals (profile == "macbook") [
+              "--peer"
+              "aslan=http://127.0.0.1:17376/usage.json"
+              "--peer-host"
+              "127.0.0.1:17374"
             ];
             RunAtLoad = true;
             KeepAlive.SuccessfulExit = false;
