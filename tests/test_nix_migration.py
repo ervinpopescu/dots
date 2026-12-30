@@ -1132,7 +1132,9 @@ def test_qtile_vnc_services_are_lenovo_nix_owned() -> None:
             assert parity._is_optional_nix_only(path, profile) == (profile == "lenovo")
 
 
-@pytest.mark.parametrize("label", ["local.calibre-books-sync", "local.t3-aslan-tunnel"])
+@pytest.mark.parametrize(
+    "label", ["local.calibre-books-sync", "local.t3-aslan-tunnel", "local.t3-lenovo-tunnel"]
+)
 def test_launchagent_is_macbook_nix_owned(label: str) -> None:
     generated_plist = f"Library/LaunchAgents/{label}.plist"
 
@@ -2463,6 +2465,7 @@ in {
   home = cfg.homeDirectory;
   activation = cfg.activation.initializeSshControlDirectory.data;
   tunnel = cfg.file."Library/LaunchAgents/local.t3-aslan-tunnel.plist".text;
+  lenovoTunnel = cfg.file."Library/LaunchAgents/local.t3-lenovo-tunnel.plist".text;
 }
 """
     proc = subprocess.run(
@@ -2477,13 +2480,26 @@ in {
     ssh_dir = Path(config["home"]) / ".ssh"
     command = shlex_split(config["activation"].replace("\\\n", ""))
     assert command[2:] == ["-d", "-m", "0700", "--", str(ssh_dir), str(ssh_dir / "cm")]
-    tunnel = plistlib.loads(config["tunnel"].encode())["ProgramArguments"]
+    tunnel_plist = plistlib.loads(config["tunnel"].encode())
+    tunnel = tunnel_plist["ProgramArguments"]
+    assert tunnel_plist["ThrottleInterval"] == 30
     assert tunnel[tunnel.index("-S") + 1] == "none"
     forwards = [tunnel[i + 1] for i, arg in enumerate(tunnel) if arg == "-L"]
     assert forwards == [
         "127.0.0.1:13773:127.0.0.1:3773",
         "127.0.0.1:17375:127.0.0.1:17375",
         "127.0.0.1:17376:127.0.0.1:17374",
+    ]
+    lenovo_plist = plistlib.loads(config["lenovoTunnel"].encode())
+    lenovo_args = lenovo_plist["ProgramArguments"]
+    assert lenovo_plist["Label"] == "local.t3-lenovo-tunnel"
+    assert lenovo_plist["ThrottleInterval"] == 120
+    assert lenovo_args[lenovo_args.index("-S") + 1] == "none"
+    assert lenovo_args[-1] == "lenovo"
+    lenovo_forwards = [lenovo_args[i + 1] for i, arg in enumerate(lenovo_args) if arg == "-L"]
+    assert lenovo_forwards == [
+        "127.0.0.1:13774:127.0.0.1:3773",
+        "127.0.0.1:17377:127.0.0.1:17374",
     ]
 
 
@@ -2498,6 +2514,7 @@ in {
   reload = cfg.activation.reloadLaunchAgents.data;
   quota = cfg.file."Library/LaunchAgents/local.quota-watch-http.plist".text;
   aslanExec = f.homeConfigurations."ervin@aslan".config.systemd.user.services.quota-watch-http.Service.ExecStart;
+  lenovoExec = f.homeConfigurations."ervin@lenovo".config.systemd.user.services.quota-watch-http.Service.ExecStart;
   aslanT3 = f.homeConfigurations."ervin@aslan".config.systemd.user.services.t3-serve.Service.ExecStart;
   lenovoT3 = f.homeConfigurations."ervin@lenovo".config.systemd.user.services.t3-serve.Service.ExecStart;
   hpHasT3 = builtins.hasAttr "t3-serve" f.homeConfigurations."ervin@hp".config.systemd.user.services;
@@ -2523,6 +2540,7 @@ in {
         "local.splash.qwen36",
         "local.splash.qwen4",
         "local.t3-aslan-tunnel",
+        "local.t3-lenovo-tunnel",
     ]
     quota_args = plistlib.loads(config["quota"].encode())["ProgramArguments"]
     assert quota_args[1].startswith("/nix/store/")
@@ -2533,9 +2551,14 @@ in {
         "aslan=http://127.0.0.1:17376/usage.json",
         "--peer-host",
         "127.0.0.1:17374",
+        "--peer",
+        "lenovo=http://127.0.0.1:17377/usage.json",
+        "--peer-host",
+        "127.0.0.1:17374",
     ]
-    assert len(config["aslanExec"]) == 1
-    assert config["aslanExec"][0].endswith("quota-watch --serve")
+    for key in ("aslanExec", "lenovoExec"):
+        assert len(config[key]) == 1
+        assert config[key][0].endswith("quota-watch --serve")
     assert config["aslanT3"] == config["lenovoT3"]
     assert not config["hpHasT3"]
 

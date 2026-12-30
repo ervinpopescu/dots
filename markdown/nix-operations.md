@@ -450,7 +450,7 @@ listener over SSH. Port 17375 carries an optional local usage page of the
 server. Port 17376 forwards Aslan's `quota-watch` HTTP endpoint
 (`127.0.0.1:17374`), which the MacBook's `local.quota-watch-http` agent reads
 with `--peer` (sending `Host: 127.0.0.1:17374`) so
-`http://127.0.0.1:17374/usage.json` combines both hosts' Google API spend
+`http://127.0.0.1:17374/usage.json` combines active hosts' Google API spend
 against their summed daily cap and sums requests against the shared daily
 request limit. If the peer is unreachable or stale, `/usage.json` falls back to
 local usage with its local cap and marks `aslan unavailable`. The Mac's own T3
@@ -469,6 +469,34 @@ agents finish, stop that server, then start the user unit.
 Update the version and release checksum in `nix/packages/t3-code.nix` and
 use the usual Home Manager plan and apply steps. Avoid `t3 up`, `t3 update`,
 and `t3 service install` because Home Manager owns the unit and executable.
+
+## T3 Code on Lenovo
+
+Home Manager installs the same `t3` CLI (`~/.local/bin/t3`) and
+`t3-serve.service` unit as Aslan, listening on `127.0.0.1:3773`. Enable user
+lingering once on Lenovo so `t3-serve.service` runs without an active login:
+
+```bash
+sudo loginctl enable-linger ervin
+```
+
+On the MacBook, `local.t3-lenovo-tunnel` connects to the `lenovo` SSH alias and
+forwards `127.0.0.1:13774` to `127.0.0.1:3773` and `127.0.0.1:17377` to
+`127.0.0.1:17374`. It is separate from `local.t3-aslan-tunnel` and uses a
+120-second `ThrottleInterval` because Lenovo is often offline. Load it once
+after activation with
+`launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.t3-lenovo-tunnel.plist`.
+
+`local.quota-watch-http` reads `lenovo=http://127.0.0.1:17377/usage.json` with
+`Host: 127.0.0.1:17374`. When Lenovo is offline (`lenovo unavailable`) or has
+no Google API key (`lenovo off`), MacBook and Aslan totals and caps stay
+unchanged. The daily USD total sums the caps of the active hosts that answer
+(`$100` for two hosts at the `$50` default, `$150` for all three); daily
+requests use the lowest shared limit.
+
+To pair the MacBook, run `t3 pair` on Lenovo, then run
+`t3 environment link http://127.0.0.1:13774` on the MacBook and enter the
+one-time code. Keep pairing codes and URLs out of Git.
 
 ## Aslan state bind mounts
 

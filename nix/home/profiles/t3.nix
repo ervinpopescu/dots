@@ -104,6 +104,10 @@ lib.mkIf (profile != "cloudtop") {
             "aslan=http://127.0.0.1:17376/usage.json"
             "--peer-host"
             "127.0.0.1:17374"
+            "--peer"
+            "lenovo=http://127.0.0.1:17377/usage.json"
+            "--peer-host"
+            "127.0.0.1:17374"
           ];
           RunAtLoad = true;
           KeepAlive.SuccessfulExit = false;

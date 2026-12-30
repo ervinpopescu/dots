@@ -80,6 +80,40 @@ let
       StandardOutPath = logFile;
       StandardErrorPath = logFile;
     };
+
+  mkT3TunnelPlist =
+    {
+      label,
+      host,
+      forwards,
+      throttleInterval ? 30,
+    }:
+    lib.generators.toPlist { escape = true; } {
+      Label = label;
+      ProgramArguments = [
+        "/usr/bin/ssh"
+        "-NT"
+        "-S"
+        "none"
+        "-o"
+        "BatchMode=yes"
+        "-o"
+        "ExitOnForwardFailure=yes"
+        "-o"
+        "ConnectTimeout=10"
+        "-o"
+        "ServerAliveInterval=30"
+        "-o"
+        "ServerAliveCountMax=3"
+      ]
+      ++ lib.concatMap (forward: [
+        "-L"
+        forward
+      ]) forwards
+      ++ [ host ];
+      KeepAlive = true;
+      ThrottleInterval = throttleInterval;
+    };
 in
 {
   imports = [ ./desktop.nix ];
@@ -153,36 +187,26 @@ in
     file = {
       # Give the environment link a stable endpoint across desktop restarts.
       # The Mac's own T3 server already listens on 3773.
-      "Library/LaunchAgents/local.t3-aslan-tunnel.plist".text =
-        lib.generators.toPlist { escape = true; }
-          {
-            Label = "local.t3-aslan-tunnel";
-            ProgramArguments = [
-              "/usr/bin/ssh"
-              "-NT"
-              "-S"
-              "none"
-              "-o"
-              "BatchMode=yes"
-              "-o"
-              "ExitOnForwardFailure=yes"
-              "-o"
-              "ConnectTimeout=10"
-              "-o"
-              "ServerAliveInterval=30"
-              "-o"
-              "ServerAliveCountMax=3"
-              "-L"
-              "127.0.0.1:13773:127.0.0.1:3773"
-              "-L"
-              "127.0.0.1:17375:127.0.0.1:17375"
-              "-L"
-              "127.0.0.1:17376:127.0.0.1:17374"
-              "hetzner"
-            ];
-            KeepAlive = true;
-            ThrottleInterval = 30;
-          };
+      "Library/LaunchAgents/local.t3-aslan-tunnel.plist".text = mkT3TunnelPlist {
+        label = "local.t3-aslan-tunnel";
+        host = "hetzner";
+        forwards = [
+          "127.0.0.1:13773:127.0.0.1:3773"
+          "127.0.0.1:17375:127.0.0.1:17375"
+          "127.0.0.1:17376:127.0.0.1:17374"
+        ];
+      };
+
+      # Separate tunnel so an offline Lenovo laptop never stops Aslan forwarding.
+      "Library/LaunchAgents/local.t3-lenovo-tunnel.plist".text = mkT3TunnelPlist {
+        label = "local.t3-lenovo-tunnel";
+        host = "lenovo";
+        forwards = [
+          "127.0.0.1:13774:127.0.0.1:3773"
+          "127.0.0.1:17377:127.0.0.1:17374"
+        ];
+        throttleInterval = 120;
+      };
 
       "Library/LaunchAgents/local.calibre-books-sync.plist".text =
         lib.generators.toPlist { escape = true; }
