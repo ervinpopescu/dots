@@ -1102,6 +1102,441 @@ class QuotaWatchTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
 
+    def _google_env_and_patch(self):
+        env = {
+            "GEMINI_API_KEY": "secret-key-value",
+            "GOOGLE_DAILY_USD": "50",
+            "GOOGLE_RPD": "100",
+        }
+        usage = {
+            "reqs": 25,
+            "spent": 12.27,
+            "recent_429": False,
+            "cache_read": 0,
+            "prompt_tokens": 0,
+        }
+        return env, patch.object(qw, "scan_google_usage", return_value=usage)
+
+    def _expected_google_account(self):
+        return {
+            "id": "google-api",
+            "label": "Google API ($12.27 of $50 today)",
+            "providerInstanceId": "pi",
+            "windows": [
+                {
+                    "id": "daily",
+                    "kind": "other",
+                    "label": "Daily budget",
+                    "usedPercent": 25,
+                    "resetsAt": "2026-12-28T00:00:00Z",
+                },
+                {
+                    "id": "requests",
+                    "kind": "other",
+                    "label": "Daily requests (25 of 100)",
+                    "usedPercent": 25,
+                    "resetsAt": "2026-12-28T00:00:00Z",
+                },
+            ],
+        }
+
+    def _write_extra_provider(self, td, data, *, cfg_overrides=None, mtime=None):
+        root = Path(td)
+        mon_path = root / "monitor.json"
+        raw = data if isinstance(data, str) else json.dumps(data)
+        mon_path.write_text(raw, encoding="utf-8")
+        if mtime is not None:
+            os.utime(mon_path, (mtime, mtime))
+        cfg = {
+            "file": str(mon_path),
+            "key": "quota.second",
+            "id": "second-provider",
+            "label": "Second Provider",
+            "providerInstanceId": "second-provider",
+        }
+        if cfg_overrides:
+            cfg.update(cfg_overrides)
+        cfg_path = root / "extra-provider.json"
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        return mon_path, cfg_path
+
+    def test_extra_provider_normal_data_and_google_unchanged(self):
+        now = datetime(2026, 12, 27, 15, 30, 0, tzinfo=timezone.utc)
+        future_reset = "2026-12-27T20:00:00Z"
+        monitor = {
+            "quota": {
+                "second": {
+                    "status": "ok",
+                    "stale": False,
+                    "ageMinutes": 12.5,
+                    "observedAt": "2026-12-27T15:17:30Z",
+                    "buckets": {
+                        "pool-a": {
+                            "pct": 65.0,
+                            "model": "model-a",
+                            "lowOrExhausted": False,
+                        },
+                        "pool_b": {
+                            "pct": 10.0,
+                            "model": "model-b",
+                            "resetAt": "2026-12-27T19:00:00+00:00",
+                            "lowOrExhausted": True,
+                        },
+                        f"shared-reset:{future_reset}": {
+                            "pct": 0.0,
+                            "model": None,
+                            "resetAt": future_reset,
+                            "lowOrExhausted": True,
+                        },
+                    },
+                    "lowOrExhausted": [],
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as td:
+            _, cfg_path = self._write_extra_provider(td, monitor, mtime=now.timestamp())
+            env, scan_patch = self._google_env_and_patch()
+            env["QUOTA_WATCH_EXTRA_CONFIG"] = str(cfg_path)
+            with scan_patch:
+                payload = qw.google_usage_payload(env=env, now=now)
+
+        self.assertEqual(payload["version"], 1)
+        self.assertEqual(len(payload["accounts"]), 2)
+        self.assertEqual(payload["accounts"][0], self._expected_google_account())
+
+        second = payload["accounts"][1]
+        self.assertEqual(second["id"], "second-provider")
+        self.assertEqual(second["label"], "Second Provider")
+        self.assertEqual(second["providerInstanceId"], "second-provider")
+        self.assertEqual(
+            second["windows"],
+            [
+                {
+                    "id": "pool-a",
+                    "kind": "other",
+                    "label": "Pool A (model-a)",
+                    "usedPercent": 35,
+                },
+                {
+                    "id": "pool_b",
+                    "kind": "other",
+                    "label": "Pool B (model-b, low)",
+                    "usedPercent": 90,
+                    "resetsAt": "2026-12-27T19:00:00Z",
+                },
+                {
+                    "id": f"shared-reset:{future_reset}",
+                    "kind": "other",
+                    "label": "Shared reset (low)",
+                    "usedPercent": 100,
+                    "resetsAt": future_reset,
+                },
+            ],
+        )
+
+    def test_extra_provider_reads_default_home_and_xdg_config_and_data_metadata(self):
+        now = datetime(2026, 12, 27, 15, 30, 0, tzinfo=timezone.utc)
+        monitor = {
+            "quota": {
+                "second": {
+                    "id": "from-data",
+                    "label": "From Data",
+                    "providerInstanceId": "from-data-instance",
+                    "status": "ok",
+                    "stale": False,
+                    "ageMinutes": 2,
+                    "buckets": {"pool-a": {"pct": 40, "model": "model-a"}},
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as td:
+            mon_path = Path(td) / "monitor.json"
+            mon_path.write_text(json.dumps(monitor), encoding="utf-8")
+            os.utime(mon_path, (now.timestamp(), now.timestamp()))
+            cfg_dir = Path(td) / ".config" / "quota-watch"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "extra-provider.json").write_text(
+                json.dumps({"file": str(mon_path), "key": "quota.second"}),
+                encoding="utf-8",
+            )
+            with patch.object(qw, "has_google_key", return_value=False):
+                by_home = qw.google_usage_payload(env={"HOME": td}, now=now)
+                by_xdg = qw.google_usage_payload(
+                    env={"XDG_CONFIG_HOME": str(Path(td) / ".config")}, now=now
+                )
+        for payload in (by_home, by_xdg):
+            self.assertEqual(len(payload["accounts"]), 1)
+            acct = payload["accounts"][0]
+            self.assertEqual(acct["id"], "from-data")
+            self.assertEqual(acct["label"], "From Data")
+            self.assertEqual(acct["providerInstanceId"], "from-data-instance")
+            self.assertEqual(acct["windows"][0]["usedPercent"], 60)
+
+    def test_extra_provider_missing_config_or_file_leaves_google_only(self):
+        now = datetime(2026, 12, 27, 15, 30, 0, tzinfo=timezone.utc)
+        for extra in (
+            {},
+            {"QUOTA_WATCH_EXTRA_CONFIG": ""},
+            {"QUOTA_WATCH_EXTRA_CONFIG": "/nonexistent/extra-provider.json"},
+        ):
+            env, scan_patch = self._google_env_and_patch()
+            env.update(extra)
+            with scan_patch:
+                payload = qw.google_usage_payload(env=env, now=now)
+            self.assertEqual(
+                payload, {"version": 1, "accounts": [self._expected_google_account()]}
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "extra-provider.json"
+            cfg_path.write_text(
+                json.dumps({"file": "/nonexistent/monitor.json", "id": "second-provider"}),
+                encoding="utf-8",
+            )
+            env, scan_patch = self._google_env_and_patch()
+            env["QUOTA_WATCH_EXTRA_CONFIG"] = str(cfg_path)
+            with scan_patch:
+                payload = qw.google_usage_payload(env=env, now=now)
+            self.assertEqual(
+                payload, {"version": 1, "accounts": [self._expected_google_account()]}
+            )
+
+    def test_extra_provider_bad_json_or_malformed_data_never_fails(self):
+        now = datetime(2026, 12, 27, 15, 30, 0, tzinfo=timezone.utc)
+        bad_payloads = [
+            "{not-json",
+            "[]",
+            json.dumps({"quota": []}),
+            json.dumps({"quota": {"second": "bad"}}),
+            json.dumps(
+                {"quota": {"second": {"status": "unavailable", "buckets": {"a": {"pct": 50}}}}}
+            ),
+            json.dumps(
+                {"quota": {"second": {"status": "ok", "buckets": {"a": {"pct": float("nan")}}}}}
+            ),
+            json.dumps({"quota": {"second": {"status": "ok", "buckets": {"a": {"pct": None}}}}}),
+            json.dumps({"quota": {"second": {"status": "ok", "buckets": {"a": {"pct": True}}}}}),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for raw in bad_payloads:
+                _, cfg_path = self._write_extra_provider(td, raw, mtime=now.timestamp())
+                env, scan_patch = self._google_env_and_patch()
+                env["QUOTA_WATCH_EXTRA_CONFIG"] = str(cfg_path)
+                with scan_patch:
+                    payload = qw.google_usage_payload(env=env, now=now)
+                self.assertEqual(
+                    payload,
+                    {"version": 1, "accounts": [self._expected_google_account()]},
+                    msg=f"raw={raw!r}",
+                )
+
+    def test_extra_provider_skips_blank_and_whitespace_bucket_names(self):
+        now = datetime(2026, 12, 27, 15, 30, 0, tzinfo=timezone.utc)
+        monitor = {
+            "quota": {
+                "second": {
+                    "status": "ok",
+                    "stale": False,
+                    "ageMinutes": 5,
+                    "buckets": {
+                        "": {"pct": 50, "model": "model-x"},
+                        "   ": {"pct": 50, "model": "model-y"},
+                        "\t\n": {"pct": 50, "model": "model-z"},
+                        "pool-a": {"pct": 40, "model": "model-a"},
+                        " pool-a ": {"pct": 10, "model": "model-dup"},
+                    },
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as td:
+            _, cfg_path = self._write_extra_provider(td, monitor, mtime=now.timestamp())
+            env, scan_patch = self._google_env_and_patch()
+            env["QUOTA_WATCH_EXTRA_CONFIG"] = str(cfg_path)
+            with scan_patch:
+                payload = qw.google_usage_payload(env=env, now=now)
+            self.assertEqual(len(payload["accounts"]), 2)
+            self.assertEqual([w["id"] for w in payload["accounts"][1]["windows"]], ["pool-a"])
+
+            # Only blank bucket names -> omit second account, keep Google account
+            monitor["quota"]["second"]["buckets"] = {"": {"pct": 50}, "   ": {"pct": 25}}
+            _, cfg_path = self._write_extra_provider(td, monitor, mtime=now.timestamp())
+            with scan_patch:
+                only_google = qw.google_usage_payload(env=env, now=now)
+            self.assertEqual(
+                only_google, {"version": 1, "accounts": [self._expected_google_account()]}
+            )
+
+    def test_extra_provider_stale_flag_old_age_and_old_file_mtime(self):
+        now = datetime(2026, 12, 27, 15, 30, 0, tzinfo=timezone.utc)
+        cases = [
+            (
+                {
+                    "status": "ok",
+                    "stale": True,
+                    "ageMinutes": 45,
+                    "observedAt": "2026-12-27T14:45:00Z",
+                    "buckets": {"pool-a": {"pct": 80, "model": "model-a"}},
+                },
+                now.timestamp(),
+                "Second Provider (stale, 45m old)",
+            ),
+            (
+                {
+                    "status": "ok",
+                    "stale": False,
+                    "ageMinutes": 245,
+                    "observedAt": "2026-12-27T11:25:00Z",
+                    "buckets": {"pool-a": {"pct": 80, "model": "model-a"}},
+                },
+                now.timestamp(),
+                "Second Provider (stale, 4h 5m old)",
+            ),
+            (
+                {
+                    "status": "ok",
+                    "stale": False,
+                    "ageMinutes": 10,
+                    "observedAt": "2026-12-27T11:30:00Z",
+                    "buckets": {"pool-a": {"pct": 80, "model": "model-a"}},
+                },
+                now.timestamp(),
+                "Second Provider (stale, 4h old)",
+            ),
+            (
+                {
+                    "status": "ok",
+                    "stale": False,
+                    "ageMinutes": 5,
+                    "buckets": {"pool-a": {"pct": 80, "model": "model-a"}},
+                },
+                (now - timedelta(hours=5)).timestamp(),
+                "Second Provider (stale, 5h old)",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for entry, mtime, expected_label in cases:
+                _, cfg_path = self._write_extra_provider(
+                    td, {"quota": {"second": entry}}, mtime=mtime
+                )
+                env, scan_patch = self._google_env_and_patch()
+                env["QUOTA_WATCH_EXTRA_CONFIG"] = str(cfg_path)
+                with scan_patch:
+                    payload = qw.google_usage_payload(env=env, now=now)
+                self.assertEqual(len(payload["accounts"]), 2)
+                self.assertEqual(payload["accounts"][0], self._expected_google_account())
+                self.assertEqual(payload["accounts"][1]["label"], expected_label)
+
+    def test_extra_provider_skips_expired_shared_reset_windows(self):
+        now = datetime(2026, 12, 27, 15, 30, 0, tzinfo=timezone.utc)
+        past_reset = "2026-12-27T14:00:00Z"
+        future_reset = "2026-12-27T18:00:00Z"
+        monitor = {
+            "quota": {
+                "second": {
+                    "status": "ok",
+                    "stale": False,
+                    "ageMinutes": 5,
+                    "buckets": {
+                        f"shared-reset:{past_reset}": {
+                            "pct": 0,
+                            "resetAt": past_reset,
+                            "lowOrExhausted": True,
+                        },
+                        "shared-reset:2026-12-27T15:00:00Z": {
+                            "pct": 0,
+                            "lowOrExhausted": True,
+                        },
+                        f"shared-reset:{future_reset}": {
+                            "pct": 5,
+                            "resetAt": future_reset,
+                            "lowOrExhausted": True,
+                        },
+                    },
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as td:
+            _, cfg_path = self._write_extra_provider(td, monitor, mtime=now.timestamp())
+            env, scan_patch = self._google_env_and_patch()
+            env["QUOTA_WATCH_EXTRA_CONFIG"] = str(cfg_path)
+            with scan_patch:
+                payload = qw.google_usage_payload(env=env, now=now)
+            self.assertEqual(
+                [w["id"] for w in payload["accounts"][1]["windows"]],
+                [f"shared-reset:{future_reset}"],
+            )
+
+            # All buckets expired -> omit second account, keep Google account
+            monitor["quota"]["second"]["buckets"] = {
+                f"shared-reset:{past_reset}": {"pct": 0, "resetAt": past_reset}
+            }
+            self._write_extra_provider(td, monitor, mtime=now.timestamp())
+            with scan_patch:
+                only_google = qw.google_usage_payload(env=env, now=now)
+            self.assertEqual(
+                only_google, {"version": 1, "accounts": [self._expected_google_account()]}
+            )
+
+    def test_extra_provider_bounds_file_buckets_and_response_size(self):
+        now = datetime(2026, 12, 27, 15, 30, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Input file larger than 1 MiB -> omit second account, keep Google account
+            huge_file = json.dumps(
+                {
+                    "quota": {
+                        "second": {
+                            "status": "ok",
+                            "buckets": {"pool-a": {"pct": 50, "model": "m" * (1024 * 1024 + 10)}},
+                        }
+                    }
+                }
+            )
+            _, cfg_path = self._write_extra_provider(td, huge_file, mtime=now.timestamp())
+            env, scan_patch = self._google_env_and_patch()
+            env["QUOTA_WATCH_EXTRA_CONFIG"] = str(cfg_path)
+            with scan_patch:
+                payload = qw.google_usage_payload(env=env, now=now)
+            self.assertEqual(
+                payload, {"version": 1, "accounts": [self._expected_google_account()]}
+            )
+
+            # 2) More than MAX_EXTRA_BUCKETS buckets -> capped deterministically
+            many_buckets = {
+                f"pool-{i:03d}": {"pct": 50} for i in range(qw.MAX_EXTRA_BUCKETS + 20)
+            }
+            self._write_extra_provider(
+                td,
+                {"quota": {"second": {"status": "ok", "buckets": many_buckets}}},
+                mtime=now.timestamp(),
+            )
+            with scan_patch:
+                capped = qw.google_usage_payload(env=env, now=now)
+            self.assertEqual(len(capped["accounts"][1]["windows"]), qw.MAX_EXTRA_BUCKETS)
+
+            # 3) Input file <= 1 MiB but combined JSON response > 1 MiB -> omit second account
+            padding = "x" * (qw.MAX_EXTRA_FILE_BYTES - 500)
+            self._write_extra_provider(
+                td,
+                {
+                    "quota": {
+                        "second": {
+                            "status": "ok",
+                            "buckets": {"pool-a": {"pct": 50, "model": padding}},
+                        }
+                    }
+                },
+                mtime=now.timestamp(),
+            )
+            with scan_patch:
+                oversized = qw.google_usage_payload(env=env, now=now)
+            self.assertEqual(
+                oversized, {"version": 1, "accounts": [self._expected_google_account()]}
+            )
+            self.assertLessEqual(
+                len(json.dumps(oversized, separators=(",", ":")).encode("utf-8")),
+                qw.MAX_USAGE_RESPONSE_BYTES,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
