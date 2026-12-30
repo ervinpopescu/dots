@@ -1135,6 +1135,21 @@ class QuotaWatchTests(unittest.TestCase):
             ],
         )
 
+        # Distinct forwarded ports may share the same remote --peer-host header
+        _, shared_host_peers = qw.parse_serve_args(
+            [
+                "--peer",
+                "aslan=http://127.0.0.1:17376/usage.json",
+                "--peer-host",
+                "127.0.0.1:17374",
+                "--peer",
+                "lenovo=http://127.0.0.1:17377/usage.json",
+                "--peer-host",
+                "127.0.0.1:17374",
+            ]
+        )
+        self.assertEqual([p["host"] for p in shared_host_peers], ["127.0.0.1:17374"] * 2)
+
         invalid_cases = [
             ["--peer"],
             ["--peer", "https://127.0.0.1:17376/usage.json"],
@@ -1304,6 +1319,35 @@ class QuotaWatchTests(unittest.TestCase):
         self.assertFalse(deg)
         self.assertEqual(
             peer_off["accounts"][0]["label"], "Google API ($9.93 of $50 today, aslan off)"
+        )
+
+        # Two peers: offline or off second peer keeps local + aslan totals, caps, and rows
+        for second, note, expect_deg in (
+            (None, "lenovo unavailable", True),
+            ({"version": 1, "accounts": []}, "lenovo off", False),
+        ):
+            two_out, two_deg = qw.merge_usage_payloads(
+                local, [("aslan", peer), ("lenovo", second)], now=now
+            )
+            self.assertIs(two_deg, expect_deg)
+            two_acct = two_out["accounts"][0]
+            self.assertEqual(two_acct["label"], f"Google API ($48.95 of $100 today, {note})")
+            self.assertEqual(
+                [w["id"] for w in two_acct["windows"]],
+                ["daily", "requests", "host-local", "host-aslan"],
+            )
+
+        # Three active peers sum daily USD caps and share the lowest RPD limit
+        three_out, three_deg = qw.merge_usage_payloads(
+            local, [("aslan", peer), ("lenovo", make_payload(5.05, 100))], now=now
+        )
+        self.assertFalse(three_deg)
+        three_acct = three_out["accounts"][0]
+        self.assertEqual(three_acct["label"], "Google API ($54.00 of $150 today)")
+        self.assertEqual(three_acct["windows"][1]["label"], "Daily requests (1021 of 10000)")
+        self.assertEqual(
+            [w["id"] for w in three_acct["windows"]],
+            ["daily", "requests", "host-local", "host-aslan", "host-lenovo"],
         )
 
         # Degradation keeps honest local denominator and drops invalid/stale/already-merged peers
@@ -1682,6 +1726,65 @@ class QuotaWatchTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx:
                     qw.main()
             self.assertEqual(str(ctx.exception), "invalid port: bad")
+
+            # Two live peers: HTTP 500 or timeout on second peer keeps local + first peer
+            release_slow = threading.Event()
+            try:
+                err500_port = start_bad_peer(500, b"boom")
+
+                class SlowHandler(BaseHTTPRequestHandler):
+                    def do_GET(self):
+                        release_slow.wait(timeout=2)
+                        try:
+                            self.send_response(200)
+                            self.send_header("Content-Length", "2")
+                            self.end_headers()
+                            self.wfile.write(b"{}")
+                        except OSError:
+                            pass
+
+                    def log_message(self, format, *args):
+                        return
+
+                slow_port = start(ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler))
+                for bad_p in (err500_port, slow_port):
+                    two_port = start(
+                        qw.make_usage_server(
+                            port=0,
+                            payload_fn=lambda: local_payload,
+                            cache_ttl=0,
+                            peers=[
+                                {
+                                    "label": "aslan",
+                                    "port": fwd_port,
+                                    "path": "/usage.json",
+                                    "host": f"127.0.0.1:{remote_port}",
+                                },
+                                {
+                                    "label": "lenovo",
+                                    "port": bad_p,
+                                    "path": "/usage.json",
+                                    "host": "127.0.0.1:17374",
+                                },
+                            ],
+                            fetch_peer_fn=lambda peer, hop_id="": qw.fetch_peer_usage(
+                                peer, timeout=0.15, hop_id=hop_id
+                            ),
+                        )
+                    )
+                    st, two_data = get_json(two_port)
+                    self.assertEqual(st, 200)
+                    two_acct = two_data["accounts"][0]
+                    self.assertEqual(
+                        two_acct["label"],
+                        "Google API ($48.95 of $100 today, lenovo unavailable)",
+                    )
+                    self.assertEqual(
+                        [w["id"] for w in two_acct["windows"]],
+                        ["daily", "requests", "host-local", "host-aslan"],
+                    )
+            finally:
+                release_slow.set()
         finally:
             for srv, thread in servers:
                 srv.shutdown()

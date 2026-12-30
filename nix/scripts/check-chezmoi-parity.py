@@ -617,6 +617,7 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
         "Library/LaunchAgents/local.splash.qwen36.plist",
         "Library/LaunchAgents/local.calibre-books-sync.plist",
         "Library/LaunchAgents/local.t3-aslan-tunnel.plist",
+        "Library/LaunchAgents/local.t3-lenovo-tunnel.plist",
         "Library/LaunchAgents/local.quota-watch-http.plist",
         "models/local-models.json",
     }:
