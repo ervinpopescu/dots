@@ -118,11 +118,12 @@ in
   homebrew = {
     enable = true;
     # Keep cleanup disabled so manually installed formulae/casks are never
-    # removed automatically during activation.
+    # removed automatically during activation. Because .zprofile prepends
+    # /opt/homebrew/bin on PATH, see markdown/nix-operations.md for the checked
+    # manual uninstall handoff of formulae migrated to Nix.
     onActivation.cleanup = "none";
     taps = [
       "incoai/tap"
-      "olets/tap"
     ];
     # Only what this repository's config needs on a first setup. Cross-platform
     # CLI/dev tools and terminals are owned by Home Manager; set withExtras to
@@ -130,25 +131,12 @@ in
     # extraCasks.
     brews = [
       "chezmoi"
-      # Pre-commit hooks run these with `language: system`.
-      "markdownlint-cli2"
-      "prettier"
       # Matches the Herdr plugin manifest, so plugin builds reuse this binary.
       "memex"
-      # Sourced from /opt/homebrew by .zprofile and completions.zsh.
+      # Sourced from /opt/homebrew by .zprofile.
       "nvm"
-      "olets/tap/zsh-abbr"
       # Run by the splash launchd agent in nix/home/profiles/macbook.nix.
       "incoai/tap/splash"
-      # Called by ~/bin scripts that Home Manager installs: coreutils (nproc)
-      # and parallel by convert_raw_to_jpg.sh, tree by dots-dir-tree.sh, and
-      # watch by watch-runs.
-      "coreutils"
-      # Shadows /usr/bin/diff; the zsh diff alias passes GNU-only flags.
-      "diffutils"
-      "parallel"
-      "tree"
-      "watch"
     ]
     ++ (if withExtras then extraBrews else [ ]);
     casks = [

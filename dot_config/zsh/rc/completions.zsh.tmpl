@@ -1,9 +1,6 @@
 # shellcheck disable=all
 
 {{ if eq .chezmoi.os "darwin" -}}
-if [[ -d "${HOMEBREW_PREFIX:-/opt/homebrew}/share/zsh-abbr" ]]; then
-  fpath=("${HOMEBREW_PREFIX:-/opt/homebrew}/share/zsh-abbr" $fpath)
-fi
 fpath=(~/.local/share/zsh/completions $fpath)
 {{ else -}}
 fpath=(~/.local/share/zsh/completions $fpath)

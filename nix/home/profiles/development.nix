@@ -65,6 +65,8 @@ in
 
       # Repository quality tooling
       pre-commit
+      prettier
+      markdownlint-cli2
       shellcheck
       shfmt
       stylua

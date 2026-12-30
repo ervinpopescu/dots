@@ -2525,3 +2525,316 @@ in {
         assert skills_dir == f"{h['homeDir']}/.agents/skills", (name, skills_dir)
         assert h["skills"], name
         assert all(f"{h['homeDir']}/{k}".startswith(skills_dir + "/") for k in h["skills"]), name
+
+
+def test_macbook_cli_brews_moved_to_nix() -> None:
+    darwin = (REPO_ROOT / "nix/darwin/macbook.nix").read_text()
+    completions = (REPO_ROOT / "dot_config/zsh/rc/completions.zsh.tmpl").read_text()
+    zsh = (REPO_ROOT / "nix/home/profiles/zsh.nix").read_text()
+    aliases = (REPO_ROOT / "dot_config/zsh/env/aliases.zsh.tmpl").read_text()
+    ops_doc = (REPO_ROOT / "markdown/nix-operations.md").read_text()
+
+    for removed in (
+        '"coreutils"',
+        '"diffutils"',
+        '"parallel"',
+        '"tree"',
+        '"watch"',
+        '"prettier"',
+        '"markdownlint-cli2"',
+        '"olets/tap/zsh-abbr"',
+        '"olets/tap"',
+    ):
+        assert removed not in darwin
+
+    assert "share/zsh-abbr" not in completions
+    assert "${pkgs.zsh-abbr}/share/zsh/zsh-abbr/zsh-abbr.plugin.zsh" in zsh
+    assert "${pkgs.zsh-abbr}/share/zsh/zsh-abbr/completions" in zsh
+    assert (
+        '(( $+commands[parallel-moreutils] )) && alias parallel="parallel-moreutils"' in aliases
+    )
+    rendered_mac_aliases = render_template(
+        aliases,
+        conditions={
+            ".is_macbook": True,
+            ".is_cloudtop": False,
+            "not .is_cloudtop": True,
+            ".is_linux": False,
+            ".is_arch": False,
+        },
+    )
+    assert "alias parallel=" not in rendered_mac_aliases
+
+    assert "### Handing off migrated Homebrew CLI formulae" in ops_doc
+    assert 'brew uses --installed "$formula"' in ops_doc
+    assert 'brew uses --installed "${migrated[@]}"' not in ops_doc
+    assert 'test "$missing" -eq 0' in ops_doc
+    for formula in (
+        "coreutils",
+        "diffutils",
+        "parallel",
+        "tree",
+        "watch",
+        "prettier",
+        "markdownlint-cli2",
+        "olets/tap/zsh-abbr",
+    ):
+        assert formula in ops_doc
+
+
+def test_macbook_cli_packages_with_nix(tmp_path: Path) -> None:
+    if shutil.which("nix") is None:
+        pytest.skip("nix CLI not installed")
+    expr = r"""
+let
+  f = builtins.getFlake ("git+file://" + toString ./.);
+  pkgsDarwin = import f.inputs.nixpkgs {
+    system = "aarch64-darwin";
+    config.allowUnfree = true;
+  };
+  inspect = pkgs: {
+    names = map (p: p.name or p.pname or "") pkgs;
+    paths = map (p: p.outPath) pkgs;
+  };
+  darwinCfg = f.darwinConfigurations."macbook-apple-silicon".config;
+in {
+  homeMac = inspect f.homeConfigurations."ervin@macbook-apple-silicon".config.home.packages;
+  darwinMac = inspect darwinCfg.home-manager.users.ervin.home.packages;
+  brews = map (b: b.name) darwinCfg.homebrew.brews;
+  taps = map (t: t.name) darwinCfg.homebrew.taps;
+  coreutilsUnprefixed = pkgsDarwin.coreutils.outPath;
+  coreutilsPrefixed = pkgsDarwin.coreutils-prefixed.outPath;
+}
+"""
+    proc = subprocess.run(
+        ["nix", "eval", "--json", "--impure", "--expr", expr],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    data = json.loads(proc.stdout)
+
+    for brew in (
+        "coreutils",
+        "diffutils",
+        "parallel",
+        "tree",
+        "watch",
+        "prettier",
+        "markdownlint-cli2",
+        "olets/tap/zsh-abbr",
+    ):
+        assert brew not in data["brews"]
+    assert "olets/tap" not in data["taps"]
+
+    for key in ("homeMac", "darwinMac"):
+        names = data[key]["names"]
+        paths = set(data[key]["paths"])
+        assert data["coreutilsPrefixed"] in paths, key
+        assert data["coreutilsUnprefixed"] not in paths, key
+        for prefix in (
+            "coreutils-darwin-unprefixed",
+            "diffutils-",
+            "parallel-",
+            "tree-",
+            "watch-procps-",
+            "prettier-",
+            "markdownlint-cli2-",
+        ):
+            assert any(n.startswith(prefix) for n in names), (key, prefix)
+
+    no_conflict_coreutils = (
+        "b2sum",
+        "base32",
+        "basenc",
+        "factor",
+        "hostid",
+        "nproc",
+        "numfmt",
+        "pinky",
+        "ptx",
+        "shred",
+        "shuf",
+        "tac",
+        "timeout",
+    )
+    cross_platform_cmds = ("parallel", "tree", "watch", "prettier", "markdownlint-cli2")
+
+    def build_out(attr: str) -> Path:
+        return Path(
+            subprocess.run(
+                ["nix", "build", "--impure", "--no-link", "--print-out-paths", attr],
+                cwd=REPO_ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            ).stdout.strip()
+        )
+
+    if sys.platform == "darwin":
+        hm_act = build_out('.#homeConfigurations."ervin@macbook-apple-silicon".activationPackage')
+        darwin_path = build_out(
+            '.#darwinConfigurations."macbook-apple-silicon".config.home-manager.users.ervin.home.path'
+        )
+        profile_bins = [hm_act / "home-path/bin", darwin_path / "bin"]
+        expected_cmds = (
+            *no_conflict_coreutils,
+            "gdate",
+            "gstat",
+            "gcp",
+            "gchmod",
+            "garch",
+            "gnproc",
+            "gshuf",
+            "gsha256sum",
+            "diff",
+            "cmp",
+            *cross_platform_cmds,
+        )
+        forbidden_bsd = (
+            "date",
+            "stat",
+            "cp",
+            "chmod",
+            "arch",
+            "mv",
+            "rm",
+            "ln",
+            "ls",
+            "cat",
+            "head",
+            "tail",
+            "sort",
+            "mktemp",
+            "realpath",
+            "stdbuf",
+            "truncate",
+            "dircolors",
+            "ps",
+            "kill",
+            "top",
+            "uptime",
+        )
+        for cmd in no_conflict_coreutils:
+            for sys_dir in ("/bin", "/usr/bin", "/sbin", "/usr/sbin"):
+                assert not (Path(sys_dir) / cmd).exists(), (sys_dir, cmd)
+        for bin_dir in profile_bins:
+            for cmd in expected_cmds:
+                assert os.access(bin_dir / cmd, os.X_OK), (bin_dir, cmd)
+            for cmd in forbidden_bsd:
+                assert not (bin_dir / cmd).exists(), (bin_dir, cmd)
+        check_bin = darwin_path / "bin"
+        zsh_bin = str(check_bin / "zsh")
+        zdotdir = hm_act / "home-files/.config/zsh"
+        bsd_cmds = ("date", "stat", "cp", "chmod", "arch")
+        lookup_cmds = (
+            "b2sum",
+            "nproc",
+            "numfmt",
+            "shuf",
+            "tac",
+            "gdate",
+            "diff",
+            *cross_platform_cmds,
+        )
+    else:
+        hm_act = build_out('.#homeConfigurations."ervin@lenovo".activationPackage')
+        check_bin = hm_act / "home-path/bin"
+        for cmd in cross_platform_cmds:
+            assert os.access(check_bin / cmd, os.X_OK), (check_bin, cmd)
+        zsh_bin = shutil.which("zsh") or ""
+        zdotdir = hm_act / "home-files/.config/zsh"
+        bsd_cmds = ()
+        lookup_cmds = cross_platform_cmds
+
+    if zsh_bin:
+        clean_home = tmp_path / "clean-home"
+        clean_home.mkdir(mode=0o700)
+        fake_moreutils = tmp_path / "fake-moreutils"
+        fake_moreutils.mkdir()
+        fake_parallel = fake_moreutils / "parallel-moreutils"
+        fake_parallel.write_text("#!/bin/sh\nexit 0\n")
+        fake_parallel.chmod(0o755)
+        lines = [
+            f"export ZDOTDIR={shlex_quote(str(zdotdir))}",
+            f"export XDG_CACHE_HOME={shlex_quote(str(clean_home / '.cache'))}",
+            'source "$ZDOTDIR/env/aliases.zsh"',
+            'print -r -- "PARALLEL_TYPE=$(whence -w parallel)"',
+            'source "$ZDOTDIR/nix/plugins.zsh"',
+            "_load_zsh_abbr",
+            'print -r -- "ABBR_TMPDIR=$ABBR_TMPDIR"',
+            'print -r -- "HAS_ABBR=${+functions[abbr]}"',
+            'print -r -- "FPATH_ABBR=${(j: :)${(M)fpath:#*zsh-abbr*}}"',
+        ]
+        for cmd in lookup_cmds:
+            lines.append(f'print -r -- "CMD:{cmd}=$(whence -p {cmd})"')
+        for cmd in bsd_cmds:
+            lines.append(f'print -r -- "BSD:{cmd}=$(whence -p {cmd})"')
+        zsh_path = (
+            f"{check_bin}:{fake_moreutils}:/usr/bin:/bin"
+            if sys.platform == "darwin"
+            else f"{check_bin}:/usr/bin:/bin"
+        )
+        zsh_out = subprocess.run(
+            [
+                "env",
+                "-i",
+                f"HOME={clean_home}",
+                f"PATH={zsh_path}",
+                zsh_bin,
+                "-f",
+                "-c",
+                "\n".join(lines),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout
+        kv = dict(line.split("=", 1) for line in zsh_out.splitlines() if "=" in line)
+        if sys.platform == "darwin":
+            assert kv["PARALLEL_TYPE"] == "parallel: command"
+        else:
+            has_host_moreutils = (
+                shutil.which("parallel-moreutils", path="/usr/bin:/bin") is not None
+            )
+            assert kv["PARALLEL_TYPE"] == (
+                "parallel: alias" if has_host_moreutils else "parallel: command"
+            )
+            for test_path, expected_type in (
+                (f"{check_bin}:{fake_moreutils}", "parallel: alias"),
+                (str(check_bin), "parallel: command"),
+            ):
+                alias_out = subprocess.run(
+                    [
+                        "env",
+                        "-i",
+                        f"HOME={clean_home}",
+                        f"PATH={test_path}",
+                        zsh_bin,
+                        "-f",
+                        "-c",
+                        f"export ZDOTDIR={shlex_quote(str(zdotdir))}\n"
+                        'source "$ZDOTDIR/env/aliases.zsh"\n'
+                        'print -r -- "$(whence -w parallel)"',
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                ).stdout.strip()
+                assert alias_out == expected_type, (test_path, alias_out)
+        assert kv["ABBR_TMPDIR"] == f"{clean_home}/.cache/zsh-abbr-tmp/"
+        assert kv["HAS_ABBR"] == "1"
+        assert "/nix/store/" in kv["FPATH_ABBR"]
+        assert "/opt/homebrew" not in kv["FPATH_ABBR"]
+        for cmd in lookup_cmds:
+            assert kv[f"CMD:{cmd}"] == str(check_bin / cmd), (cmd, kv[f"CMD:{cmd}"])
+        for cmd in bsd_cmds:
+            assert kv[f"BSD:{cmd}"] in (f"/bin/{cmd}", f"/usr/bin/{cmd}"), (
+                cmd,
+                kv[f"BSD:{cmd}"],
+            )

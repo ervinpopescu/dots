@@ -8,6 +8,32 @@
 }:
 let
   capabilities = import ../../lib/profiles.nix { inherit profile; };
+  # Non-conflicting GNU coreutils absent from macOS /bin, /usr/bin, /sbin, and
+  # /usr/sbin (excluding dir/dircolors/vdir, SELinux tools, realpath, stdbuf,
+  # truncate, and macOS 15+ checksum tools). Keeps Apple BSD date, stat, cp,
+  # chmod, and arch unshadowed while coreutils-prefixed provides g* binaries.
+  darwinCoreutilsNoConflict = [
+    "b2sum"
+    "base32"
+    "basenc"
+    "factor"
+    "hostid"
+    "nproc"
+    "numfmt"
+    "pinky"
+    "ptx"
+    "shred"
+    "shuf"
+    "tac"
+    "timeout"
+  ];
+  darwinCoreutilsUnprefixed = pkgs.runCommand "coreutils-darwin-unprefixed" { } ''
+    mkdir -p "$out/bin"
+    for cmd in ${lib.escapeShellArgs darwinCoreutilsNoConflict}; do
+      test -x "${pkgs.coreutils}/bin/$cmd"
+      ln -s "${pkgs.coreutils}/bin/$cmd" "$out/bin/$cmd"
+    done
+  '';
 in
 {
   programs.home-manager.enable = true;
@@ -35,8 +61,11 @@ in
         htop
         jq
         lf
+        parallel
         ripgrep
         tmux
+        tree
+        watch
         wget
       ]
       ++ lib.optionals capabilities.isLinux [
@@ -53,6 +82,10 @@ in
       ++ lib.optionals (capabilities.hasBattery && capabilities.isLinux) [ acpi ]
       ++ lib.optionals capabilities.isServer [ openssh ]
       ++ lib.optionals capabilities.isMacbook [
+        coreutils-prefixed
+        darwinCoreutilsUnprefixed
+        # Shadows /usr/bin/diff so the zsh diff alias can pass GNU-only flags.
+        diffutils
         hmTools.darwinApplyCommand
         imagemagick
         vim
