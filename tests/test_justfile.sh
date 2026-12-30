@@ -396,27 +396,25 @@ else
   fail "just flake-update exits 0"
 fi
 
-# chezmoi-plan / chezmoi-dry with stub chezmoi-dry-apply on PATH
-cat >"$stubs/chezmoi-dry-apply" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-printf 'chezmoi-dry-apply\n' >>"$NIX_CALLS"
-EOF
-chmod +x "$stubs/chezmoi-dry-apply"
+# chezmoi-plan / chezmoi-dry invoke ./bin/executable_chezmoi-dry-apply directly (ignoring PATH)
+printf '#!/usr/bin/env bash\necho UNEXPECTED_PATH_WRAPPER >&2; exit 99\n' >"$stubs/chezmoi-dry-apply"
+printf '#!/usr/bin/env bash\nprintf "chezmoi %%s\\n" "$*" >>"$NIX_CALLS"\n' >"$stubs/chezmoi"
+printf '#!/usr/bin/env bash\nprintf "system-deploy %%s\\n" "$*" >>"$NIX_CALLS"\n' >"$stubs/system-deploy-stub"
+chmod +x "$stubs/chezmoi-dry-apply" "$stubs/chezmoi" "$stubs/system-deploy-stub"
 
 for chezmoi_recipe in chezmoi-plan chezmoi-dry; do
-  if run_just "$chezmoi_recipe"; then
+  if SYSTEM_DEPLOY_BIN="$stubs/system-deploy-stub" run_just "$chezmoi_recipe"; then
     log=$(<"$calls")
-    if [[ $log == "chezmoi-dry-apply" ]]; then
-      pass "just $chezmoi_recipe invokes chezmoi-dry-apply"
+    if [[ $log == *"chezmoi -S $REPO_ROOT apply --dry-run --verbose"* && $log == *"system-deploy --dry-run -S $REPO_ROOT"* ]]; then
+      pass "just $chezmoi_recipe invokes ./bin/executable_chezmoi-dry-apply"
     else
-      fail "just $chezmoi_recipe invokes chezmoi-dry-apply" "$log"
+      fail "just $chezmoi_recipe invokes ./bin/executable_chezmoi-dry-apply" "$log"
     fi
   else
     fail "just $chezmoi_recipe exits 0"
   fi
 done
-rm -f "$stubs/chezmoi-dry-apply"
+rm -f "$stubs/chezmoi-dry-apply" "$stubs/chezmoi" "$stubs/system-deploy-stub"
 
 # Verify rootless env loader fallback for fmt --check and nix-lint when nix is
 # absent from initial PATH and only exposed via nix-rootless/env.sh.
