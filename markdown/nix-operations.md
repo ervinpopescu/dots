@@ -286,6 +286,98 @@ generation to roll back to.
 Confirm the current user remains `ervin` with home `/Users/ervin` before the
 first switch. Do not use this output on an Intel Mac.
 
+### Handing off migrated Homebrew CLI formulae
+
+`homebrew.onActivation.cleanup` stays `"none"` so activation never uninstalls
+existing Homebrew packages automatically. Because `dot_config/zsh/dot_zprofile.tmpl`
+prepends `/opt/homebrew/bin` ahead of Nix profiles on `PATH`, old Homebrew copies
+of migrated formulae keep winning on `PATH` until you uninstall them manually.
+
+After switching to the Nix generation that owns `coreutils`, `diffutils`,
+`parallel`, `tree`, `watch`, `prettier`, `markdownlint-cli2`, and
+`olets/tap/zsh-abbr`, hand off in order:
+
+1. Verify that the Nix profile already provides all replacement binaries before
+   removing anything from Homebrew:
+
+   ```bash
+   darwin-apply --flake .#macbook-apple-silicon
+   missing=0
+   for cmd in \
+     b2sum base32 basenc factor hostid nproc numfmt pinky ptx shred shuf tac timeout \
+     gdate diff parallel tree watch prettier markdownlint-cli2; do
+     if [ ! -x "/etc/profiles/per-user/$USER/bin/$cmd" ]; then
+       echo "missing: $cmd" >&2
+       missing=1
+     fi
+   done
+   test "$missing" -eq 0
+   ```
+
+   If this check fails, stop here and do not uninstall any Homebrew formula.
+
+2. Check each installed formula separately for remaining Homebrew dependents so
+   only installed formulae with no dependents are queued for removal:
+
+   ```bash
+   migrated=(
+     coreutils
+     diffutils
+     parallel
+     tree
+     watch
+     prettier
+     markdownlint-cli2
+     olets/tap/zsh-abbr
+   )
+   removable=()
+   for formula in "${migrated[@]}"; do
+     if ! brew list --formula "$formula" >/dev/null 2>&1; then
+       continue
+     fi
+     deps="$(brew uses --installed "$formula")" || {
+       printf 'keep %s (brew uses failed)\n' "$formula" >&2
+       continue
+     }
+     if [ -n "$deps" ]; then
+       printf 'keep %s (required by: %s)\n' "$formula" "$(printf '%s' "$deps" | tr '\n' ' ')"
+     else
+       removable+=("$formula")
+     fi
+   done
+   printf 'removable: %s\n' "${removable[*]}"
+   ```
+
+3. Uninstall only the installed formulae with no dependents, and remove the
+   `olets/tap` tap once `olets/tap/zsh-abbr` is gone:
+
+   ```bash
+   if [ "${#removable[@]}" -gt 0 ]; then
+     brew uninstall "${removable[@]}"
+   fi
+   if ! brew list --formula olets/tap/zsh-abbr >/dev/null 2>&1 \
+     && brew tap | grep -qx 'olets/tap'; then
+     brew untap olets/tap
+   fi
+   ```
+
+4. Open a new login shell and confirm that removed formulae resolve from Nix
+   while Apple BSD tools remain untouched:
+
+   ```bash
+   whence -p \
+     b2sum base32 basenc factor hostid nproc numfmt pinky ptx shred shuf tac timeout \
+     gdate diff parallel tree watch prettier markdownlint-cli2
+   whence -p date stat cp chmod arch
+   ```
+
+   Every command whose formula was removed in step 3 must resolve under
+   `/etc/profiles/per-user/$USER/bin` (not `/opt/homebrew/bin`). A formula kept
+   in Homebrew because of remaining dependents is an expected exception and
+   still resolves from `/opt/homebrew/bin` until you remove it. The second
+   command must stay under `/bin` or `/usr/bin`, and `zsh-abbr` abbreviations
+   must continue to expand in interactive Zsh.
+
 ## SSH connection reuse
 
 Home Manager sets mode `0700` on `~/.ssh` and `~/.ssh/cm`. Repeated SSH commands to
