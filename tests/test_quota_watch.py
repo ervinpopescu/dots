@@ -9,6 +9,7 @@ import threading
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1101,6 +1102,591 @@ class QuotaWatchTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+    def test_usage_peer_cli_validation(self):
+        port, peers = qw.parse_serve_args(
+            [
+                "--port",
+                "18000",
+                "--peer",
+                "aslan=http://127.0.0.1:17376/usage.json",
+                "--peer-host",
+                "127.0.0.1:17374",
+                "--peer",
+                "http://localhost:17377/usage.json",
+            ]
+        )
+        self.assertEqual(port, 18000)
+        self.assertEqual(
+            peers,
+            [
+                {
+                    "label": "aslan",
+                    "host": "127.0.0.1:17374",
+                    "port": 17376,
+                    "path": "/usage.json",
+                },
+                {
+                    "label": "peer-17377",
+                    "host": "localhost:17377",
+                    "port": 17377,
+                    "path": "/usage.json",
+                },
+            ],
+        )
+
+        invalid_cases = [
+            ["--peer"],
+            ["--peer", "https://127.0.0.1:17376/usage.json"],
+            ["--peer", "http://example.com:17376/usage.json"],
+            ["--peer", "http://127.0.0.1/usage.json"],
+            ["--peer", "http://user@127.0.0.1:17376/usage.json"],
+            ["--peer", "http://127.0.0.1:17376/usage.json?x=1"],
+            ["--peer", "http://127.0.0.1:17376/usage.json#f"],
+            ["--peer", "http://127.0.0.1:17376"],
+            ["--peer", "local=http://127.0.0.1:17376/usage.json"],
+            ["--peer", "bad label=http://127.0.0.1:17376/usage.json"],
+            ["--peer", "bad,lbl=http://127.0.0.1:17376/usage.json"],
+            [
+                "--peer",
+                "a=http://127.0.0.1:17376/usage.json",
+                "--peer",
+                "A=http://127.0.0.1:17377/usage.json",
+            ],
+            [
+                "--peer",
+                "a=http://127.0.0.1:17376/usage.json",
+                "--peer",
+                "b=http://127.0.0.1:17376/usage.json",
+            ],
+            [
+                "--peer",
+                "a=http://127.0.0.1:17376/usage.json",
+                "--peer",
+                "b=http://localhost:17376/usage.json",
+            ],
+            ["--peer", "http://127.0.0.1:17374/usage.json"],
+            ["--port", "18000", "--peer", "http://localhost:18000/usage.json"],
+            ["--peer-host", "127.0.0.1:17374"],
+            [
+                "--peer",
+                "http://127.0.0.1:17376/usage.json",
+                "--peer-host",
+                "127.0.0.1:17374",
+                "--peer-host",
+                "127.0.0.1:17375",
+            ],
+            ["--peer", "http://127.0.0.1:17376/usage.json", "--peer-host", "evil.example:80"],
+            [
+                "--peer",
+                "http://127.0.0.1:17376/usage.json",
+                "--peer-host",
+                "127.0.0.1:17374\r\nX: 1",
+            ],
+            ["--peer", "http://127.0.0.1:17376/usage.json", "--peer-host", "127.0.0.1:99999"],
+            ["--port", "18000", "--port", "18001"],
+            ["--bogus"],
+        ]
+        for argv in invalid_cases:
+            with self.assertRaises(ValueError, msg=f"expected ValueError for {argv!r}"):
+                qw.parse_serve_args(argv)
+
+    def test_usage_peer_aggregation_and_degradation(self):
+        now = datetime(2026, 12, 30, 20, 0, 0, tzinfo=timezone.utc)
+        reset = "2026-12-31T00:00:00Z"
+
+        def make_payload(spent, reqs, cap="50", rpd="10000", rl=False, when=now):
+            env = {"GEMINI_API_KEY": "k", "GOOGLE_DAILY_USD": cap, "GOOGLE_RPD": rpd}
+            with patch.object(
+                qw,
+                "scan_google_usage",
+                return_value={
+                    "reqs": reqs,
+                    "spent": spent,
+                    "recent_429": rl,
+                    "cache_read": 0,
+                    "prompt_tokens": 0,
+                },
+            ):
+                return qw.google_usage_payload(env=env, now=when)
+
+        local = make_payload(9.93, 229)
+        peer = make_payload(39.02, 692)
+        merged, degraded = qw.merge_usage_payloads(local, [("aslan", peer)], now=now)
+        self.assertFalse(degraded)
+        self.assertEqual(set(merged.keys()), {"version", "accounts"})
+        self.assertEqual(merged["version"], 1)
+        acct = merged["accounts"][0]
+        self.assertEqual(set(acct.keys()), {"id", "label", "providerInstanceId", "windows"})
+        self.assertEqual(acct["label"], "Google API ($48.95 of $100 today)")
+        self.assertEqual(
+            acct["windows"],
+            [
+                {
+                    "id": "daily",
+                    "kind": "other",
+                    "label": "Daily budget",
+                    "usedPercent": 49,
+                    "resetsAt": reset,
+                },
+                {
+                    "id": "requests",
+                    "kind": "other",
+                    "label": "Daily requests (921 of 10000)",
+                    "usedPercent": 9,
+                    "resetsAt": reset,
+                },
+                {
+                    "id": "host-local",
+                    "kind": "other",
+                    "label": "local ($9.93 of $50, 229 reqs)",
+                    "usedPercent": 20,
+                    "resetsAt": reset,
+                },
+                {
+                    "id": "host-aslan",
+                    "kind": "other",
+                    "label": "aslan ($39.02 of $50, 692 reqs)",
+                    "usedPercent": 78,
+                    "resetsAt": reset,
+                },
+            ],
+        )
+
+        # Decimal precision (no binary float drift) and shared min RPD
+        dec_merged, _ = qw.merge_usage_payloads(
+            make_payload(0.10, 10, cap="50.50", rpd="10000"),
+            [("aslan", make_payload(0.20, 20, cap="50.25", rpd="5000"))],
+            now=now,
+        )
+        self.assertEqual(
+            dec_merged["accounts"][0]["label"], "Google API ($0.30 of $100.75 today)"
+        )
+        self.assertEqual(
+            dec_merged["accounts"][0]["windows"][1]["label"], "Daily requests (30 of 5000)"
+        )
+
+        # Peer 429 propagates to combined windows and peer breakdown only
+        rl_merged, rl_deg = qw.merge_usage_payloads(
+            local, [("aslan", make_payload(39.02, 692, rl=True))], now=now
+        )
+        self.assertFalse(rl_deg)
+        rl_acct = rl_merged["accounts"][0]
+        self.assertEqual(rl_acct["label"], "Google API ($48.95 of $100 today, 429 rate limited)")
+        by_id = {w["id"]: w for w in rl_acct["windows"]}
+        self.assertEqual(by_id["daily"]["usedPercent"], 100)
+        self.assertEqual(by_id["requests"]["usedPercent"], 100)
+        self.assertEqual(by_id["host-local"]["usedPercent"], 20)
+        self.assertEqual(by_id["host-aslan"]["usedPercent"], 100)
+        self.assertIn("429", by_id["host-aslan"]["label"])
+
+        # Peer with disabled RPD marks requests omitted instead of counting 0
+        no_rpd, _ = qw.merge_usage_payloads(
+            local, [("aslan", make_payload(10.0, 50, rpd="0"))], now=now
+        )
+        by_id = {w["id"]: w for w in no_rpd["accounts"][0]["windows"]}
+        self.assertEqual(
+            by_id["requests"]["label"], "Daily requests (229 of 10000, aslan reqs n/a)"
+        )
+        self.assertEqual(by_id["host-aslan"]["label"], "aslan ($10.00 of $50)")
+
+        # Local off while peer active; peer off while local active
+        local_off, deg = qw.merge_usage_payloads(
+            {"version": 1, "accounts": []}, [("aslan", peer)], now=now
+        )
+        self.assertFalse(deg)
+        self.assertEqual(
+            local_off["accounts"][0]["label"], "Google API ($39.02 of $50 today, local off)"
+        )
+        peer_off, deg = qw.merge_usage_payloads(
+            local, [("aslan", {"version": 1, "accounts": []})], now=now
+        )
+        self.assertFalse(deg)
+        self.assertEqual(
+            peer_off["accounts"][0]["label"], "Google API ($9.93 of $50 today, aslan off)"
+        )
+
+        # Degradation keeps honest local denominator and drops invalid/stale/already-merged peers
+        yesterday = make_payload(39.02, 692, when=now - timedelta(days=1))
+
+        def mut(base, wid=None, **kw):
+            c = json.loads(json.dumps(base))
+            if wid is None:
+                c.update(kw)
+            else:
+                for w in c["accounts"][0]["windows"]:
+                    if w["id"] == wid:
+                        w.update(kw)
+            return c
+
+        for bad in (
+            None,
+            {"version": 2, "accounts": []},
+            mut(peer, version=True),
+            {"version": 1, "accounts": [{"id": "other", "label": "x", "windows": []}]},
+            {"version": 1, "accounts": [{"id": "google-api", "label": "bad", "windows": []}]},
+            mut(peer, "daily", resetsAt=[]),
+            mut(peer, "requests", resetsAt={"d": reset}),
+            mut(peer, "daily", usedPercent=True),
+            mut(peer, "requests", usedPercent=False),
+            mut(peer, "daily", usedPercent=float("nan")),
+            mut(peer, "requests", usedPercent=float("inf")),
+            mut(peer, "daily", usedPercent=-1),
+            mut(peer, "requests", usedPercent=101),
+            yesterday,
+            merged,
+        ):
+            out, is_deg = qw.merge_usage_payloads(local, [("aslan", bad)], now=now)
+            self.assertTrue(is_deg, msg=f"expected degraded for {bad!r}")
+            a = out["accounts"][0]
+            self.assertEqual(a["label"], "Google API ($9.93 of $50 today, aslan unavailable)")
+            self.assertEqual([w["id"] for w in a["windows"]], ["daily", "requests"])
+            self.assertEqual(a["windows"][0]["usedPercent"], 20)
+            self.assertIn("aslan unavailable", a["windows"][0]["label"])
+
+    def test_usage_http_server_peer_host_header_guards_and_loop(self):
+        reset = qw._utc_resets_at()
+        local_payload = {
+            "version": 1,
+            "accounts": [
+                {
+                    "id": "google-api",
+                    "label": "Google API ($9.93 of $50 today)",
+                    "providerInstanceId": "pi",
+                    "windows": [
+                        {
+                            "id": "daily",
+                            "kind": "other",
+                            "label": "Daily budget",
+                            "usedPercent": 20,
+                            "resetsAt": reset,
+                        },
+                        {
+                            "id": "requests",
+                            "kind": "other",
+                            "label": "Daily requests (229 of 10000)",
+                            "usedPercent": 2,
+                            "resetsAt": reset,
+                        },
+                    ],
+                }
+            ],
+        }
+        remote_payload = {
+            "version": 1,
+            "accounts": [
+                {
+                    "id": "google-api",
+                    "label": "Google API ($39.02 of $50 today)",
+                    "providerInstanceId": "pi",
+                    "windows": [
+                        {
+                            "id": "daily",
+                            "kind": "other",
+                            "label": "Daily budget",
+                            "usedPercent": 78,
+                            "resetsAt": reset,
+                        },
+                        {
+                            "id": "requests",
+                            "kind": "other",
+                            "label": "Daily requests (692 of 10000)",
+                            "usedPercent": 7,
+                            "resetsAt": reset,
+                        },
+                    ],
+                }
+            ],
+        }
+        servers = []
+
+        def start(server):
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            servers.append((server, t))
+            return server.server_address[1]
+
+        def start_forwarder(target_port_box, *, rewrite_host=False, statuses=None):
+            class ForwardHandler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    target = target_port_box[0]
+                    conn = http.client.HTTPConnection("127.0.0.1", target, timeout=2)
+                    try:
+                        conn.putrequest(
+                            "GET", self.path, skip_host=True, skip_accept_encoding=True
+                        )
+                        for key in ("Host", "Accept", "Accept-Encoding", qw.PEER_HOP_HEADER):
+                            val = (
+                                f"127.0.0.1:{target}"
+                                if rewrite_host and key == "Host"
+                                else self.headers.get(key)
+                            )
+                            if val is not None:
+                                conn.putheader(key, val)
+                        conn.endheaders()
+                        resp = conn.getresponse()
+                        body = resp.read()
+                    finally:
+                        conn.close()
+                    if statuses is not None:
+                        statuses.append(resp.status)
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, format, *args):
+                    return
+
+            return start(ThreadingHTTPServer(("127.0.0.1", 0), ForwardHandler))
+
+        def start_bad_peer(status, body, extra=()):
+            class BadHandler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(status)
+                    for k, v in extra:
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, format, *args):
+                    return
+
+            return start(ThreadingHTTPServer(("127.0.0.1", 0), BadHandler))
+
+        def get_json(port, headers=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request(
+                    "GET", "/usage.json", headers=headers or {"Host": f"127.0.0.1:{port}"}
+                )
+                resp = conn.getresponse()
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+            finally:
+                conn.close()
+
+        try:
+            remote_port = start(
+                qw.make_usage_server(port=0, payload_fn=lambda: remote_payload, cache_ttl=0)
+            )
+            fwd_statuses = []
+            fwd_port = start_forwarder([remote_port], statuses=fwd_statuses)
+
+            # Without --peer-host, remote rejects forwarded port with 403 and local degrades
+            no_host_port = start(
+                qw.make_usage_server(
+                    port=0,
+                    payload_fn=lambda: local_payload,
+                    cache_ttl=0,
+                    peers=[f"aslan=http://127.0.0.1:{fwd_port}/usage.json"],
+                )
+            )
+            st, data = get_json(no_host_port)
+            self.assertEqual(st, 200)
+            self.assertEqual(fwd_statuses, [403])
+            self.assertEqual(
+                data["accounts"][0]["label"], "Google API ($9.93 of $50 today, aslan unavailable)"
+            )
+
+            # With --peer-host, remote accepts Host header and local merges totals
+            ok_port = start(
+                qw.make_usage_server(
+                    port=0,
+                    payload_fn=lambda: local_payload,
+                    cache_ttl=0,
+                    peers=[
+                        {
+                            "label": "aslan",
+                            "port": fwd_port,
+                            "path": "/usage.json",
+                            "host": f"127.0.0.1:{remote_port}",
+                        }
+                    ],
+                )
+            )
+            st, data = get_json(ok_port)
+            self.assertEqual(st, 200)
+            self.assertEqual(fwd_statuses[-1], 200)
+            self.assertEqual(data["accounts"][0]["label"], "Google API ($48.95 of $100 today)")
+
+            # Non-self hop header returns local-only payload (prevents A->B->A recursion)
+            st, hop_data = get_json(
+                ok_port,
+                headers={"Host": f"127.0.0.1:{ok_port}", qw.PEER_HOP_HEADER: "other-peer"},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(hop_data, local_payload)
+
+            # Self-loop through a forwarded port gets 508 and degrades instead of deadlocking
+            self_box = [0]
+            loop_statuses = []
+            self_fwd = start_forwarder(self_box, rewrite_host=True, statuses=loop_statuses)
+            self_port = start(
+                qw.make_usage_server(
+                    port=0,
+                    payload_fn=lambda: local_payload,
+                    cache_ttl=0,
+                    peers=[f"loop=http://127.0.0.1:{self_fwd}/usage.json"],
+                )
+            )
+            self_box[0] = self_port
+            st, loop_data = get_json(self_port)
+            self.assertEqual(st, 200)
+            self.assertEqual(loop_statuses, [508])
+            self.assertEqual(
+                loop_data["accounts"][0]["label"],
+                "Google API ($9.93 of $50 today, loop unavailable)",
+            )
+
+            # Redirect (302) and oversized response (> 64 KiB) are rejected
+            redir_port = start_bad_peer(
+                302, b"", [("Location", f"http://127.0.0.1:{remote_port}/usage.json")]
+            )
+            big_port = start_bad_peer(200, b" " * (qw.PEER_MAX_BYTES + 10))
+            for bad_port in (redir_port, big_port):
+                self.assertIsNone(
+                    qw.fetch_peer_usage(
+                        {
+                            "label": "bad",
+                            "port": bad_port,
+                            "path": "/usage.json",
+                            "host": f"127.0.0.1:{bad_port}",
+                        }
+                    )
+                )
+
+            # Degraded combined response uses shorter TTL without rescanning fresh local cache
+            local_calls = []
+            peer_calls = []
+            peer_state = [None]
+            clock = [100.0]
+
+            def count_local():
+                local_calls.append(1)
+                return local_payload
+
+            def count_peer(_peer, hop_id=""):
+                peer_calls.append(hop_id)
+                return peer_state[0]
+
+            ttl_port = start(
+                qw.make_usage_server(
+                    port=0,
+                    payload_fn=count_local,
+                    cache_ttl=60,
+                    peers=["aslan=http://127.0.0.1:17376/usage.json"],
+                    fetch_peer_fn=count_peer,
+                )
+            )
+            with (
+                patch.object(qw.time, "monotonic", side_effect=lambda: clock[0]),
+                patch.object(qw, "_seconds_until_utc_midnight", return_value=3600.0),
+            ):
+                _, d1 = get_json(ttl_port)
+                self.assertIn("aslan unavailable", d1["accounts"][0]["label"])
+                clock[0] = 105.0
+                get_json(ttl_port)
+                self.assertEqual((len(local_calls), len(peer_calls)), (1, 1))
+                peer_state[0] = remote_payload
+                clock[0] = 111.0
+                _, d2 = get_json(ttl_port)
+                self.assertEqual(d2["accounts"][0]["label"], "Google API ($48.95 of $100 today)")
+                self.assertEqual((len(local_calls), len(peer_calls)), (1, 2))
+
+            # Malformed resetsAt list and NaN JSON degrade to HTTP 200 local usage, never 500
+            bad_reset = json.loads(json.dumps(remote_payload))
+            bad_reset["accounts"][0]["windows"][0]["resetsAt"] = ["bad"]
+            nan_body = (
+                json.dumps(remote_payload)
+                .replace('"usedPercent": 78', '"usedPercent": NaN')
+                .encode("utf-8")
+            )
+            nan_port = start_bad_peer(200, nan_body, [("Content-Type", "application/json")])
+            for srv in (
+                qw.make_usage_server(
+                    port=0,
+                    payload_fn=lambda: local_payload,
+                    cache_ttl=0,
+                    peers=["aslan=http://127.0.0.1:17376/usage.json"],
+                    fetch_peer_fn=lambda _p, hop_id="": bad_reset,
+                ),
+                qw.make_usage_server(
+                    port=0,
+                    payload_fn=lambda: local_payload,
+                    cache_ttl=0,
+                    peers=[f"aslan=http://127.0.0.1:{nan_port}/usage.json"],
+                ),
+            ):
+                st, bad_data = get_json(start(srv))
+                self.assertEqual(st, 200)
+                self.assertEqual(
+                    bad_data["accounts"][0]["label"],
+                    "Google API ($9.93 of $50 today, aslan unavailable)",
+                )
+
+            # Poll crossing 00:00 UTC discards yesterday's snapshot and reloads local usage
+            d1_utc = datetime(2026, 12, 30, 23, 59, 59, 900000, tzinfo=timezone.utc)
+            d2_utc = datetime(2026, 12, 31, 0, 0, 0, 200000, tzinfo=timezone.utc)
+            d1_r, d2_r = "2026-12-31T00:00:00Z", "2027-01-01T00:00:00Z"
+            d1_loc = json.loads(json.dumps(local_payload).replace(reset, d1_r))
+            d1_rem = json.loads(json.dumps(remote_payload).replace(reset, d1_r))
+            d2_loc = json.loads(
+                json.dumps(local_payload).replace(reset, d2_r).replace("$9.93", "$0.00")
+            )
+            d2_rem = json.loads(
+                json.dumps(remote_payload).replace(reset, d2_r).replace("$39.02", "$1.00")
+            )
+            u_clk, m_clk, r_loc, r_peer = [d1_utc], [1000.0], [], [0]
+
+            def roll_loc():
+                r_loc.append(u_clk[0])
+                return d1_loc if u_clk[0].day == 30 else d2_loc
+
+            def roll_peer(_p, hop_id=""):
+                r_peer[0] += 1
+                if r_peer[0] == 1:
+                    u_clk[0], m_clk[0] = d2_utc, 1000.3
+                    return d1_rem
+                return d2_rem
+
+            roll_port = start(
+                qw.make_usage_server(
+                    port=0,
+                    payload_fn=roll_loc,
+                    cache_ttl=60,
+                    peers=["aslan=http://127.0.0.1:17376/usage.json"],
+                    fetch_peer_fn=roll_peer,
+                )
+            )
+            with (
+                patch.object(qw, "_utc_now", side_effect=lambda now=None: now or u_clk[0]),
+                patch.object(qw.time, "monotonic", side_effect=lambda: m_clk[0]),
+            ):
+                st, r1 = get_json(roll_port)
+                self.assertEqual(
+                    (st, r1["accounts"][0]["label"], len(r_loc)),
+                    (200, "Google API ($0.00 of $50 today, aslan unavailable)", 2),
+                )
+                u_clk[0], m_clk[0] = d2_utc + timedelta(seconds=40), 1040.3
+                st, r2 = get_json(roll_port)
+                self.assertEqual(
+                    (st, r2["accounts"][0]["label"], len(r_loc)),
+                    (200, "Google API ($1.00 of $100 today)", 2),
+                )
+            self.assertTrue(qw.merge_usage_payloads(d1_loc, [("aslan", d1_rem)], now=d2_utc)[1])
+
+            # Original short invalid-port error stays unchanged without --peer
+            with patch.object(qw.sys, "argv", ["quota-watch", "--serve", "--port", "bad"]):
+                with self.assertRaises(SystemExit) as ctx:
+                    qw.main()
+            self.assertEqual(str(ctx.exception), "invalid port: bad")
+        finally:
+            for srv, thread in servers:
+                srv.shutdown()
+                srv.server_close()
+                thread.join(timeout=5)
 
 
 if __name__ == "__main__":
