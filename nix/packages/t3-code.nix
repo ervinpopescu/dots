@@ -6,11 +6,11 @@
 }:
 stdenv.mkDerivation (finalAttrs: {
   pname = "t3-code";
-  version = "0.1.18-nightly.20261225.6774";
+  version = "0.1.19-nightly.20261230.7032";
 
   src = fetchurl {
     url = "https://github.com/pingdotgg/t3code/releases/download/v${finalAttrs.version}/t3-${finalAttrs.version}-linux-x64.tar.gz";
-    hash = "sha256-i6F71X5H4V8pImwoGrr88UDzRQglIPqfLPK66iNwbF8=";
+    hash = "sha256-afvPz8Vlt6jK7UzbRcVWwUd8up5TZ+O8oQwRihd6UO8=";
   };
 
   nativeBuildInputs = [ autoPatchelfHook ];
