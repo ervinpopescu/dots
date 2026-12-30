@@ -76,7 +76,7 @@ let
       "npm:pi-intercom@0.19.0"
       "npm:pi-model-switch@0.3.0"
       # shortcut: fork pin for RPC-mode fallback, revert to npm after SakikoTogawa233/pi-question-tool#2 merges
-      "git:github.com/ervinpopescu/pi-question-tool@8163f0902c577b6153789148a28de4eab9dcd08c"
+      "git:github.com/ervinpopescu/pi-question-tool@7ffbb19d6f463b54a30145f66d0f3c80153d4be3"
       "npm:pi-subagents@0.91.0"
       "npm:pi-web-access@0.49.0"
     ]
