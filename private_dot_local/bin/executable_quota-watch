@@ -7,7 +7,8 @@ quota-watch --hook MODE   emit hook output for agy-session-start, agy-pre-invoca
                           text-session-start, or text-periodic (fail-open)
 quota-watch --cache       print all-time Google prompt-cache statistics and exit
 quota-watch --serve [--port N]
-                          serve Google budget JSON on 127.0.0.1 (/usage.json only)
+                          serve usage JSON on 127.0.0.1 (/usage.json only)
+                          (adds a second account when extra-provider.json is configured)
 quota-watch               poll every 15 min; print one line and exit on a change
                           (or when Claude, the planner, is at or below 5%)
 Stale/rate-limited Claude and Antigravity data keep last-known window values.
@@ -15,10 +16,12 @@ Stale/rate-limited Claude and Antigravity data keep last-known window values.
 
 import fcntl
 import json
+import math
 import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -34,6 +37,19 @@ DEFAULT_GOOGLE_DAILY_USD = 50.0
 DEFAULT_GOOGLE_RPD = 10000
 DEFAULT_SERVE_PORT = 17374
 SERVE_CACHE_TTL_SECS = 60
+EXTRA_CONFIG_ENV = "QUOTA_WATCH_EXTRA_CONFIG"
+EXTRA_CONFIG_REL = pathlib.Path("quota-watch") / "extra-provider.json"
+EXTRA_STALE_MINUTES = 180
+MAX_EXTRA_CONFIG_BYTES = 64 * 1024
+MAX_EXTRA_FILE_BYTES = 1024 * 1024
+MAX_EXTRA_BUCKETS = 64
+MAX_USAGE_RESPONSE_BYTES = 1024 * 1024
+PROVIDER_INSTANCE_ID_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}")
+# Match JavaScript String.prototype.trim() (notably includes U+FEFF).
+_JS_TRIM_RE = re.compile(
+    r"^[\t\n\v\f\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+"
+    r"|[\t\n\v\f\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+\Z"
+)
 RECENT_429_SECS = 600
 CACHE_TTL_SECS = 180
 DEFAULT_HOOK_REFRESH_SECS = 600
@@ -641,6 +657,214 @@ def run_hook(mode, stdin_text=None, env=None, now=None):
         return _hook_output(mode, None)
 
 
+def _parse_iso_utc(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _finite_number(value):
+    return (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    )
+
+
+def _format_age(minutes):
+    if minutes is None:
+        return "age unknown"
+    total_mins = max(0, int(round(minutes)))
+    if total_mins >= 60:
+        hours, rem = divmod(total_mins, 60)
+        return f"{hours}h {rem}m old" if rem else f"{hours}h old"
+    return f"{total_mins}m old"
+
+
+def _js_trim(value):
+    return _JS_TRIM_RE.sub("", value)
+
+
+def _format_bucket_label(name, info):
+    if name.startswith("shared-reset:"):
+        base = "Shared reset"
+    else:
+        parts = [
+            part if any(ch.isdigit() for ch in part) else part.capitalize()
+            for part in re.sub(r"[-_]+", " ", name).split()
+        ]
+        base = " ".join(parts) or name
+    details = []
+    model = info.get("model")
+    if isinstance(model, str):
+        trimmed_model = _js_trim(model)
+        if trimmed_model:
+            details.append(trimmed_model)
+    if info.get("lowOrExhausted") is True:
+        details.append("low")
+    return f"{base} ({', '.join(details)})" if details else base
+
+
+def _non_blank_str(*values):
+    for value in values:
+        if isinstance(value, str):
+            trimmed = _js_trim(value)
+            if trimmed:
+                return trimmed
+    return None
+
+
+def _resolve_raw_non_blank(*values):
+    for value in values:
+        if isinstance(value, str) and _js_trim(value):
+            return value
+    return None
+
+
+def _extra_config_path(env):
+    override = (env.get(EXTRA_CONFIG_ENV) or "").strip()
+    if override:
+        return pathlib.Path(override).expanduser()
+    xdg = (env.get("XDG_CONFIG_HOME") or "").strip()
+    if xdg:
+        return pathlib.Path(xdg).expanduser() / EXTRA_CONFIG_REL
+    home = (env.get("HOME") or "").strip()
+    if home:
+        return pathlib.Path(home).expanduser() / ".config" / EXTRA_CONFIG_REL
+    return None
+
+
+def _read_json_bounded(path, max_bytes):
+    st = path.stat()
+    if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+        return None, None
+    with path.open("rb") as handle:
+        raw = handle.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        return None, None
+    return json.loads(raw.decode("utf-8")), st
+
+
+def _lookup_nested(data, key_path):
+    node = data
+    for part in key_path.split("."):
+        if not part or not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
+
+def extra_provider_account(env=None, now=None):
+    env = os.environ if env is None else env
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    else:
+        now_dt = now_dt.astimezone(timezone.utc)
+    try:
+        cfg_path = _extra_config_path(env)
+        if cfg_path is None:
+            return None
+        cfg, _ = _read_json_bounded(cfg_path, MAX_EXTRA_CONFIG_BYTES)
+        if not isinstance(cfg, dict):
+            return None
+        raw_file = _non_blank_str(cfg.get("file"))
+        if not raw_file:
+            return None
+        data_path = pathlib.Path(raw_file).expanduser()
+        data, st = _read_json_bounded(data_path, MAX_EXTRA_FILE_BYTES)
+        if not isinstance(data, dict) or st is None:
+            return None
+        key_path = _non_blank_str(cfg.get("key"))
+        entry = _lookup_nested(data, key_path) if key_path else data
+        if not isinstance(entry, dict):
+            return None
+        acct_id = _non_blank_str(cfg.get("id"), entry.get("id"))
+        base_label = _non_blank_str(cfg.get("label"), entry.get("label"), acct_id)
+        if not acct_id or not base_label:
+            return None
+        raw_provider_instance_id = _resolve_raw_non_blank(
+            cfg.get("providerInstanceId"), entry.get("providerInstanceId"), acct_id
+        )
+        provider_instance_id = (
+            raw_provider_instance_id
+            if raw_provider_instance_id
+            and PROVIDER_INSTANCE_ID_RE.fullmatch(raw_provider_instance_id)
+            else None
+        )
+        status = str(entry.get("status") or "").lower()
+        if status in ("unavailable", "error"):
+            return None
+        buckets = entry.get("buckets")
+        if not isinstance(buckets, dict):
+            return None
+
+        ages = [max(0.0, (now_dt.timestamp() - st.st_mtime) / 60.0)]
+        age_field = entry.get("ageMinutes")
+        if _finite_number(age_field):
+            ages.append(max(0.0, float(age_field)))
+        obs_dt = _parse_iso_utc(entry.get("observedAt"))
+        if obs_dt is not None:
+            ages.append(max(0.0, (now_dt - obs_dt).total_seconds() / 60.0))
+        age_minutes = max(ages)
+        is_stale = (
+            entry.get("stale") is True or status == "stale" or age_minutes > EXTRA_STALE_MINUTES
+        )
+
+        valid_items = sorted(
+            (
+                (trimmed, v)
+                for k, v in buckets.items()
+                if isinstance(k, str) and (trimmed := _js_trim(k))
+            ),
+            key=lambda item: item[0],
+        )
+        windows = []
+        seen = set()
+        for name, info in valid_items:
+            if name in seen or not isinstance(info, dict):
+                continue
+            if len(windows) >= MAX_EXTRA_BUCKETS:
+                break
+            reset_dt = _parse_iso_utc(info.get("resetAt"))
+            if name.startswith("shared-reset:"):
+                effective_reset = reset_dt or _parse_iso_utc(name.removeprefix("shared-reset:"))
+                if effective_reset is not None and effective_reset <= now_dt:
+                    continue
+                reset_dt = effective_reset
+            pct = info.get("pct")
+            if not _finite_number(pct):
+                continue
+            window = {
+                "id": name,
+                "kind": "other",
+                "label": _format_bucket_label(name, info),
+                "usedPercent": _clamp_used_pct(100.0 - float(pct)),
+            }
+            if reset_dt is not None:
+                window["resetsAt"] = reset_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            seen.add(name)
+            windows.append(window)
+        if not windows:
+            return None
+
+        label = f"{base_label} (stale, {_format_age(age_minutes)})" if is_stale else base_label
+        account = {
+            "id": acct_id,
+            "label": label,
+            "windows": windows,
+        }
+        if provider_instance_id is not None:
+            account["providerInstanceId"] = provider_instance_id
+        return account
+    except Exception:
+        return None
+
+
 def google_usage_payload(auth_path=None, sessions_dir=None, env=None, now=None):
     env = os.environ if env is None else env
     now_dt = now or datetime.now(timezone.utc)
@@ -648,54 +872,58 @@ def google_usage_payload(auth_path=None, sessions_dir=None, env=None, now=None):
         now_dt = now_dt.replace(tzinfo=timezone.utc)
     else:
         now_dt = now_dt.astimezone(timezone.utc)
+    accounts = []
     g = google_status(auth_path=auth_path, sessions_dir=sessions_dir, env=env, now=now_dt)
-    if not g["key_ok"]:
-        return {"version": 1, "accounts": []}
-    daily_usd, rpd = _google_limits(env)
-    resets_at = (
-        now_dt.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-    ).strftime("%Y-%m-%dT%H:%M:%SZ")
-    recent_429 = g["recent_429"]
-    windows = []
-    if daily_usd > 0:
-        cap_str = f"${daily_usd:.0f}" if daily_usd.is_integer() else f"${daily_usd:.2f}"
-        spend_part = f"${g['spent']:.2f} of {cap_str} today"
-        windows.append(
-            {
-                "id": "daily",
-                "kind": "other",
-                "label": "Daily budget (429 rate limited)" if recent_429 else "Daily budget",
-                "usedPercent": (
-                    100 if recent_429 else _clamp_used_pct(g["spent"] / daily_usd * 100)
-                ),
-                "resetsAt": resets_at,
-            }
-        )
-    else:
-        spend_part = f"{g['reqs']} reqs today"
-    if rpd > 0:
-        req_suffix = ", 429 rate limited" if recent_429 else ""
-        windows.append(
-            {
-                "id": "requests",
-                "kind": "other",
-                "label": f"Daily requests ({g['reqs']} of {rpd}{req_suffix})",
-                "usedPercent": 100 if recent_429 else _clamp_used_pct(g["reqs"] / rpd * 100),
-                "resetsAt": resets_at,
-            }
-        )
-    account_suffix = ", 429 rate limited" if recent_429 else ""
-    return {
-        "version": 1,
-        "accounts": [
+    if g["key_ok"]:
+        daily_usd, rpd = _google_limits(env)
+        resets_at = (
+            now_dt.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        recent_429 = g["recent_429"]
+        windows = []
+        if daily_usd > 0:
+            cap_str = f"${daily_usd:.0f}" if daily_usd.is_integer() else f"${daily_usd:.2f}"
+            spend_part = f"${g['spent']:.2f} of {cap_str} today"
+            windows.append(
+                {
+                    "id": "daily",
+                    "kind": "other",
+                    "label": "Daily budget (429 rate limited)" if recent_429 else "Daily budget",
+                    "usedPercent": (
+                        100 if recent_429 else _clamp_used_pct(g["spent"] / daily_usd * 100)
+                    ),
+                    "resetsAt": resets_at,
+                }
+            )
+        else:
+            spend_part = f"{g['reqs']} reqs today"
+        if rpd > 0:
+            req_suffix = ", 429 rate limited" if recent_429 else ""
+            windows.append(
+                {
+                    "id": "requests",
+                    "kind": "other",
+                    "label": f"Daily requests ({g['reqs']} of {rpd}{req_suffix})",
+                    "usedPercent": 100 if recent_429 else _clamp_used_pct(g["reqs"] / rpd * 100),
+                    "resetsAt": resets_at,
+                }
+            )
+        account_suffix = ", 429 rate limited" if recent_429 else ""
+        accounts.append(
             {
                 "id": "google-api",
                 "label": f"Google API ({spend_part}{account_suffix})",
                 "providerInstanceId": "pi",
                 "windows": windows,
             }
-        ],
-    }
+        )
+    extra = extra_provider_account(env=env, now=now_dt)
+    if extra is not None:
+        candidate = {"version": 1, "accounts": accounts + [extra]}
+        encoded = json.dumps(candidate, separators=(",", ":")).encode("utf-8")
+        if len(encoded) <= MAX_USAGE_RESPONSE_BYTES:
+            return candidate
+    return {"version": 1, "accounts": accounts}
 
 
 def make_usage_server(port=DEFAULT_SERVE_PORT, payload_fn=None, cache_ttl=SERVE_CACHE_TTL_SECS):
