@@ -63,8 +63,15 @@ grep -Fq 'feat/statusline-test' <<< "$STRIPPED"
 grep -Fq 'repo\ndir' <<< "$STRIPPED"
 [ "$(printf '%s\n' "$STRIPPED" | wc -l)" -eq 1 ]
 
-# 4. $HOME sibling prefix (/home/alice2/...) is NOT rewritten to ~2/...
-! grep -Fq '~2' <<< "$STRIPPED"
+# 4. $HOME sibling prefix (/home/alice2/...) is NOT rewritten to ~ or ~2/...
+if grep -Eq -- '(^|\| )~' <<< "$STRIPPED"; then
+  echo "FAIL: HOME sibling prefix was rewritten to ~ in: $STRIPPED" >&2
+  exit 1
+fi
+if ! grep -Fq -- '/h/a/w/repo\ndir' <<< "$STRIPPED"; then
+  printf "FAIL: expected kept parent path '/h/a/w/repo\\\\ndir' in: %s\n" "$STRIPPED" >&2
+  exit 1
+fi
 
 # 5. Also verify numeric Unix epoch reset_at on Linux
 RESET_EPOCH=1795977000

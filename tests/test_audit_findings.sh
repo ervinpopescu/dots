@@ -11,19 +11,32 @@ assert_contains() {
   grep -Fq -- "$needle" "$file"
 }
 
+assert_not_matches() {
+  local file="$1" pattern="$2"
+  local rc=0
+  grep -q -- "$pattern" "$file" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL: unexpected match for '$pattern' in $file" >&2
+    exit 1
+  elif [ "$rc" -ne 1 ]; then
+    echo "FAIL: grep error (exit $rc) checking '$pattern' in $file" >&2
+    exit 1
+  fi
+}
+
 # Cleanup hooks are explicit only.
-! grep -q 'rmshit.py' "$REPO_ROOT/bin/executable_autostart.sh"
-! grep -q 'rmshit.py' "$REPO_ROOT/bin/executable_autostart-wl.sh"
+assert_not_matches "$REPO_ROOT/bin/executable_autostart.sh" 'rmshit.py'
+assert_not_matches "$REPO_ROOT/bin/executable_autostart-wl.sh" 'rmshit.py'
 
 # lf file operations never re-evaluate selected names and preserve --.
-! grep -q 'eval mv\|eval cp' "$REPO_ROOT/dot_config/lf/lfrc"
+assert_not_matches "$REPO_ROOT/dot_config/lf/lfrc" 'eval mv\|eval cp'
 assert_contains "$REPO_ROOT/dot_config/lf/lfrc" 'mv -iv -- "$x" "$dest"'
 assert_contains "$REPO_ROOT/dot_config/lf/lfrc" 'cp -ivr -- "$x" "$dest"'
 
 # LazyGit form values cross the outer shell through a literal heredoc.
 assert_contains "$REPO_ROOT/dot_config/lazygit/config.yml.tmpl" '{{ `{{.Form.Remote}}` }}'
 assert_contains "$REPO_ROOT/dot_config/lazygit/config.yml.tmpl" "<<'LAZYGIT_ARGS:'"
-! grep -q '| quote}}' "$REPO_ROOT/dot_config/lazygit/config.yml.tmpl"
+assert_not_matches "$REPO_ROOT/dot_config/lazygit/config.yml.tmpl" '| quote}}'
 chezmoi -S "$REPO_ROOT" execute-template --file dot_config/lazygit/config.yml.tmpl > "$TMP_DIR/lazygit.yml"
 REF_REPO="$TMP_DIR/ref-repo"
 git init -q "$REF_REPO"
@@ -86,8 +99,8 @@ PY
 done
 
 # Render the real credential templates with hostile values and check their consumers.
-! grep -q '| quote' "$REPO_ROOT/.chezmoi.toml.tmpl"
-! grep -q '| quote' "$REPO_ROOT/dot_config/zsh/env/vars.zsh.tmpl"
+assert_not_matches "$REPO_ROOT/.chezmoi.toml.tmpl" '| quote'
+assert_not_matches "$REPO_ROOT/dot_config/zsh/env/vars.zsh.tmpl" '| quote'
 credential_value="$(python3 - "$TMP_DIR/credential-marker" <<'PY'
 import sys
 
@@ -396,12 +409,12 @@ grep -q 'owned by archnet-cfg' <<< "$hetzner_output"
 assert_contains "$REPO_ROOT/dot_config/qtile/modules/functions.py" 'groups = list(qtile.groups)'
 assert_contains "$REPO_ROOT/dot_config/qtile/modules/hooks/misc.py" 'os.makedirs(state_dir, exist_ok=True)'
 assert_contains "$REPO_ROOT/dot_config/qtile/modules/hooks/misc.py" 'subprocess.Popen(["run_wall_wl.sh", wallpaper, "all"])'
-! grep -q '"run_wall_wl.sh", "rand", "all"' "$REPO_ROOT/dot_config/qtile/modules/hooks/misc.py"
-! grep -q 'autostart-wl_pids\|signal.SIGKILL' "$REPO_ROOT/dot_config/qtile/modules/hooks/apps.py"
+assert_not_matches "$REPO_ROOT/dot_config/qtile/modules/hooks/misc.py" '"run_wall_wl.sh", "rand", "all"'
+assert_not_matches "$REPO_ROOT/dot_config/qtile/modules/hooks/apps.py" 'autostart-wl_pids\|signal.SIGKILL'
 rofi_layout_path="$REPO_ROOT/dot_config/qtile/scripts/executable_rofi_layout.py"
 [ -f "$rofi_layout_path" ] || rofi_layout_path="$REPO_ROOT/dot_config/qtile/scripts/rofi_layout.py"
-! grep -q 'settings.json\|\.values()\|print(group_layouts)' "$rofi_layout_path"
-! grep -q 'rm indent.log' "$REPO_ROOT/dot_config/nvim/lua/config/autocmds.lua"
+assert_not_matches "$rofi_layout_path" 'settings.json\|\.values()\|print(group_layouts)'
+assert_not_matches "$REPO_ROOT/dot_config/nvim/lua/config/autocmds.lua" 'rm indent.log'
 
 # Read-only tmux inspector flags remain explicit.
 assert_contains "$REPO_ROOT/dot_pi/private_agent/extensions/subagent-tmux-inspector.ts" '"--allow-steer"'
