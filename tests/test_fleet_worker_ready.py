@@ -42,6 +42,26 @@ def test_failed_systemctl_is_not_active(monkeypatch) -> None:
     assert result["error"] == "systemctl exit 1: no bus"
 
 
+def test_only_headless_chromium_gets_disabled_session_bus(monkeypatch, tmp_path) -> None:
+    address = "unix:path=/run/user/1000/bus"
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", address)
+    chromium = tmp_path / "chromium"
+    chromium.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$DBUS_SESSION_BUS_ADDRESS" >> "$0.env"\n'
+        'case "$1" in\n'
+        '    --headless) echo "<body>ready</body>" ;;\n'
+        '    --version) echo "Chromium 1" ;;\n'
+        "esac\n"
+    )
+    chromium.chmod(0o755)
+    manifest = {"tools": [{"name": "chromium", "path": str(chromium), "args": ["--version"]}]}
+
+    assert ready.check_browser(manifest)["ok"]
+    assert ready.check_tools(manifest)["ok"]
+    assert chromium.with_suffix(".env").read_text().splitlines() == ["disabled:", address]
+
+
 @pytest.mark.parametrize(("missing", "ok"), [(0, True), (1, False)])
 def test_disk_limit_is_exact(monkeypatch, missing, ok) -> None:
     usage = namedtuple("usage", "free")

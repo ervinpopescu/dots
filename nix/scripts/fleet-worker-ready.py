@@ -21,7 +21,7 @@ SERVICE_URL = "http://127.0.0.1:3773/"
 GIB = 1024**3
 
 
-def run(argv, timeout):
+def run(argv, timeout, *, env=None):
     """Run argv in its own process group; kill the whole group on timeout."""
     proc = subprocess.Popen(
         argv,
@@ -30,6 +30,7 @@ def run(argv, timeout):
         stderr=subprocess.PIPE,
         text=True,
         cwd="/",
+        env=env,
         start_new_session=True,
     )
     try:
@@ -95,7 +96,10 @@ def check_browser(manifest):
             page,
         ]
         try:
-            code, out, err = run(argv, 45)
+            # Keep headless Chromium from activating desktop services.
+            code, out, err = run(
+                argv, 45, env=os.environ | {"DBUS_SESSION_BUS_ADDRESS": "disabled:"}
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {"ok": False, "path": chromium, "error": type(exc).__name__}
     ok = code == 0 and "<body>ready</body>" in out
