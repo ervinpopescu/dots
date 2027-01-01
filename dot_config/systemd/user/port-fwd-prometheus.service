@@ -1,12 +1,12 @@
 [Unit]
 Description=Port forwarding for prometheus-k8s
+After=network.target minikube.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/kubectl --kubeconfig=%h/.kube/k3s-prod.yaml --context=k3s-prod --namespace=monitoring port-forward --address=127.0.0.1 svc/prometheus 9092:9090
+ExecStart=/usr/bin/kubectl --context=prod --namespace=monitoring port-forward --address=127.0.0.1 svc/prometheus 9092:9090
 ExecReload=/bin/kill -s HUP $MAINPID
 TimeoutSec=0
-# If the k3s guest boots late, systemd retries when kubectl exits.
 RestartSec=2
 Restart=always
 KillMode=mixed
