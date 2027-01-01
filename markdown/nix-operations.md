@@ -500,6 +500,22 @@ To pair the MacBook, run `t3 pair` on Lenovo, then run
 `t3 environment link http://127.0.0.1:13774` on the MacBook and enter the
 one-time code. Keep pairing codes and URLs out of Git.
 
+## Fleet worker tools
+
+`nix/home/profiles/fleet-worker.nix` gives Aslan and Lenovo the same two
+commands. The pinned tools stay off the normal `PATH`.
+
+- `worker-env COMMAND [ARG...]` runs a command with the pinned developer tools
+  first on `PATH`. It sets `CHROME_PATH`; in Playwright, set
+  `launchOptions.executablePath` to `process.env.CHROME_PATH`.
+- `worker-ready [--json]` checks the tools, free disk space, Chromium, and the
+  T3 Code server. Exit codes: 0 ready, 1 not ready, 2 usage error. Monitors
+  parse the JSON, so keep `schema` 1 compatible. Check names can contain only
+  letters, digits, `_`, `.`, and `-`.
+
+The `fleetWorker` options set the host differences: `t3Unit`,
+`minFreeDiskGib`, and `maxIoPressure` (no `io` check if null).
+
 ## Aslan state bind mounts
 
 Aslan keeps application state on the large native ext4 RAID1 data filesystem.

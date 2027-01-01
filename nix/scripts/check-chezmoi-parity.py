@@ -629,6 +629,8 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
         return True
     if profile in {"aslan", "lenovo"} and rel in {
         ".local/bin/t3",
+        ".local/bin/worker-env",
+        ".local/bin/worker-ready",
     }:
         return True
     if profile == "aslan" and rel in {

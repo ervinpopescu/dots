@@ -33,8 +33,12 @@ in
 {
   imports = [
     ./desktop.nix
+    ./fleet-worker.nix
     ./qtile-vnc.nix
   ];
+
+  # The upstream installer owns the T3 Code server here.
+  fleetWorker.t3Unit = "t3code.service";
 
   home.packages = [ transmissionPackage ];
 
