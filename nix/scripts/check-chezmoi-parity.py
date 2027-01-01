@@ -629,11 +629,13 @@ def _is_optional_nix_only(rel: str, profile: str) -> bool:
         return True
     if profile in {"aslan", "lenovo"} and rel in {
         ".local/bin/t3",
+    }:
+        return True
+    if profile == "aslan" and rel in {
+        ".config/notify/config.local.env",
         ".config/systemd/user/t3-serve.service",
         ".config/systemd/user/default.target.wants/t3-serve.service",
     }:
-        return True
-    if profile == "aslan" and rel == ".config/notify/config.local.env":
         return True
     if profile == "cloudtop" and rel == ".config/zsh/env/secrets.local.zsh":
         return True

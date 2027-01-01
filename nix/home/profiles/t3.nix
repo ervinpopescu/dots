@@ -55,7 +55,7 @@ let
   };
 
   quotaWatchScript = ../../../private_dot_local/bin/executable_quota-watch;
-  hasT3Server = builtins.elem profile [
+  hasT3Cli = builtins.elem profile [
     "aslan"
     "lenovo"
   ];
@@ -67,7 +67,7 @@ lib.mkIf (profile != "cloudtop") {
       syncT3Settings
       piGoogleApi
     ]
-    ++ lib.optional hasT3Server t3;
+    ++ lib.optional hasT3Cli t3;
 
     activation.syncT3Settings = lib.hm.dag.entryAfter [ "restoreLinkCommand" ] (
       ''
@@ -85,7 +85,7 @@ lib.mkIf (profile != "cloudtop") {
 
     file = {
       # Non-login SSH commands do not inherit the Nix profile PATH.
-      ".local/bin/t3" = lib.mkIf hasT3Server {
+      ".local/bin/t3" = lib.mkIf hasT3Cli {
         source = lib.getExe t3;
       };
 
@@ -123,8 +123,8 @@ lib.mkIf (profile != "cloudtop") {
   };
 
   systemd.user.services = {
-    # Leave t3code.service to the upstream installer and its self-updater.
-    t3-serve = lib.mkIf hasT3Server {
+    # Lenovo runs t3code.service from the upstream installer on the same port.
+    t3-serve = lib.mkIf (profile == "aslan") {
       Unit.Description = "T3 Code server";
       Service = {
         WorkingDirectory = "%h";
