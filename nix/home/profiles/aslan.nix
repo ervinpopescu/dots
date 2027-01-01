@@ -21,6 +21,11 @@ let
   } (builtins.readFile ../../../dot_config/private_notify/config.env.tmpl);
 in
 {
+  imports = [ ./fleet-worker.nix ];
+
+  # Spinning disks: workers must wait while they are busy.
+  fleetWorker.maxIoPressure = 40;
+
   # Aslan's root-owned /etc and system units are managed by archnet-cfg.
   # Home Manager only owns ervin's user environment here.
   home = {

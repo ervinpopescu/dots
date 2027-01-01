@@ -1112,9 +1112,11 @@ def test_nix_files_have_balanced_delimiters() -> None:
         assert not stack, f"{nix_file}: unclosed delimiters {stack}"
 
 
-def test_t3_command_is_aslan_and_lenovo_nix_owned() -> None:
+def test_t3_and_worker_commands_are_aslan_and_lenovo_nix_owned() -> None:
     for path in (
         ".local/bin/t3",
+        ".local/bin/worker-env",
+        ".local/bin/worker-ready",
     ):
         for profile in parity.PROFILES:
             assert parity._is_optional_nix_only(path, profile) == (profile in {"aslan", "lenovo"})
