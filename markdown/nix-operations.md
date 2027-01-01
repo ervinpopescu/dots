@@ -472,9 +472,11 @@ and `t3 service install` because Home Manager owns the unit and executable.
 
 ## T3 Code on Lenovo
 
-Home Manager installs the same `t3` CLI (`~/.local/bin/t3`) and
-`t3-serve.service` unit as Aslan, listening on `127.0.0.1:3773`. Enable user
-lingering once on Lenovo so `t3-serve.service` runs without an active login:
+Home Manager installs the same `t3` CLI (`~/.local/bin/t3`) as on Aslan, but
+not the server unit. The upstream installer owns `t3code.service`, which
+listens on `127.0.0.1:3773`. Do not add `t3-serve.service` here: both use the
+same port. Check the server with `systemctl --user status t3code.service`.
+Enable user lingering once on Lenovo so it runs without an active login:
 
 ```bash
 sudo loginctl enable-linger ervin
